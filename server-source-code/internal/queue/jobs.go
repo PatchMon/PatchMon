@@ -84,6 +84,8 @@ type RunScanPayload struct {
 	EnableRemediation    bool      `json:"enable_remediation"`
 	FetchRemoteResources bool      `json:"fetch_remote_resources"`
 	QueuedAt             time.Time `json:"queued_at,omitempty"`
+	APICredentialID      *string   `json:"api_credential_id,omitempty"`
+	APICredentialName    *string   `json:"api_credential_name,omitempty"`
 }
 
 // RunScanTaskID is the fixed task ID that deduplicates a host's scans.

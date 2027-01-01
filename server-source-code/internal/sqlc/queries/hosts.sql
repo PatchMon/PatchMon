@@ -275,6 +275,12 @@ SET compliance_hash = CASE WHEN $1 = true AND compliance_enabled = false THEN NU
     updated_at = NOW()
 WHERE id = $2;
 
+-- name: LockPolicyWrites :exec
+SELECT pg_advisory_xact_lock(hashtext('policies_write'));
+
+-- name: LockHostRow :one
+SELECT id FROM hosts WHERE id = $1 FOR UPDATE;
+
 -- name: DeleteHost :exec
 DELETE FROM hosts WHERE id = $1;
 

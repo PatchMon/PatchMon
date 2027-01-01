@@ -34,14 +34,14 @@ func TestATokenCarriesOnlyWhatItsCreatorMayDo(t *testing.T) {
 		needs   string
 	}{
 		{"settings only", []string{}, ""},
-		{"settings only", []string{"get"}, "can_view_hosts and can_view_packages"},
-		{"settings only", []string{"delete"}, "can_manage_hosts"},
-		{"hosts", []string{"get"}, "can_view_hosts and can_view_packages"},
+		{"settings only", []string{"get"}, "View Hosts and View Packages"},
+		{"settings only", []string{"delete"}, "Manage Hosts"},
+		{"hosts", []string{"get"}, "View Hosts and View Packages"},
 		{"hosts and packages", []string{"get"}, ""},
-		{"hosts and packages", []string{"get", "delete"}, "can_manage_hosts"},
-		{"hosts and packages", []string{"get", "edit"}, "can_manage_hosts"},
+		{"hosts and packages", []string{"get", "delete"}, "Manage Hosts"},
+		{"hosts and packages", []string{"get", "edit"}, "Manage Hosts"},
 		{"manages hosts", []string{"delete"}, ""},
-		{"manages hosts", []string{"delete", "get"}, "can_view_hosts and can_view_packages"},
+		{"manages hosts", []string{"delete", "get"}, "View Hosts and View Packages"},
 		{"admin", []string{"get", "create", "edit", "report", "delete"}, ""},
 	} {
 		before := tokens()

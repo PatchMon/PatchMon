@@ -56,6 +56,8 @@ type rig struct {
 	hook  clientscope.Hook
 	lic   *license.Service
 	reg   *agentregistry.Registry
+	queue *asynq.Inspector
+	redis *miniredis.Miniredis
 	hash  string
 	alpha *owner
 	beta  *owner
@@ -111,6 +113,7 @@ func newRig(t testing.TB, o rigOptions) *rig {
 	qo := asynq.RedisClientOpt{Addr: mr.Addr()}
 	qc, qi := asynq.NewClient(qo), asynq.NewInspector(qo)
 	t.Cleanup(func() { _ = qc.Close(); _ = qi.Close() })
+	r.queue, r.redis = qi, mr
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	enc, err := util.NewEncryption()
 	if err != nil {

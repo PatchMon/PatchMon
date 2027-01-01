@@ -25,7 +25,7 @@ func TestWindowsScanIsStoredWhateverWasThereBefore(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	done, err := NewComplianceStore(d).SubmitScan(ctx, hostID, true, false, []SubmittedScan{{
+	done, err := NewComplianceStore(d).SubmitScan(ctx, hostID, "", true, false, []SubmittedScan{{
 		ProfileName: WindowsProfileName, ProfileType: BenchmarkWindows, Status: "completed",
 		Results: []SubmittedScanResult{
 			{RuleRef: "CCE-1-1", Title: "New", Status: "fail", Remediation: "run that"},

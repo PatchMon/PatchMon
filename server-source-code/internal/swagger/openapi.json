@@ -12,6 +12,123 @@
 		}
 	],
 	"components": {
+		"responses": {
+			"ScopedBadRequest": {
+				"description": "A value is missing or not valid",
+				"content": {
+					"application/json": {
+						"schema": {
+							"type": "object",
+							"properties": { "error": { "type": "string" } }
+						}
+					}
+				}
+			},
+			"ScopedUnauthorized": {
+				"description": "The credential is wrong, disabled or expired",
+				"content": {
+					"application/json": {
+						"schema": {
+							"type": "object",
+							"properties": { "error": { "type": "string" } }
+						}
+					}
+				}
+			},
+			"ScopedForbidden": {
+				"description": "The credential lacks the scope, its owner may no longer do this, or its host groups do not allow it. message says which",
+				"content": {
+					"application/json": {
+						"schema": {
+							"type": "object",
+							"properties": {
+								"error": { "type": "string" },
+								"message": { "type": "string" }
+							}
+						}
+					}
+				}
+			},
+			"ScopedNotFound": {
+				"description": "Not there, or outside the credential's host groups",
+				"content": {
+					"application/json": {
+						"schema": {
+							"type": "object",
+							"properties": { "error": { "type": "string" } }
+						}
+					}
+				}
+			},
+			"ScopedConflict": {
+				"description": "Not possible now. error says why",
+				"content": {
+					"application/json": {
+						"schema": {
+							"type": "object",
+							"properties": {
+								"error": { "type": "string" },
+								"reason": { "type": "string" }
+							}
+						}
+					}
+				}
+			},
+			"ScopedTooMany": {
+				"description": "Too many requests: 3000 reads and 60 writes a minute for each credential, and 60 failed sign-ins in 5 minutes. For POST /api/hosts also when the hosts for today are used up",
+				"headers": {
+					"Retry-After": {
+						"description": "Seconds to wait",
+						"schema": { "type": "integer" }
+					}
+				},
+				"content": {
+					"application/json": {
+						"schema": {
+							"type": "object",
+							"properties": { "error": { "type": "string" } }
+						}
+					}
+				}
+			},
+			"ScopedNotLicensed": {
+				"description": "The licence does not cover this",
+				"content": {
+					"application/json": {
+						"schema": {
+							"type": "object",
+							"properties": {
+								"error": { "type": "string" },
+								"code": { "type": "string" }
+							}
+						}
+					}
+				}
+			},
+			"ScopedUnavailable": {
+				"description": "The server cannot check or do this now. Try again after Retry-After seconds",
+				"headers": { "Retry-After": { "schema": { "type": "integer" } } },
+				"content": {
+					"application/json": {
+						"schema": {
+							"type": "object",
+							"properties": { "error": { "type": "string" } }
+						}
+					}
+				}
+			}
+		},
+		"schemas": {
+			"Pagination": {
+				"type": "object",
+				"properties": {
+					"page": { "type": "integer" },
+					"limit": { "type": "integer" },
+					"total": { "type": "integer" },
+					"pages": { "type": "integer" }
+				}
+			}
+		},
 		"securitySchemes": {
 			"basicAuth": {
 				"type": "http",
@@ -56,6 +173,46 @@
 			"description": "Endpoints using scoped credentials (Basic Auth, integration_type api)"
 		},
 		{
+			"name": "Scoped API - Host Groups",
+			"description": "Host Groups with scoped credentials (Basic Auth, integration_type api)"
+		},
+		{
+			"name": "Scoped API - Packages",
+			"description": "Packages with scoped credentials (Basic Auth, integration_type api)"
+		},
+		{
+			"name": "Scoped API - Repositories",
+			"description": "Repositories with scoped credentials (Basic Auth, integration_type api)"
+		},
+		{
+			"name": "Scoped API - Patching",
+			"description": "Patching with scoped credentials (Basic Auth, integration_type api)"
+		},
+		{
+			"name": "Scoped API - Reboots",
+			"description": "Reboots with scoped credentials (Basic Auth, integration_type api)"
+		},
+		{
+			"name": "Scoped API - Compliance",
+			"description": "Compliance with scoped credentials (Basic Auth, integration_type api)"
+		},
+		{
+			"name": "Scoped API - Alerts",
+			"description": "Alerts with scoped credentials (Basic Auth, integration_type api)"
+		},
+		{
+			"name": "Scoped API - Docker",
+			"description": "Docker with scoped credentials (Basic Auth, integration_type api)"
+		},
+		{
+			"name": "Scoped API - Host Policies",
+			"description": "Host Policies with scoped credentials (Basic Auth, integration_type api)"
+		},
+		{
+			"name": "Scoped API - Vulnerabilities",
+			"description": "Vulnerabilities with scoped credentials (Basic Auth, integration_type api)"
+		},
+		{
 			"name": "GetHomepage",
 			"description": "Widget statistics for GetHomepage dashboard (Basic Auth, integration_type gethomepage)"
 		},
@@ -78,10 +235,101 @@
 	],
 	"paths": {
 		"/api/hosts": {
+			"post": {
+				"tags": ["Scoped API - Hosts"],
+				"summary": "Create a host",
+				"description": "Create a host. It counts towards the credential's hosts per day. The enrolment credentials are shown this once. Without the scope host:get the answer has only the ID and what was sent. A credential that is limited to host groups must put the host into at least one of them. Needs the scope host:create.",
+				"security": [{ "basicAuth": [] }],
+				"requestBody": {
+					"required": true,
+					"content": {
+						"application/json": {
+							"schema": {
+								"type": "object",
+								"properties": {
+									"friendly_name": { "type": "string", "maxLength": 255 },
+									"host_group_ids": {
+										"type": "array",
+										"items": { "type": "string" },
+										"description": "Needed for a credential that is limited to host groups, and only from those"
+									},
+									"expected_platform": {
+										"type": "string",
+										"nullable": true,
+										"maxLength": 100
+									}
+								},
+								"required": ["friendly_name"]
+							}
+						}
+					}
+				},
+				"responses": {
+					"201": {
+						"description": "Created",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"host": {
+											"type": "object",
+											"properties": {
+												"id": { "type": "string" },
+												"friendly_name": { "type": "string" },
+												"hostname": { "type": "string", "nullable": true },
+												"ip": { "type": "string", "nullable": true },
+												"status": { "type": "string" },
+												"notes": { "type": "string", "nullable": true },
+												"host_group_ids": {
+													"type": "array",
+													"items": { "type": "string" },
+													"description": "Without the scope host:get"
+												},
+												"created_at": {
+													"type": "string",
+													"format": "date-time"
+												},
+												"updated_at": {
+													"type": "string",
+													"format": "date-time"
+												},
+												"host_groups": {
+													"type": "array",
+													"items": {
+														"type": "object",
+														"properties": {
+															"id": { "type": "string" },
+															"name": { "type": "string" }
+														}
+													}
+												}
+											}
+										},
+										"enrolment": {
+											"type": "object",
+											"properties": {
+												"api_id": { "type": "string" },
+												"api_key": { "type": "string" }
+											}
+										}
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"402": { "$ref": "#/components/responses/ScopedNotLicensed" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			},
 			"get": {
 				"tags": ["Scoped API - Hosts"],
 				"summary": "List hosts with IP, groups, and optional stats",
-				"description": "Retrieve a list of all hosts with their IP addresses and associated host groups. Use include=stats to add package update counts (updates_count, security_updates_count, total_packages) to each host. Requires Basic Auth with scoped credentials (host:get permission).",
+				"description": "Retrieve a list of all hosts with their IP addresses and associated host groups. Use include=stats to add package update counts (updates_count, security_updates_count, total_packages) to each host. Use include=compliance to add the latest compliance scan of each profile to each host; that also needs the scope compliance:get. A credential that is limited to host groups gets only their hosts. Requires Basic Auth with scoped credentials (host:get permission).",
 				"security": [{ "basicAuth": [] }],
 				"parameters": [
 					{
@@ -93,11 +341,13 @@
 					{
 						"name": "include",
 						"in": "query",
-						"description": "Comma-separated. Supported: stats (adds updates_count, security_updates_count, total_packages, needs_reboot, os_type, os_version, last_update, status, effective_status, reporting_state, update_state). status is the stored provisioning lifecycle value, 'pending' before the first check-in and 'active' after it; it never becomes 'inactive'. effective_status is the value the web UI displays and is one of 'pending' | 'active' | 'inactive', where 'inactive' means an active host has not reported for more than twice the configured update interval. reporting_state is one of 'reporting' | 'overdue' | 'stale'. update_state is one of 'up_to_date' | 'updates_pending' | 'security_required'.",
+						"description": "Comma-separated. Supported: compliance (adds compliance.enabled and compliance.latest_scans) and stats (adds updates_count, security_updates_count, total_packages, needs_reboot, os_type, os_version, last_update, status, effective_status, reporting_state, update_state). status is the stored provisioning lifecycle value, 'pending' before the first check-in and 'active' after it; it never becomes 'inactive'. effective_status is the value the web UI displays and is one of 'pending' | 'active' | 'inactive', where 'inactive' means an active host has not reported for more than twice the configured update interval. reporting_state is one of 'reporting' | 'overdue' | 'stale'. update_state is one of 'up_to_date' | 'updates_pending' | 'security_required'.",
 						"schema": { "type": "string" }
 					}
 				],
 				"responses": {
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" },
 					"200": {
 						"description": "OK",
 						"content": {
@@ -167,6 +417,8 @@
 					}
 				],
 				"responses": {
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" },
 					"200": {
 						"description": "OK",
 						"content": {
@@ -226,6 +478,8 @@
 					}
 				],
 				"responses": {
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" },
 					"200": {
 						"description": "OK",
 						"content": {
@@ -290,6 +544,8 @@
 					}
 				],
 				"responses": {
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" },
 					"200": {
 						"description": "OK",
 						"content": {
@@ -351,6 +607,8 @@
 					}
 				],
 				"responses": {
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" },
 					"200": {
 						"description": "OK",
 						"content": {
@@ -426,6 +684,8 @@
 					}
 				],
 				"responses": {
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" },
 					"200": {
 						"description": "OK",
 						"content": {
@@ -505,6 +765,8 @@
 					}
 				],
 				"responses": {
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" },
 					"200": {
 						"description": "OK",
 						"content": {
@@ -580,6 +842,8 @@
 					}
 				],
 				"responses": {
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" },
 					"200": {
 						"description": "OK",
 						"content": {
@@ -655,6 +919,8 @@
 					}
 				],
 				"responses": {
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" },
 					"200": {
 						"description": "OK",
 						"content": {
@@ -711,6 +977,8 @@
 					}
 				],
 				"responses": {
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" },
 					"200": {
 						"description": "OK",
 						"content": {
@@ -761,6 +1029,98 @@
 			}
 		},
 		"/api/hosts/{id}": {
+			"patch": {
+				"tags": ["Scoped API - Hosts"],
+				"summary": "Change the friendly name, notes or host groups of a host",
+				"description": "Change the friendly name, notes or host groups of a host. What is not sent stays as it is. Without the scope host:get the answer has only the ID and what was sent. Either every change is made or none. A credential that is limited to host groups gets 404 for a host outside them. Needs the scope host:edit.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "id",
+						"in": "path",
+						"required": true,
+						"schema": { "type": "string" }
+					}
+				],
+				"requestBody": {
+					"required": true,
+					"content": {
+						"application/json": {
+							"schema": {
+								"type": "object",
+								"properties": {
+									"friendly_name": { "type": "string", "maxLength": 255 },
+									"notes": {
+										"type": "string",
+										"nullable": true,
+										"maxLength": 10000,
+										"description": "null takes the notes away"
+									},
+									"host_group_ids": {
+										"type": "array",
+										"items": { "type": "string" },
+										"description": "The whole new list. A credential that is limited to host groups changes only its own groups and must keep at least one"
+									}
+								}
+							}
+						}
+					}
+				},
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"host": {
+											"type": "object",
+											"properties": {
+												"id": { "type": "string" },
+												"friendly_name": { "type": "string" },
+												"hostname": { "type": "string", "nullable": true },
+												"ip": { "type": "string", "nullable": true },
+												"status": { "type": "string" },
+												"notes": { "type": "string", "nullable": true },
+												"host_group_ids": {
+													"type": "array",
+													"items": { "type": "string" },
+													"description": "Without the scope host:get"
+												},
+												"created_at": {
+													"type": "string",
+													"format": "date-time"
+												},
+												"updated_at": {
+													"type": "string",
+													"format": "date-time"
+												},
+												"host_groups": {
+													"type": "array",
+													"items": {
+														"type": "object",
+														"properties": {
+															"id": { "type": "string" },
+															"name": { "type": "string" }
+														}
+													}
+												}
+											}
+										}
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"404": { "$ref": "#/components/responses/ScopedNotFound" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			},
 			"delete": {
 				"tags": ["Scoped API - Hosts"],
 				"summary": "Delete a host",
@@ -775,6 +1135,8 @@
 					}
 				],
 				"responses": {
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" },
 					"200": {
 						"description": "OK",
 						"content": {
@@ -825,6 +1187,4288 @@
 							}
 						}
 					}
+				}
+			}
+		},
+		"/api/host_groups": {
+			"get": {
+				"tags": ["Scoped API - Host Groups"],
+				"summary": "List host groups",
+				"description": "List host groups. A credential that is limited to host groups gets only what belongs to its hosts. Needs the scope host_group:get.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "search",
+						"in": "query",
+						"description": "Part of the name",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "page",
+						"in": "query",
+						"description": "Page number, from 1",
+						"schema": { "type": "integer", "minimum": 1 }
+					},
+					{
+						"name": "limit",
+						"in": "query",
+						"description": "Rows per page: 50 unless sent, 200 at most",
+						"schema": { "type": "integer", "minimum": 1, "maximum": 200 }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"host_groups": {
+											"type": "array",
+											"items": {
+												"type": "object",
+												"properties": {
+													"color": { "type": "string", "nullable": true },
+													"created_at": {
+														"type": "string",
+														"format": "date-time"
+													},
+													"description": { "type": "string", "nullable": true },
+													"hosts_count": { "type": "integer" },
+													"id": { "type": "string" },
+													"name": { "type": "string" },
+													"updated_at": {
+														"type": "string",
+														"format": "date-time"
+													}
+												}
+											}
+										},
+										"pagination": { "$ref": "#/components/schemas/Pagination" }
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			},
+			"post": {
+				"tags": ["Scoped API - Host Groups"],
+				"summary": "Create a host group",
+				"description": "Create a host group. Without the scope host_group:get the answer has only the ID and what was sent. Not for a credential that is limited to host groups. Needs the scope host_group:manage.",
+				"security": [{ "basicAuth": [] }],
+				"requestBody": {
+					"required": true,
+					"content": {
+						"application/json": {
+							"schema": {
+								"type": "object",
+								"properties": {
+									"name": { "type": "string", "maxLength": 255 },
+									"description": { "type": "string", "maxLength": 2000 },
+									"color": { "type": "string", "maxLength": 50 }
+								},
+								"required": ["name"]
+							}
+						}
+					}
+				},
+				"responses": {
+					"201": {
+						"description": "Created",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"host_group": {
+											"type": "object",
+											"properties": {
+												"color": { "type": "string", "nullable": true },
+												"created_at": {
+													"type": "string",
+													"format": "date-time"
+												},
+												"description": { "type": "string", "nullable": true },
+												"hosts_count": { "type": "integer" },
+												"id": { "type": "string" },
+												"name": { "type": "string" },
+												"updated_at": {
+													"type": "string",
+													"format": "date-time"
+												}
+											}
+										}
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"409": { "$ref": "#/components/responses/ScopedConflict" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/host_groups/{groupId}": {
+			"get": {
+				"tags": ["Scoped API - Host Groups"],
+				"summary": "Get a host group",
+				"description": "Get a host group. A credential that is limited to host groups gets only what belongs to its hosts. Needs the scope host_group:get.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "groupId",
+						"in": "path",
+						"required": true,
+						"schema": { "type": "string" }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"color": { "type": "string", "nullable": true },
+										"created_at": { "type": "string", "format": "date-time" },
+										"description": { "type": "string", "nullable": true },
+										"hosts_count": { "type": "integer" },
+										"id": { "type": "string" },
+										"name": { "type": "string" },
+										"updated_at": { "type": "string", "format": "date-time" }
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"404": { "$ref": "#/components/responses/ScopedNotFound" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			},
+			"patch": {
+				"tags": ["Scoped API - Host Groups"],
+				"summary": "Change a host group",
+				"description": "Change a host group. What is not sent stays as it is. Without the scope host_group:get the answer has only the ID and what was sent. Not for a credential that is limited to host groups. Needs the scope host_group:manage.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "groupId",
+						"in": "path",
+						"required": true,
+						"schema": { "type": "string" }
+					}
+				],
+				"requestBody": {
+					"required": true,
+					"content": {
+						"application/json": {
+							"schema": {
+								"type": "object",
+								"properties": {
+									"name": { "type": "string", "maxLength": 255 },
+									"description": { "type": "string", "maxLength": 2000 },
+									"color": { "type": "string", "maxLength": 50 }
+								}
+							}
+						}
+					}
+				},
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"host_group": {
+											"type": "object",
+											"properties": {
+												"color": { "type": "string", "nullable": true },
+												"created_at": {
+													"type": "string",
+													"format": "date-time"
+												},
+												"description": { "type": "string", "nullable": true },
+												"hosts_count": { "type": "integer" },
+												"id": { "type": "string" },
+												"name": { "type": "string" },
+												"updated_at": {
+													"type": "string",
+													"format": "date-time"
+												}
+											}
+										}
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"404": { "$ref": "#/components/responses/ScopedNotFound" },
+					"409": { "$ref": "#/components/responses/ScopedConflict" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			},
+			"delete": {
+				"tags": ["Scoped API - Host Groups"],
+				"summary": "Delete a host group",
+				"description": "Delete a host group. Its hosts stay. Not for a credential that is limited to host groups. Needs the scope host_group:manage.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "groupId",
+						"in": "path",
+						"required": true,
+						"schema": { "type": "string" }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"deleted": {
+											"type": "object",
+											"properties": { "id": { "type": "string" } }
+										}
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"404": { "$ref": "#/components/responses/ScopedNotFound" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/host_groups/{groupId}/hosts": {
+			"get": {
+				"tags": ["Scoped API - Host Groups"],
+				"summary": "List the hosts in a host group",
+				"description": "List the hosts in a host group. A credential that is limited to host groups gets only what belongs to its hosts. Needs the scope host_group:get.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "groupId",
+						"in": "path",
+						"required": true,
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "page",
+						"in": "query",
+						"description": "Page number, from 1",
+						"schema": { "type": "integer", "minimum": 1 }
+					},
+					{
+						"name": "limit",
+						"in": "query",
+						"description": "Rows per page: 50 unless sent, 200 at most",
+						"schema": { "type": "integer", "minimum": 1, "maximum": 200 }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"hosts": {
+											"type": "array",
+											"items": {
+												"type": "object",
+												"properties": {
+													"friendly_name": { "type": "string" },
+													"host_id": { "type": "string" },
+													"hostname": { "type": "string", "nullable": true },
+													"ip": { "type": "string", "nullable": true },
+													"last_update": {
+														"type": "string",
+														"format": "date-time"
+													},
+													"os_type": { "type": "string" },
+													"os_version": { "type": "string" },
+													"status": { "type": "string" }
+												}
+											}
+										},
+										"pagination": { "$ref": "#/components/schemas/Pagination" }
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"404": { "$ref": "#/components/responses/ScopedNotFound" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/packages": {
+			"get": {
+				"tags": ["Scoped API - Packages"],
+				"summary": "List packages with the number of hosts that have them",
+				"description": "List packages with the number of hosts that have them. For a credential that is limited to host groups: 60 times a minute together with the other large reads, and an answer can be up to 45 seconds old. A write through the API ends that. A credential that is limited to host groups gets only what belongs to its hosts. Needs the scope package:get.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "search",
+						"in": "query",
+						"description": "Part of the name",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "category",
+						"in": "query",
+						"description": "Exact category",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "needs_update",
+						"in": "query",
+						"description": "At least one host needs an update: true or false",
+						"schema": { "type": "boolean" }
+					},
+					{
+						"name": "security_update",
+						"in": "query",
+						"description": "At least one host needs a security update: true or false",
+						"schema": { "type": "boolean" }
+					},
+					{
+						"name": "page",
+						"in": "query",
+						"description": "Page number, from 1",
+						"schema": { "type": "integer", "minimum": 1 }
+					},
+					{
+						"name": "limit",
+						"in": "query",
+						"description": "Rows per page: 50 unless sent, 200 at most",
+						"schema": { "type": "integer", "minimum": 1, "maximum": 200 }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"packages": {
+											"type": "array",
+											"items": {
+												"type": "object",
+												"properties": {
+													"category": { "type": "string", "nullable": true },
+													"description": { "type": "string", "nullable": true },
+													"hosts_count": { "type": "integer" },
+													"hosts_needing_security_update": {
+														"type": "integer"
+													},
+													"hosts_needing_update": { "type": "integer" },
+													"id": { "type": "string" },
+													"latest_version": {
+														"type": "string",
+														"nullable": true
+													},
+													"name": { "type": "string" }
+												}
+											}
+										},
+										"pagination": { "$ref": "#/components/schemas/Pagination" }
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/packages/{packageId}": {
+			"get": {
+				"tags": ["Scoped API - Packages"],
+				"summary": "Get a package",
+				"description": "Get a package. A credential that is limited to host groups gets only what belongs to its hosts. Needs the scope package:get.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "packageId",
+						"in": "path",
+						"required": true,
+						"schema": { "type": "string" }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"category": { "type": "string", "nullable": true },
+										"description": { "type": "string", "nullable": true },
+										"hosts_count": { "type": "integer" },
+										"hosts_needing_security_update": { "type": "integer" },
+										"hosts_needing_update": { "type": "integer" },
+										"id": { "type": "string" },
+										"latest_version": { "type": "string", "nullable": true },
+										"name": { "type": "string" }
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"404": { "$ref": "#/components/responses/ScopedNotFound" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/packages/{packageId}/hosts": {
+			"get": {
+				"tags": ["Scoped API - Packages"],
+				"summary": "List the hosts that have a package",
+				"description": "List the hosts that have a package. A credential that is limited to host groups gets only what belongs to its hosts. Needs the scope package:get.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "packageId",
+						"in": "path",
+						"required": true,
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "needs_update",
+						"in": "query",
+						"description": "The host needs an update of it: true or false",
+						"schema": { "type": "boolean" }
+					},
+					{
+						"name": "security_update",
+						"in": "query",
+						"description": "The host needs a security update of it: true or false",
+						"schema": { "type": "boolean" }
+					},
+					{
+						"name": "page",
+						"in": "query",
+						"description": "Page number, from 1",
+						"schema": { "type": "integer", "minimum": 1 }
+					},
+					{
+						"name": "limit",
+						"in": "query",
+						"description": "Rows per page: 50 unless sent, 200 at most",
+						"schema": { "type": "integer", "minimum": 1, "maximum": 200 }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"hosts": {
+											"type": "array",
+											"items": {
+												"type": "object",
+												"properties": {
+													"available_version": {
+														"type": "string",
+														"nullable": true
+													},
+													"current_version": { "type": "string" },
+													"friendly_name": { "type": "string" },
+													"host_id": { "type": "string" },
+													"hostname": { "type": "string", "nullable": true },
+													"is_security_update": { "type": "boolean" },
+													"last_checked": {
+														"type": "string",
+														"format": "date-time"
+													},
+													"needs_update": { "type": "boolean" },
+													"os_type": { "type": "string" },
+													"os_version": { "type": "string" }
+												}
+											}
+										},
+										"pagination": { "$ref": "#/components/schemas/Pagination" }
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"404": { "$ref": "#/components/responses/ScopedNotFound" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/repositories": {
+			"get": {
+				"tags": ["Scoped API - Repositories"],
+				"summary": "List repositories",
+				"description": "List repositories. Credentials in a URL are left out. A credential that is limited to host groups gets only what belongs to its hosts. Needs the scope repository:get.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "search",
+						"in": "query",
+						"description": "Part of the name or URL",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "type",
+						"in": "query",
+						"description": "Exact repo_type, such as deb",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "secure",
+						"in": "query",
+						"description": "Uses a secure connection: true or false",
+						"schema": { "type": "boolean" }
+					},
+					{
+						"name": "active",
+						"in": "query",
+						"description": "Is active: true or false",
+						"schema": { "type": "boolean" }
+					},
+					{
+						"name": "page",
+						"in": "query",
+						"description": "Page number, from 1",
+						"schema": { "type": "integer", "minimum": 1 }
+					},
+					{
+						"name": "limit",
+						"in": "query",
+						"description": "Rows per page: 50 unless sent, 200 at most",
+						"schema": { "type": "integer", "minimum": 1, "maximum": 200 }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"pagination": { "$ref": "#/components/schemas/Pagination" },
+										"repositories": {
+											"type": "array",
+											"items": {
+												"type": "object",
+												"properties": {
+													"components": { "type": "string" },
+													"description": { "type": "string", "nullable": true },
+													"distribution": { "type": "string" },
+													"hosts_count": { "type": "integer" },
+													"id": { "type": "string" },
+													"is_active": { "type": "boolean" },
+													"is_secure": { "type": "boolean" },
+													"name": { "type": "string" },
+													"priority": { "type": "integer", "nullable": true },
+													"repo_type": { "type": "string" },
+													"url": { "type": "string" }
+												}
+											}
+										}
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/repositories/{repositoryId}": {
+			"get": {
+				"tags": ["Scoped API - Repositories"],
+				"summary": "Get a repository",
+				"description": "Get a repository. A credential that is limited to host groups gets only what belongs to its hosts. Needs the scope repository:get.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "repositoryId",
+						"in": "path",
+						"required": true,
+						"schema": { "type": "string" }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"components": { "type": "string" },
+										"description": { "type": "string", "nullable": true },
+										"distribution": { "type": "string" },
+										"hosts_count": { "type": "integer" },
+										"id": { "type": "string" },
+										"is_active": { "type": "boolean" },
+										"is_secure": { "type": "boolean" },
+										"name": { "type": "string" },
+										"priority": { "type": "integer", "nullable": true },
+										"repo_type": { "type": "string" },
+										"url": { "type": "string" }
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"404": { "$ref": "#/components/responses/ScopedNotFound" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/repositories/{repositoryId}/hosts": {
+			"get": {
+				"tags": ["Scoped API - Repositories"],
+				"summary": "List the hosts that use a repository",
+				"description": "List the hosts that use a repository. A credential that is limited to host groups gets only what belongs to its hosts. Needs the scope repository:get.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "repositoryId",
+						"in": "path",
+						"required": true,
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "page",
+						"in": "query",
+						"description": "Page number, from 1",
+						"schema": { "type": "integer", "minimum": 1 }
+					},
+					{
+						"name": "limit",
+						"in": "query",
+						"description": "Rows per page: 50 unless sent, 200 at most",
+						"schema": { "type": "integer", "minimum": 1, "maximum": 200 }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"hosts": {
+											"type": "array",
+											"items": {
+												"type": "object",
+												"properties": {
+													"friendly_name": { "type": "string" },
+													"host_id": { "type": "string" },
+													"hostname": { "type": "string", "nullable": true },
+													"is_enabled": { "type": "boolean" },
+													"last_checked": {
+														"type": "string",
+														"format": "date-time"
+													},
+													"os_type": { "type": "string" },
+													"os_version": { "type": "string" }
+												}
+											}
+										},
+										"pagination": { "$ref": "#/components/schemas/Pagination" }
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"404": { "$ref": "#/components/responses/ScopedNotFound" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/patching/runs": {
+			"get": {
+				"tags": ["Scoped API - Patching"],
+				"summary": "List patch runs, the newest first",
+				"description": "List patch runs, the newest first. A credential that is limited to host groups gets only what belongs to its hosts. Needs the scope patching:get.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "host_id",
+						"in": "query",
+						"description": "Only this host",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "status",
+						"in": "query",
+						"description": "Exact status, such as completed or failed",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "patch_type",
+						"in": "query",
+						"description": "patch_all or patch_package",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "dry_run",
+						"in": "query",
+						"description": "Is a dry run: true or false",
+						"schema": { "type": "boolean" }
+					},
+					{
+						"name": "page",
+						"in": "query",
+						"description": "Page number, from 1",
+						"schema": { "type": "integer", "minimum": 1 }
+					},
+					{
+						"name": "limit",
+						"in": "query",
+						"description": "Rows per page: 50 unless sent, 200 at most",
+						"schema": { "type": "integer", "minimum": 1, "maximum": 200 }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"pagination": { "$ref": "#/components/schemas/Pagination" },
+										"runs": {
+											"type": "array",
+											"items": {
+												"type": "object",
+												"properties": {
+													"api_credential_id": {
+														"type": "string",
+														"nullable": true
+													},
+													"api_credential_name": {
+														"type": "string",
+														"nullable": true
+													},
+													"approved_by": { "type": "string", "nullable": true },
+													"batch_id": { "type": "string", "nullable": true },
+													"completed_at": {
+														"type": "string",
+														"format": "date-time",
+														"nullable": true
+													},
+													"created_at": {
+														"type": "string",
+														"format": "date-time"
+													},
+													"decline_reason": {
+														"type": "string",
+														"nullable": true
+													},
+													"dry_run": { "type": "boolean" },
+													"error_message": {
+														"type": "string",
+														"nullable": true
+													},
+													"failure_cause": {
+														"type": "string",
+														"nullable": true
+													},
+													"friendly_name": { "type": "string" },
+													"host_id": { "type": "string" },
+													"hostname": { "type": "string", "nullable": true },
+													"id": { "type": "string" },
+													"package_names": {
+														"type": "array",
+														"items": { "type": "string" },
+														"nullable": true
+													},
+													"patch_type": { "type": "string" },
+													"policy_name": { "type": "string", "nullable": true },
+													"reboot_policy": { "type": "string" },
+													"reboot_required": {
+														"type": "boolean",
+														"nullable": true
+													},
+													"requested_by": {
+														"type": "string",
+														"nullable": true
+													},
+													"retried_as_run_id": {
+														"type": "string",
+														"nullable": true
+													},
+													"scheduled_at": {
+														"type": "string",
+														"nullable": true,
+														"format": "date-time"
+													},
+													"started_at": {
+														"type": "string",
+														"format": "date-time",
+														"nullable": true
+													},
+													"status": { "type": "string" },
+													"updated_at": {
+														"type": "string",
+														"format": "date-time"
+													},
+													"validation_run_id": {
+														"type": "string",
+														"nullable": true
+													}
+												}
+											}
+										}
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/patching/runs/active": {
+			"get": {
+				"tags": ["Scoped API - Patching"],
+				"summary": "List patch runs that are scheduled, queued, running or waiting for approval",
+				"description": "List patch runs that are scheduled, queued, running or waiting for approval. A credential that is limited to host groups gets only what belongs to its hosts. Needs the scope patching:get.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "host_id",
+						"in": "query",
+						"description": "Only this host",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "page",
+						"in": "query",
+						"description": "Page number, from 1",
+						"schema": { "type": "integer", "minimum": 1 }
+					},
+					{
+						"name": "limit",
+						"in": "query",
+						"description": "Rows per page: 50 unless sent, 200 at most",
+						"schema": { "type": "integer", "minimum": 1, "maximum": 200 }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"pagination": { "$ref": "#/components/schemas/Pagination" },
+										"runs": {
+											"type": "array",
+											"items": {
+												"type": "object",
+												"properties": {
+													"api_credential_id": {
+														"type": "string",
+														"nullable": true
+													},
+													"api_credential_name": {
+														"type": "string",
+														"nullable": true
+													},
+													"approved_by": { "type": "string", "nullable": true },
+													"batch_id": { "type": "string", "nullable": true },
+													"completed_at": {
+														"type": "string",
+														"format": "date-time",
+														"nullable": true
+													},
+													"created_at": {
+														"type": "string",
+														"format": "date-time"
+													},
+													"decline_reason": {
+														"type": "string",
+														"nullable": true
+													},
+													"dry_run": { "type": "boolean" },
+													"error_message": {
+														"type": "string",
+														"nullable": true
+													},
+													"failure_cause": {
+														"type": "string",
+														"nullable": true
+													},
+													"friendly_name": { "type": "string" },
+													"host_id": { "type": "string" },
+													"hostname": { "type": "string", "nullable": true },
+													"id": { "type": "string" },
+													"package_names": {
+														"type": "array",
+														"items": { "type": "string" },
+														"nullable": true
+													},
+													"patch_type": { "type": "string" },
+													"policy_name": { "type": "string", "nullable": true },
+													"reboot_policy": { "type": "string" },
+													"reboot_required": {
+														"type": "boolean",
+														"nullable": true
+													},
+													"requested_by": {
+														"type": "string",
+														"nullable": true
+													},
+													"retried_as_run_id": {
+														"type": "string",
+														"nullable": true
+													},
+													"scheduled_at": {
+														"type": "string",
+														"nullable": true,
+														"format": "date-time"
+													},
+													"started_at": {
+														"type": "string",
+														"format": "date-time",
+														"nullable": true
+													},
+													"status": { "type": "string" },
+													"updated_at": {
+														"type": "string",
+														"format": "date-time"
+													},
+													"validation_run_id": {
+														"type": "string",
+														"nullable": true
+													}
+												}
+											}
+										}
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/patching/runs/{runId}": {
+			"get": {
+				"tags": ["Scoped API - Patching"],
+				"summary": "Get a patch run with its output and items",
+				"description": "Get a patch run with its output and items. A credential that is limited to host groups gets 404 for a host outside them. Needs the scope patching:get.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "runId",
+						"in": "path",
+						"required": true,
+						"schema": { "type": "string" }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"api_credential_id": { "type": "string", "nullable": true },
+										"api_credential_name": {
+											"type": "string",
+											"nullable": true
+										},
+										"approved_by": { "type": "string", "nullable": true },
+										"batch_id": { "type": "string", "nullable": true },
+										"completed_at": {
+											"type": "string",
+											"format": "date-time",
+											"nullable": true
+										},
+										"created_at": { "type": "string", "format": "date-time" },
+										"decline_reason": { "type": "string", "nullable": true },
+										"dry_run": { "type": "boolean" },
+										"error_message": { "type": "string", "nullable": true },
+										"failure_cause": { "type": "string", "nullable": true },
+										"friendly_name": { "type": "string" },
+										"host_id": { "type": "string" },
+										"hostname": { "type": "string", "nullable": true },
+										"id": { "type": "string" },
+										"items": {
+											"type": "array",
+											"items": {
+												"type": "object",
+												"properties": {
+													"completed_at": {
+														"type": "string",
+														"nullable": true,
+														"format": "date-time"
+													},
+													"exit_code": { "type": "integer", "nullable": true },
+													"hresult": { "type": "string", "nullable": true },
+													"id": { "type": "string" },
+													"identifier": { "type": "string" },
+													"kb": { "type": "string", "nullable": true },
+													"kind": { "type": "string" },
+													"message": { "type": "string", "nullable": true },
+													"reboot_required": { "type": "boolean" },
+													"result_code": {
+														"type": "integer",
+														"nullable": true
+													},
+													"started_at": {
+														"type": "string",
+														"nullable": true,
+														"format": "date-time"
+													},
+													"status": { "type": "string" },
+													"title": { "type": "string" },
+													"version": { "type": "string", "nullable": true }
+												}
+											}
+										},
+										"output": { "type": "string", "nullable": true },
+										"package_names": {
+											"type": "array",
+											"items": { "type": "string" },
+											"nullable": true
+										},
+										"packages_affected": {
+											"type": "array",
+											"items": { "type": "string" },
+											"nullable": true
+										},
+										"patch_type": { "type": "string" },
+										"policy_name": { "type": "string", "nullable": true },
+										"reboot_policy": { "type": "string" },
+										"reboot_required": { "type": "boolean", "nullable": true },
+										"requested_by": { "type": "string", "nullable": true },
+										"retried_as_run_id": { "type": "string", "nullable": true },
+										"scheduled_at": {
+											"type": "string",
+											"nullable": true,
+											"format": "date-time"
+										},
+										"started_at": {
+											"type": "string",
+											"format": "date-time",
+											"nullable": true
+										},
+										"status": { "type": "string" },
+										"updated_at": { "type": "string", "format": "date-time" },
+										"validation_run_id": { "type": "string", "nullable": true }
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"404": { "$ref": "#/components/responses/ScopedNotFound" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/hosts/{hostId}/patching/preview": {
+			"get": {
+				"tags": ["Scoped API - Patching"],
+				"summary": "See when a patch run on a host would start",
+				"description": "See when a patch run on a host would start. A credential that is limited to host groups gets 404 for a host outside them. Needs the scope patching:get.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "hostId",
+						"in": "path",
+						"required": true,
+						"schema": { "type": "string" }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"agent_connected": { "type": "boolean" },
+										"host_id": { "type": "string" },
+										"host_name": { "type": "string", "nullable": true },
+										"patch_delay_type": { "type": "string", "nullable": true },
+										"policy_id": { "type": "string", "nullable": true },
+										"policy_name": { "type": "string", "nullable": true },
+										"run_at_iso": {
+											"type": "string",
+											"format": "date-time",
+											"nullable": true
+										}
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"404": { "$ref": "#/components/responses/ScopedNotFound" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/hosts/{hostId}/patching/preflight": {
+			"get": {
+				"tags": ["Scoped API - Patching"],
+				"summary": "See what a patch run on a host would do and what stands in its way",
+				"description": "See what a patch run on a host would do and what stands in its way. A credential that is limited to host groups gets 404 for a host outside them. Needs the scope patching:get.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "hostId",
+						"in": "path",
+						"required": true,
+						"schema": { "type": "string" }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"active_run": {
+											"type": "object",
+											"properties": {
+												"id": { "type": "string" },
+												"status": { "type": "string" }
+											},
+											"nullable": true
+										},
+										"agent_connected": { "type": "boolean" },
+										"approval": {
+											"type": "object",
+											"properties": {
+												"others_can_approve": { "type": "boolean" },
+												"others_can_approve_reboot": { "type": "boolean" },
+												"policy_name": { "type": "string", "nullable": true },
+												"required": { "type": "boolean" }
+											}
+										},
+										"blocked": {
+											"type": "object",
+											"properties": {
+												"code": { "type": "string", "nullable": true },
+												"message": { "type": "string" }
+											},
+											"nullable": true
+										},
+										"can_patch": { "type": "boolean" },
+										"host_id": { "type": "string" },
+										"host_name": { "type": "string", "nullable": true },
+										"os_type": { "type": "string" },
+										"pending_updates": { "type": "integer" },
+										"reboot": {
+											"type": "object",
+											"properties": {
+												"can_reboot": { "type": "boolean" },
+												"default_policy": {
+													"type": "string",
+													"nullable": true
+												},
+												"host_allows": { "type": "boolean" },
+												"source_policy_name": {
+													"type": "string",
+													"nullable": true
+												}
+											}
+										},
+										"schedule": {
+											"type": "object",
+											"properties": {
+												"delayed": { "type": "boolean" },
+												"patch_delay_type": {
+													"type": "string",
+													"nullable": true
+												},
+												"policy_name": { "type": "string", "nullable": true },
+												"run_at": {
+													"type": "string",
+													"format": "date-time",
+													"nullable": true
+												}
+											}
+										},
+										"security_updates": { "type": "integer" }
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"404": { "$ref": "#/components/responses/ScopedNotFound" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/reboots": {
+			"get": {
+				"tags": ["Scoped API - Reboots"],
+				"summary": "List reboots, the newest first",
+				"description": "List reboots, the newest first. A credential that is limited to host groups gets only what belongs to its hosts. Needs the scope reboot:get.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "host_id",
+						"in": "query",
+						"description": "Only this host",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "status",
+						"in": "query",
+						"description": "Exact status, such as completed",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "source",
+						"in": "query",
+						"description": "manual, patch_run or policy",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "page",
+						"in": "query",
+						"description": "Page number, from 1",
+						"schema": { "type": "integer", "minimum": 1 }
+					},
+					{
+						"name": "limit",
+						"in": "query",
+						"description": "Rows per page: 50 unless sent, 200 at most",
+						"schema": { "type": "integer", "minimum": 1, "maximum": 200 }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"pagination": { "$ref": "#/components/schemas/Pagination" },
+										"reboots": {
+											"type": "array",
+											"items": {
+												"type": "object",
+												"properties": {
+													"api_credential_id": {
+														"type": "string",
+														"nullable": true
+													},
+													"api_credential_name": {
+														"type": "string",
+														"nullable": true
+													},
+													"boot_time_after": {
+														"type": "string",
+														"nullable": true,
+														"format": "date-time"
+													},
+													"boot_time_before": {
+														"type": "string",
+														"nullable": true,
+														"format": "date-time"
+													},
+													"completed_at": {
+														"type": "string",
+														"nullable": true,
+														"format": "date-time"
+													},
+													"created_at": {
+														"type": "string",
+														"format": "date-time"
+													},
+													"delay_seconds": { "type": "integer" },
+													"error_message": {
+														"type": "string",
+														"nullable": true
+													},
+													"friendly_name": { "type": "string" },
+													"host_id": { "type": "string" },
+													"hostname": { "type": "string", "nullable": true },
+													"id": { "type": "string" },
+													"patch_run_id": {
+														"type": "string",
+														"nullable": true
+													},
+													"reason": { "type": "string", "nullable": true },
+													"rebooting_at": {
+														"type": "string",
+														"nullable": true,
+														"format": "date-time"
+													},
+													"requested_by": {
+														"type": "string",
+														"nullable": true
+													},
+													"scheduled_at": {
+														"type": "string",
+														"nullable": true,
+														"format": "date-time"
+													},
+													"sent_at": {
+														"type": "string",
+														"nullable": true,
+														"format": "date-time"
+													},
+													"source": { "type": "string" },
+													"status": { "type": "string" }
+												}
+											}
+										}
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/compliance/summary": {
+			"get": {
+				"tags": ["Scoped API - Compliance"],
+				"summary": "Summary of the latest scan of each profile on each host",
+				"description": "Summary of the latest scan of each profile on each host. A credential can ask 60 times a minute for this and the other large reads, and an answer can be up to 45 seconds old. A write through the API ends that. A credential that is limited to host groups gets only what belongs to its hosts. Needs the scope compliance:get.",
+				"security": [{ "basicAuth": [] }],
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"average_score": { "type": "number", "nullable": true },
+										"failed": { "type": "integer" },
+										"hosts_enabled": { "type": "integer" },
+										"hosts_scanned": { "type": "integer" },
+										"hosts_total": { "type": "integer" },
+										"last_scan_at": {
+											"type": "string",
+											"format": "date-time",
+											"nullable": true
+										},
+										"not_applicable": { "type": "integer" },
+										"passed": { "type": "integer" },
+										"profiles": {
+											"type": "array",
+											"items": {
+												"type": "object",
+												"properties": {
+													"average_score": {
+														"type": "number",
+														"nullable": true
+													},
+													"failed": { "type": "integer" },
+													"hosts_scanned": { "type": "integer" },
+													"id": { "type": "string" },
+													"name": { "type": "string" },
+													"passed": { "type": "integer" },
+													"type": { "type": "string" }
+												}
+											}
+										},
+										"skipped": { "type": "integer" },
+										"warnings": { "type": "integer" }
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/compliance/scans": {
+			"get": {
+				"tags": ["Scoped API - Compliance"],
+				"summary": "List scans, the newest first",
+				"description": "List scans, the newest first. A credential that is limited to host groups gets only what belongs to its hosts. Needs the scope compliance:get.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "host_id",
+						"in": "query",
+						"description": "Only this host",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "status",
+						"in": "query",
+						"description": "Exact status, such as completed",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "profile_id",
+						"in": "query",
+						"description": "Only this profile",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "profile_type",
+						"in": "query",
+						"description": "Exact profile type, such as openscap",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "page",
+						"in": "query",
+						"description": "Page number, from 1",
+						"schema": { "type": "integer", "minimum": 1 }
+					},
+					{
+						"name": "limit",
+						"in": "query",
+						"description": "Rows per page: 50 unless sent, 200 at most",
+						"schema": { "type": "integer", "minimum": 1, "maximum": 200 }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"pagination": { "$ref": "#/components/schemas/Pagination" },
+										"scans": {
+											"type": "array",
+											"items": {
+												"type": "object",
+												"properties": {
+													"api_credential_id": {
+														"type": "string",
+														"nullable": true
+													},
+													"api_credential_name": {
+														"type": "string",
+														"nullable": true
+													},
+													"completed_at": {
+														"type": "string",
+														"format": "date-time",
+														"nullable": true
+													},
+													"error_message": {
+														"type": "string",
+														"nullable": true
+													},
+													"failed": { "type": "integer" },
+													"friendly_name": { "type": "string" },
+													"host_id": { "type": "string" },
+													"hostname": { "type": "string", "nullable": true },
+													"id": { "type": "string" },
+													"not_applicable": { "type": "integer" },
+													"passed": { "type": "integer" },
+													"profile_id": { "type": "string" },
+													"profile_name": { "type": "string" },
+													"profile_type": { "type": "string" },
+													"score": { "type": "number", "nullable": true },
+													"skipped": { "type": "integer" },
+													"started_at": {
+														"type": "string",
+														"format": "date-time"
+													},
+													"status": { "type": "string" },
+													"total_rules": { "type": "integer" },
+													"warnings": { "type": "integer" }
+												}
+											}
+										}
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/compliance/scans/{scanId}": {
+			"get": {
+				"tags": ["Scoped API - Compliance"],
+				"summary": "Get a scan",
+				"description": "Get a scan. A credential that is limited to host groups gets 404 for a host outside them. Needs the scope compliance:get.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "scanId",
+						"in": "path",
+						"required": true,
+						"schema": { "type": "string" }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"api_credential_id": { "type": "string", "nullable": true },
+										"api_credential_name": {
+											"type": "string",
+											"nullable": true
+										},
+										"completed_at": {
+											"type": "string",
+											"format": "date-time",
+											"nullable": true
+										},
+										"error_message": { "type": "string", "nullable": true },
+										"failed": { "type": "integer" },
+										"friendly_name": { "type": "string" },
+										"host_id": { "type": "string" },
+										"hostname": { "type": "string", "nullable": true },
+										"id": { "type": "string" },
+										"not_applicable": { "type": "integer" },
+										"passed": { "type": "integer" },
+										"profile_id": { "type": "string" },
+										"profile_name": { "type": "string" },
+										"profile_type": { "type": "string" },
+										"score": { "type": "number", "nullable": true },
+										"skipped": { "type": "integer" },
+										"started_at": { "type": "string", "format": "date-time" },
+										"status": { "type": "string" },
+										"total_rules": { "type": "integer" },
+										"warnings": { "type": "integer" }
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"404": { "$ref": "#/components/responses/ScopedNotFound" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/compliance/scans/{scanId}/results": {
+			"get": {
+				"tags": ["Scoped API - Compliance"],
+				"summary": "List the results of a scan",
+				"description": "List the results of a scan. A credential that is limited to host groups gets 404 for a host outside them. Needs the scope compliance:get.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "scanId",
+						"in": "path",
+						"required": true,
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "status",
+						"in": "query",
+						"description": "pass, fail, warn, skip, notapplicable or error",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "severity",
+						"in": "query",
+						"description": "Exact severity",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "page",
+						"in": "query",
+						"description": "Page number, from 1",
+						"schema": { "type": "integer", "minimum": 1 }
+					},
+					{
+						"name": "limit",
+						"in": "query",
+						"description": "Rows per page: 50 unless sent, 200 at most",
+						"schema": { "type": "integer", "minimum": 1, "maximum": 200 }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"pagination": { "$ref": "#/components/schemas/Pagination" },
+										"results": {
+											"type": "array",
+											"items": {
+												"type": "object",
+												"properties": {
+													"actual": { "type": "string", "nullable": true },
+													"expected": { "type": "string", "nullable": true },
+													"finding": { "type": "string", "nullable": true },
+													"id": { "type": "string" },
+													"remediation": { "type": "string", "nullable": true },
+													"rule_id": { "type": "string" },
+													"rule_ref": { "type": "string" },
+													"section": { "type": "string", "nullable": true },
+													"severity": { "type": "string", "nullable": true },
+													"status": { "type": "string" },
+													"title": { "type": "string" }
+												}
+											}
+										}
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"404": { "$ref": "#/components/responses/ScopedNotFound" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/compliance/rules": {
+			"get": {
+				"tags": ["Scoped API - Compliance"],
+				"summary": "List rules with the number of hosts that pass and fail them, most failures first",
+				"description": "List rules with the number of hosts that pass and fail them, most failures first. A credential can ask 60 times a minute for this and the other large reads, and an answer can be up to 45 seconds old. A write through the API ends that. A credential that is limited to host groups gets only what belongs to its hosts. Needs the scope compliance:get.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "search",
+						"in": "query",
+						"description": "Part of the title or reference",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "severity",
+						"in": "query",
+						"description": "Exact severity",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "profile_id",
+						"in": "query",
+						"description": "Only this profile",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "failing",
+						"in": "query",
+						"description": "At least one host fails it: true or false",
+						"schema": { "type": "boolean" }
+					},
+					{
+						"name": "page",
+						"in": "query",
+						"description": "Page number, from 1",
+						"schema": { "type": "integer", "minimum": 1 }
+					},
+					{
+						"name": "limit",
+						"in": "query",
+						"description": "Rows per page: 50 unless sent, 200 at most",
+						"schema": { "type": "integer", "minimum": 1, "maximum": 200 }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"pagination": { "$ref": "#/components/schemas/Pagination" },
+										"rules": {
+											"type": "array",
+											"items": {
+												"type": "object",
+												"properties": {
+													"hosts_failed": { "type": "integer" },
+													"hosts_passed": { "type": "integer" },
+													"hosts_warned": { "type": "integer" },
+													"id": { "type": "string" },
+													"profile_id": { "type": "string" },
+													"profile_name": { "type": "string" },
+													"profile_type": { "type": "string" },
+													"rule_ref": { "type": "string" },
+													"section": { "type": "string", "nullable": true },
+													"severity": { "type": "string", "nullable": true },
+													"title": { "type": "string" }
+												}
+											}
+										}
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/compliance/rules/{ruleId}": {
+			"get": {
+				"tags": ["Scoped API - Compliance"],
+				"summary": "Get a rule with its text",
+				"description": "Get a rule with its text. A credential can ask 60 times a minute for this and the other large reads, and an answer can be up to 45 seconds old. A write through the API ends that. A credential that is limited to host groups gets only what belongs to its hosts. Needs the scope compliance:get.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "ruleId",
+						"in": "path",
+						"required": true,
+						"schema": { "type": "string" }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"description": { "type": "string", "nullable": true },
+										"hosts_failed": { "type": "integer" },
+										"hosts_passed": { "type": "integer" },
+										"hosts_warned": { "type": "integer" },
+										"id": { "type": "string" },
+										"profile_id": { "type": "string" },
+										"profile_name": { "type": "string" },
+										"profile_type": { "type": "string" },
+										"rationale": { "type": "string", "nullable": true },
+										"remediation": { "type": "string", "nullable": true },
+										"rule_ref": { "type": "string" },
+										"section": { "type": "string", "nullable": true },
+										"severity": { "type": "string", "nullable": true },
+										"title": { "type": "string" }
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"404": { "$ref": "#/components/responses/ScopedNotFound" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/hosts/{hostId}/compliance/trends": {
+			"get": {
+				"tags": ["Scoped API - Compliance"],
+				"summary": "List the scores of a host's completed scans, the newest first",
+				"description": "List the scores of a host's completed scans, the newest first. A credential that is limited to host groups gets 404 for a host outside them. Needs the scope compliance:get.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "hostId",
+						"in": "path",
+						"required": true,
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "profile_type",
+						"in": "query",
+						"description": "Exact profile type, such as openscap",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "page",
+						"in": "query",
+						"description": "Page number, from 1",
+						"schema": { "type": "integer", "minimum": 1 }
+					},
+					{
+						"name": "limit",
+						"in": "query",
+						"description": "Rows per page: 50 unless sent, 200 at most",
+						"schema": { "type": "integer", "minimum": 1, "maximum": 200 }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"pagination": { "$ref": "#/components/schemas/Pagination" },
+										"trends": {
+											"type": "array",
+											"items": {
+												"type": "object",
+												"properties": {
+													"completed_at": {
+														"type": "string",
+														"format": "date-time",
+														"nullable": true
+													},
+													"failed": { "type": "integer" },
+													"passed": { "type": "integer" },
+													"profile_id": { "type": "string" },
+													"profile_name": { "type": "string" },
+													"profile_type": { "type": "string" },
+													"scan_id": { "type": "string" },
+													"score": { "type": "number", "nullable": true }
+												}
+											}
+										}
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"404": { "$ref": "#/components/responses/ScopedNotFound" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/hosts/{hostId}/compliance/scan": {
+			"post": {
+				"tags": ["Scoped API - Compliance"],
+				"summary": "Start a compliance scan",
+				"description": "Start a compliance scan. It never changes the host. agent_connected is there only with the scope host:get. A credential that is limited to host groups gets 404 for a host outside them. Needs the scope compliance:scan.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "hostId",
+						"in": "path",
+						"required": true,
+						"schema": { "type": "string" }
+					}
+				],
+				"requestBody": {
+					"required": false,
+					"content": {
+						"application/json": {
+							"schema": {
+								"type": "object",
+								"properties": {
+									"profile_type": {
+										"type": "string",
+										"description": "all unless sent"
+									},
+									"profile_id": { "type": "string", "nullable": true },
+									"fetch_remote_resources": { "type": "boolean" }
+								}
+							}
+						}
+					}
+				},
+				"responses": {
+					"202": {
+						"description": "Accepted",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"host_id": { "type": "string" },
+										"job_id": { "type": "string" },
+										"agent_connected": { "type": "boolean" },
+										"message": { "type": "string" }
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"402": { "$ref": "#/components/responses/ScopedNotLicensed" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"404": { "$ref": "#/components/responses/ScopedNotFound" },
+					"409": { "$ref": "#/components/responses/ScopedConflict" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/hosts/{hostId}/compliance/cancel": {
+			"post": {
+				"tags": ["Scoped API - Compliance"],
+				"summary": "Cancel the compliance scan of a host",
+				"description": "Cancel the compliance scan of a host. A credential that is limited to host groups gets 404 for a host outside them. Needs the scope compliance:scan.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "hostId",
+						"in": "path",
+						"required": true,
+						"schema": { "type": "string" }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"host_id": { "type": "string" },
+										"scans_cancelled": { "type": "integer" },
+										"message": { "type": "string" }
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"404": { "$ref": "#/components/responses/ScopedNotFound" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/alerts": {
+			"get": {
+				"tags": ["Scoped API - Alerts"],
+				"summary": "List alerts, the newest first",
+				"description": "A credential can ask 60 times a minute for this and the other large reads, and an answer can be up to 45 seconds old. A write through the API ends that. List alerts, the newest first. A credential that is limited to host groups does not see alerts without a host. Alerts about guest snapshots and storage have a neutral text for a credential that is limited to host groups. A credential that is limited to host groups gets only what belongs to its hosts. Needs the scope alert:get.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "host_id",
+						"in": "query",
+						"description": "Only this host",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "type",
+						"in": "query",
+						"description": "Exact type, such as host_down",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "severity",
+						"in": "query",
+						"description": "informational, warning, error or critical",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "active",
+						"in": "query",
+						"description": "Is active: true or false",
+						"schema": { "type": "boolean" }
+					},
+					{
+						"name": "assigned",
+						"in": "query",
+						"description": "Is assigned to someone: true or false",
+						"schema": { "type": "boolean" }
+					},
+					{
+						"name": "page",
+						"in": "query",
+						"description": "Page number, from 1",
+						"schema": { "type": "integer", "minimum": 1 }
+					},
+					{
+						"name": "limit",
+						"in": "query",
+						"description": "Rows per page: 50 unless sent, 200 at most",
+						"schema": { "type": "integer", "minimum": 1, "maximum": 200 }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"alerts": {
+											"type": "array",
+											"items": {
+												"type": "object",
+												"properties": {
+													"assigned_to": { "type": "string", "nullable": true },
+													"assigned_to_user_id": {
+														"type": "string",
+														"nullable": true
+													},
+													"created_at": {
+														"type": "string",
+														"format": "date-time"
+													},
+													"friendly_name": {
+														"type": "string",
+														"nullable": true
+													},
+													"host_id": { "type": "string", "nullable": true },
+													"hostname": { "type": "string", "nullable": true },
+													"id": { "type": "string" },
+													"is_active": { "type": "boolean" },
+													"last_action": { "type": "string", "nullable": true },
+													"message": { "type": "string" },
+													"resolved_at": {
+														"type": "string",
+														"nullable": true,
+														"format": "date-time"
+													},
+													"resolved_by": { "type": "string", "nullable": true },
+													"severity": { "type": "string" },
+													"title": { "type": "string" },
+													"type": { "type": "string" },
+													"updated_at": {
+														"type": "string",
+														"format": "date-time"
+													}
+												}
+											}
+										},
+										"pagination": { "$ref": "#/components/schemas/Pagination" }
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/alerts/counts": {
+			"get": {
+				"tags": ["Scoped API - Alerts"],
+				"summary": "Count alerts",
+				"description": "Count alerts. A credential that is limited to host groups gets only what belongs to its hosts. Needs the scope alert:get.",
+				"security": [{ "basicAuth": [] }],
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"active": { "type": "integer" },
+										"active_by_type": {
+											"type": "array",
+											"items": {
+												"type": "object",
+												"properties": {
+													"active": { "type": "integer" },
+													"type": { "type": "string" }
+												}
+											}
+										},
+										"active_critical": { "type": "integer" },
+										"active_error": { "type": "integer" },
+										"active_informational": { "type": "integer" },
+										"active_unassigned": { "type": "integer" },
+										"active_warning": { "type": "integer" },
+										"total": { "type": "integer" }
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/alerts/{alertId}": {
+			"get": {
+				"tags": ["Scoped API - Alerts"],
+				"summary": "Get an alert",
+				"description": "Get an alert. Alerts about guest snapshots and storage have a neutral text for a credential that is limited to host groups. A credential that is limited to host groups gets 404 for a host outside them. Needs the scope alert:get.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "alertId",
+						"in": "path",
+						"required": true,
+						"schema": { "type": "string" }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"assigned_to": { "type": "string", "nullable": true },
+										"assigned_to_user_id": {
+											"type": "string",
+											"nullable": true
+										},
+										"created_at": { "type": "string", "format": "date-time" },
+										"friendly_name": { "type": "string", "nullable": true },
+										"host_id": { "type": "string", "nullable": true },
+										"hostname": { "type": "string", "nullable": true },
+										"id": { "type": "string" },
+										"is_active": { "type": "boolean" },
+										"last_action": { "type": "string", "nullable": true },
+										"message": { "type": "string" },
+										"resolved_at": {
+											"type": "string",
+											"nullable": true,
+											"format": "date-time"
+										},
+										"resolved_by": { "type": "string", "nullable": true },
+										"severity": { "type": "string" },
+										"title": { "type": "string" },
+										"type": { "type": "string" },
+										"updated_at": { "type": "string", "format": "date-time" }
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"404": { "$ref": "#/components/responses/ScopedNotFound" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/alerts/{alertId}/history": {
+			"get": {
+				"tags": ["Scoped API - Alerts"],
+				"summary": "List what happened to an alert, the newest first",
+				"description": "List what happened to an alert, the newest first. A credential that is limited to host groups gets 404 for a host outside them. Needs the scope alert:get.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "alertId",
+						"in": "path",
+						"required": true,
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "page",
+						"in": "query",
+						"description": "Page number, from 1",
+						"schema": { "type": "integer", "minimum": 1 }
+					},
+					{
+						"name": "limit",
+						"in": "query",
+						"description": "Rows per page: 50 unless sent, 200 at most",
+						"schema": { "type": "integer", "minimum": 1, "maximum": 200 }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"history": {
+											"type": "array",
+											"items": {
+												"type": "object",
+												"properties": {
+													"action": { "type": "string" },
+													"by": { "type": "string", "nullable": true },
+													"created_at": {
+														"type": "string",
+														"format": "date-time"
+													},
+													"id": { "type": "string" }
+												}
+											}
+										},
+										"pagination": { "$ref": "#/components/schemas/Pagination" }
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"404": { "$ref": "#/components/responses/ScopedNotFound" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/alerts/{alertId}/action": {
+			"post": {
+				"tags": ["Scoped API - Alerts"],
+				"summary": "Acknowledge, resolve or otherwise handle an alert",
+				"description": "Acknowledge, resolve or otherwise handle an alert. Without the scope alert:get the answer has only the ID and what was sent. A credential that is limited to host groups gets 404 for a host outside them. Needs the scope alert:manage.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "alertId",
+						"in": "path",
+						"required": true,
+						"schema": { "type": "string" }
+					}
+				],
+				"requestBody": {
+					"required": true,
+					"content": {
+						"application/json": {
+							"schema": {
+								"type": "object",
+								"properties": {
+									"action": {
+										"type": "string",
+										"enum": [
+											"acknowledged",
+											"investigating",
+											"escalated",
+											"silenced",
+											"unsilenced",
+											"done",
+											"resolved"
+										]
+									}
+								},
+								"required": ["action"]
+							}
+						}
+					}
+				},
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"assigned_to": { "type": "string", "nullable": true },
+										"assigned_to_user_id": {
+											"type": "string",
+											"nullable": true
+										},
+										"created_at": { "type": "string", "format": "date-time" },
+										"friendly_name": { "type": "string", "nullable": true },
+										"host_id": { "type": "string", "nullable": true },
+										"hostname": { "type": "string", "nullable": true },
+										"id": { "type": "string" },
+										"is_active": { "type": "boolean" },
+										"last_action": { "type": "string", "nullable": true },
+										"message": { "type": "string" },
+										"resolved_at": {
+											"type": "string",
+											"nullable": true,
+											"format": "date-time"
+										},
+										"resolved_by": { "type": "string", "nullable": true },
+										"severity": { "type": "string" },
+										"title": { "type": "string" },
+										"type": { "type": "string" },
+										"updated_at": { "type": "string", "format": "date-time" }
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"404": { "$ref": "#/components/responses/ScopedNotFound" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/alerts/{alertId}/assign": {
+			"post": {
+				"tags": ["Scoped API - Alerts"],
+				"summary": "Assign an alert to a user, or to the owner of the credential",
+				"description": "Assign an alert to a user, or to the owner of the credential. Without the scope alert:get the answer has only the ID and what was sent. A credential that is limited to host groups gets 404 for a host outside them. Needs the scope alert:manage.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "alertId",
+						"in": "path",
+						"required": true,
+						"schema": { "type": "string" }
+					}
+				],
+				"requestBody": {
+					"required": false,
+					"content": {
+						"application/json": {
+							"schema": {
+								"type": "object",
+								"properties": {
+									"user_id": {
+										"type": "string",
+										"description": "The owner of the credential unless sent"
+									}
+								}
+							}
+						}
+					}
+				},
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"assigned_to": { "type": "string", "nullable": true },
+										"assigned_to_user_id": {
+											"type": "string",
+											"nullable": true
+										},
+										"created_at": { "type": "string", "format": "date-time" },
+										"friendly_name": { "type": "string", "nullable": true },
+										"host_id": { "type": "string", "nullable": true },
+										"hostname": { "type": "string", "nullable": true },
+										"id": { "type": "string" },
+										"is_active": { "type": "boolean" },
+										"last_action": { "type": "string", "nullable": true },
+										"message": { "type": "string" },
+										"resolved_at": {
+											"type": "string",
+											"nullable": true,
+											"format": "date-time"
+										},
+										"resolved_by": { "type": "string", "nullable": true },
+										"severity": { "type": "string" },
+										"title": { "type": "string" },
+										"type": { "type": "string" },
+										"updated_at": { "type": "string", "format": "date-time" }
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"404": { "$ref": "#/components/responses/ScopedNotFound" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/alerts/{alertId}/unassign": {
+			"post": {
+				"tags": ["Scoped API - Alerts"],
+				"summary": "Take the assignment off an alert",
+				"description": "Take the assignment off an alert. Without the scope alert:get the answer has only the ID and what was sent. A credential that is limited to host groups gets 404 for a host outside them. Needs the scope alert:manage.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "alertId",
+						"in": "path",
+						"required": true,
+						"schema": { "type": "string" }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"assigned_to": { "type": "string", "nullable": true },
+										"assigned_to_user_id": {
+											"type": "string",
+											"nullable": true
+										},
+										"created_at": { "type": "string", "format": "date-time" },
+										"friendly_name": { "type": "string", "nullable": true },
+										"host_id": { "type": "string", "nullable": true },
+										"hostname": { "type": "string", "nullable": true },
+										"id": { "type": "string" },
+										"is_active": { "type": "boolean" },
+										"last_action": { "type": "string", "nullable": true },
+										"message": { "type": "string" },
+										"resolved_at": {
+											"type": "string",
+											"nullable": true,
+											"format": "date-time"
+										},
+										"resolved_by": { "type": "string", "nullable": true },
+										"severity": { "type": "string" },
+										"title": { "type": "string" },
+										"type": { "type": "string" },
+										"updated_at": { "type": "string", "format": "date-time" }
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"404": { "$ref": "#/components/responses/ScopedNotFound" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/docker/hosts": {
+			"get": {
+				"tags": ["Scoped API - Docker"],
+				"summary": "List hosts with Docker",
+				"description": "List hosts with Docker. A credential that is limited to host groups gets only what belongs to its hosts. Needs the scope docker:get.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "page",
+						"in": "query",
+						"description": "Page number, from 1",
+						"schema": { "type": "integer", "minimum": 1 }
+					},
+					{
+						"name": "limit",
+						"in": "query",
+						"description": "Rows per page: 50 unless sent, 200 at most",
+						"schema": { "type": "integer", "minimum": 1, "maximum": 200 }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"hosts": {
+											"type": "array",
+											"items": {
+												"type": "object",
+												"properties": {
+													"containers_count": { "type": "integer" },
+													"containers_running": { "type": "integer" },
+													"friendly_name": { "type": "string" },
+													"host_id": { "type": "string" },
+													"hostname": { "type": "string", "nullable": true },
+													"images_count": { "type": "integer" },
+													"ip": { "type": "string", "nullable": true },
+													"networks_count": { "type": "integer" },
+													"volumes_count": { "type": "integer" }
+												}
+											}
+										},
+										"pagination": { "$ref": "#/components/schemas/Pagination" }
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/docker/containers": {
+			"get": {
+				"tags": ["Scoped API - Docker"],
+				"summary": "List containers",
+				"description": "List containers. A credential that is limited to host groups gets only what belongs to its hosts. Needs the scope docker:get.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "host_id",
+						"in": "query",
+						"description": "Only this host",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "status",
+						"in": "query",
+						"description": "Exact status, such as running",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "image_id",
+						"in": "query",
+						"description": "Only this image",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "search",
+						"in": "query",
+						"description": "Part of the container or image name",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "page",
+						"in": "query",
+						"description": "Page number, from 1",
+						"schema": { "type": "integer", "minimum": 1 }
+					},
+					{
+						"name": "limit",
+						"in": "query",
+						"description": "Rows per page: 50 unless sent, 200 at most",
+						"schema": { "type": "integer", "minimum": 1, "maximum": 200 }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"containers": {
+											"type": "array",
+											"items": {
+												"type": "object",
+												"properties": {
+													"container_id": { "type": "string" },
+													"created_at": {
+														"type": "string",
+														"format": "date-time"
+													},
+													"friendly_name": { "type": "string" },
+													"host_id": { "type": "string" },
+													"hostname": { "type": "string", "nullable": true },
+													"id": { "type": "string" },
+													"image_id": { "type": "string", "nullable": true },
+													"image_name": { "type": "string" },
+													"image_stale": { "type": "boolean" },
+													"image_tag": { "type": "string" },
+													"last_checked": {
+														"type": "string",
+														"format": "date-time"
+													},
+													"name": { "type": "string" },
+													"ports": { "nullable": true },
+													"restart_count": { "type": "integer" },
+													"started_at": {
+														"type": "string",
+														"nullable": true,
+														"format": "date-time"
+													},
+													"state": { "type": "string", "nullable": true },
+													"status": { "type": "string" }
+												}
+											}
+										},
+										"pagination": { "$ref": "#/components/schemas/Pagination" }
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/docker/containers/{containerId}": {
+			"get": {
+				"tags": ["Scoped API - Docker"],
+				"summary": "Get a container",
+				"description": "Get a container. A credential that is limited to host groups gets only what belongs to its hosts. Needs the scope docker:get.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "containerId",
+						"in": "path",
+						"required": true,
+						"schema": { "type": "string" }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"container_id": { "type": "string" },
+										"created_at": { "type": "string", "format": "date-time" },
+										"friendly_name": { "type": "string" },
+										"host_id": { "type": "string" },
+										"hostname": { "type": "string", "nullable": true },
+										"id": { "type": "string" },
+										"image_id": { "type": "string", "nullable": true },
+										"image_name": { "type": "string" },
+										"image_stale": { "type": "boolean" },
+										"image_tag": { "type": "string" },
+										"last_checked": { "type": "string", "format": "date-time" },
+										"name": { "type": "string" },
+										"ports": { "nullable": true },
+										"restart_count": { "type": "integer" },
+										"started_at": {
+											"type": "string",
+											"nullable": true,
+											"format": "date-time"
+										},
+										"state": { "type": "string", "nullable": true },
+										"status": { "type": "string" }
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"404": { "$ref": "#/components/responses/ScopedNotFound" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/docker/images": {
+			"get": {
+				"tags": ["Scoped API - Docker"],
+				"summary": "List images",
+				"description": "List images. created_at is left out for a credential that is limited to host groups. A credential that is limited to host groups gets only what belongs to its hosts. Needs the scope docker:get.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "search",
+						"in": "query",
+						"description": "Part of the repository",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "source",
+						"in": "query",
+						"description": "Exact source, such as docker-hub",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "update_available",
+						"in": "query",
+						"description": "An update is available: true or false",
+						"schema": { "type": "boolean" }
+					},
+					{
+						"name": "page",
+						"in": "query",
+						"description": "Page number, from 1",
+						"schema": { "type": "integer", "minimum": 1 }
+					},
+					{
+						"name": "limit",
+						"in": "query",
+						"description": "Rows per page: 50 unless sent, 200 at most",
+						"schema": { "type": "integer", "minimum": 1, "maximum": 200 }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"images": {
+											"type": "array",
+											"items": {
+												"type": "object",
+												"properties": {
+													"containers_count": { "type": "integer" },
+													"created_at": {
+														"type": "string",
+														"format": "date-time"
+													},
+													"digest": { "type": "string", "nullable": true },
+													"hosts_count": { "type": "integer" },
+													"id": { "type": "string" },
+													"image_id": { "type": "string", "nullable": true },
+													"last_checked": {
+														"type": "string",
+														"format": "date-time"
+													},
+													"repository": { "type": "string" },
+													"size_bytes": { "type": "integer", "nullable": true },
+													"source": { "type": "string" },
+													"tag": { "type": "string" },
+													"update_available": { "type": "boolean" }
+												}
+											}
+										},
+										"pagination": { "$ref": "#/components/schemas/Pagination" }
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/docker/images/{imageId}": {
+			"get": {
+				"tags": ["Scoped API - Docker"],
+				"summary": "Get an image with its update check on each host",
+				"description": "Get an image with its update check on each host. created_at is left out for a credential that is limited to host groups. A credential that is limited to host groups gets only what belongs to its hosts. Needs the scope docker:get.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "imageId",
+						"in": "path",
+						"required": true,
+						"schema": { "type": "string" }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"containers_count": { "type": "integer" },
+										"created_at": { "type": "string", "format": "date-time" },
+										"digest": { "type": "string", "nullable": true },
+										"hosts_count": { "type": "integer" },
+										"id": { "type": "string" },
+										"image_id": { "type": "string", "nullable": true },
+										"last_checked": { "type": "string", "format": "date-time" },
+										"repository": { "type": "string" },
+										"size_bytes": { "type": "integer", "nullable": true },
+										"source": { "type": "string" },
+										"tag": { "type": "string" },
+										"update_available": { "type": "boolean" },
+										"update_checks": {
+											"type": "array",
+											"items": {
+												"type": "object",
+												"properties": {
+													"checked_at": {
+														"type": "string",
+														"format": "date-time"
+													},
+													"first_seen_update_at": {
+														"type": "string",
+														"nullable": true,
+														"format": "date-time"
+													},
+													"friendly_name": { "type": "string" },
+													"host_id": { "type": "string" },
+													"hostname": { "type": "string", "nullable": true },
+													"local_digest": {
+														"type": "string",
+														"nullable": true
+													},
+													"reason": { "type": "string", "nullable": true },
+													"registry": { "type": "string", "nullable": true },
+													"remote_digest": {
+														"type": "string",
+														"nullable": true
+													},
+													"status": { "type": "string" }
+												}
+											}
+										}
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"404": { "$ref": "#/components/responses/ScopedNotFound" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/docker/networks": {
+			"get": {
+				"tags": ["Scoped API - Docker"],
+				"summary": "List networks",
+				"description": "List networks. A credential that is limited to host groups gets only what belongs to its hosts. Needs the scope docker:get.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "host_id",
+						"in": "query",
+						"description": "Only this host",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "driver",
+						"in": "query",
+						"description": "Exact driver",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "search",
+						"in": "query",
+						"description": "Part of the name",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "page",
+						"in": "query",
+						"description": "Page number, from 1",
+						"schema": { "type": "integer", "minimum": 1 }
+					},
+					{
+						"name": "limit",
+						"in": "query",
+						"description": "Rows per page: 50 unless sent, 200 at most",
+						"schema": { "type": "integer", "minimum": 1, "maximum": 200 }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"networks": {
+											"type": "array",
+											"items": {
+												"type": "object",
+												"properties": {
+													"container_count": { "type": "integer" },
+													"created_at": {
+														"type": "string",
+														"nullable": true,
+														"format": "date-time"
+													},
+													"driver": { "type": "string" },
+													"friendly_name": { "type": "string" },
+													"host_id": { "type": "string" },
+													"hostname": { "type": "string", "nullable": true },
+													"id": { "type": "string" },
+													"internal": { "type": "boolean" },
+													"ipv6_enabled": { "type": "boolean" },
+													"last_checked": {
+														"type": "string",
+														"format": "date-time"
+													},
+													"name": { "type": "string" },
+													"network_id": { "type": "string" },
+													"scope": { "type": "string" }
+												}
+											}
+										},
+										"pagination": { "$ref": "#/components/schemas/Pagination" }
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/docker/volumes": {
+			"get": {
+				"tags": ["Scoped API - Docker"],
+				"summary": "List volumes",
+				"description": "List volumes. A credential that is limited to host groups gets only what belongs to its hosts. Needs the scope docker:get.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "host_id",
+						"in": "query",
+						"description": "Only this host",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "driver",
+						"in": "query",
+						"description": "Exact driver",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "search",
+						"in": "query",
+						"description": "Part of the name",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "page",
+						"in": "query",
+						"description": "Page number, from 1",
+						"schema": { "type": "integer", "minimum": 1 }
+					},
+					{
+						"name": "limit",
+						"in": "query",
+						"description": "Rows per page: 50 unless sent, 200 at most",
+						"schema": { "type": "integer", "minimum": 1, "maximum": 200 }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"pagination": { "$ref": "#/components/schemas/Pagination" },
+										"volumes": {
+											"type": "array",
+											"items": {
+												"type": "object",
+												"properties": {
+													"created_at": {
+														"type": "string",
+														"format": "date-time"
+													},
+													"driver": { "type": "string" },
+													"friendly_name": { "type": "string" },
+													"host_id": { "type": "string" },
+													"hostname": { "type": "string", "nullable": true },
+													"id": { "type": "string" },
+													"last_checked": {
+														"type": "string",
+														"format": "date-time"
+													},
+													"name": { "type": "string" },
+													"ref_count": { "type": "integer" },
+													"scope": { "type": "string" },
+													"size_bytes": { "type": "integer", "nullable": true },
+													"volume_id": { "type": "string" }
+												}
+											}
+										}
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/docker/image_checks": {
+			"post": {
+				"tags": ["Scoped API - Docker"],
+				"summary": "Check for image updates on all connected Docker hosts",
+				"description": "Check for image updates on all connected Docker hosts. hosts_offline is there only with the scope docker:get. 6 times a minute for the whole server, together with the web page. Not for a credential that is limited to host groups. Needs the scope docker:check.",
+				"security": [{ "basicAuth": [] }],
+				"responses": {
+					"202": {
+						"description": "Accepted",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"hosts_asked": { "type": "integer" },
+										"hosts_offline": { "type": "integer" }
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/hosts/{hostId}/docker/image_check": {
+			"post": {
+				"tags": ["Scoped API - Docker"],
+				"summary": "Check for image updates on a host",
+				"description": "Check for image updates on a host. 6 times a minute for the whole server, together with the web page. A credential that is limited to host groups gets 404 for a host outside them. Needs the scope docker:check.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "hostId",
+						"in": "path",
+						"required": true,
+						"schema": { "type": "string" }
+					}
+				],
+				"responses": {
+					"202": {
+						"description": "Accepted",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"host_id": { "type": "string" },
+										"message": { "type": "string" }
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"402": { "$ref": "#/components/responses/ScopedNotLicensed" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"404": { "$ref": "#/components/responses/ScopedNotFound" },
+					"409": { "$ref": "#/components/responses/ScopedConflict" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/policies": {
+			"get": {
+				"tags": ["Scoped API - Host Policies"],
+				"summary": "List Host Policies",
+				"description": "List Host Policies. A credential that is limited to host groups sees the default policy and those of its groups and hosts. A credential that is limited to host groups gets only what belongs to its hosts. Needs the scope policy:get.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "page",
+						"in": "query",
+						"description": "Page number, from 1",
+						"schema": { "type": "integer", "minimum": 1 }
+					},
+					{
+						"name": "limit",
+						"in": "query",
+						"description": "Rows per page: 50 unless sent, 200 at most",
+						"schema": { "type": "integer", "minimum": 1, "maximum": 200 }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"pagination": { "$ref": "#/components/schemas/Pagination" },
+										"policies": {
+											"type": "array",
+											"items": {
+												"type": "object",
+												"properties": {
+													"created_at": {
+														"type": "string",
+														"format": "date-time"
+													},
+													"description": { "type": "string", "nullable": true },
+													"id": { "type": "string" },
+													"is_default": { "type": "boolean" },
+													"name": { "type": "string" },
+													"priority": { "type": "integer" },
+													"settings": { "type": "object" },
+													"updated_at": {
+														"type": "string",
+														"format": "date-time"
+													}
+												}
+											}
+										}
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/policies/{policyId}": {
+			"get": {
+				"tags": ["Scoped API - Host Policies"],
+				"summary": "Get a Host Policy",
+				"description": "Get a Host Policy. A credential that is limited to host groups gets only what belongs to its hosts. Needs the scope policy:get.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "policyId",
+						"in": "path",
+						"required": true,
+						"schema": { "type": "string" }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"created_at": { "type": "string", "format": "date-time" },
+										"description": { "type": "string", "nullable": true },
+										"id": { "type": "string" },
+										"is_default": { "type": "boolean" },
+										"name": { "type": "string" },
+										"priority": { "type": "integer" },
+										"settings": { "type": "object" },
+										"updated_at": { "type": "string", "format": "date-time" }
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"404": { "$ref": "#/components/responses/ScopedNotFound" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/hosts/{hostId}/effective_policy": {
+			"get": {
+				"tags": ["Scoped API - Host Policies"],
+				"summary": "Get the settings that apply to a host, and where each comes from",
+				"description": "Get the settings that apply to a host, and where each comes from. A credential that is limited to host groups gets 404 for a host outside them. Needs the scope policy:get.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "hostId",
+						"in": "path",
+						"required": true,
+						"schema": { "type": "string" }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"actions": {
+											"type": "array",
+											"items": { "type": "object" }
+										},
+										"approval": {
+											"type": "object",
+											"properties": {
+												"approver_must_differ": { "type": "boolean" }
+											}
+										},
+										"host_locks": { "type": "object" },
+										"integrations": {
+											"type": "object",
+											"properties": {
+												"compliance_mode": {
+													"type": "string",
+													"nullable": true
+												},
+												"docker_bench_enabled": {
+													"type": "boolean",
+													"nullable": true
+												},
+												"docker_enabled": {
+													"type": "boolean",
+													"nullable": true
+												},
+												"openscap_enabled": {
+													"type": "boolean",
+													"nullable": true
+												},
+												"vuln_scanning_enabled": { "type": "boolean" }
+											}
+										},
+										"reboot": {
+											"type": "object",
+											"properties": {
+												"reboot_policy": { "type": "string" },
+												"wait_minutes": { "type": "integer" }
+											}
+										},
+										"run_options": {
+											"type": "object",
+											"properties": {
+												"apt_lock_wait_seconds": {
+													"type": "integer",
+													"nullable": true
+												},
+												"autoremove": { "type": "boolean" },
+												"clean_cache": { "type": "boolean" },
+												"purge": { "type": "boolean" }
+											}
+										},
+										"schedule": {
+											"type": "object",
+											"properties": {
+												"allow_major_os_upgrade": { "type": "boolean" },
+												"approval": { "type": "string", "nullable": true },
+												"delay_minutes": {
+													"type": "integer",
+													"nullable": true
+												},
+												"fixed_time_utc": {
+													"type": "string",
+													"nullable": true
+												},
+												"max_concurrent": { "type": "integer" },
+												"monthday": { "type": "integer", "nullable": true },
+												"nth": { "nullable": true },
+												"offset_days": { "type": "integer", "nullable": true },
+												"patch_delay_type": {
+													"type": "string",
+													"nullable": true
+												},
+												"recurrence": { "type": "string", "nullable": true },
+												"scope": { "type": "string" },
+												"stagger_seconds": { "type": "integer" },
+												"timezone": { "type": "string", "nullable": true },
+												"trigger": { "type": "string" },
+												"weekday": { "type": "integer", "nullable": true },
+												"weekdays": { "nullable": true },
+												"window_minutes": {
+													"type": "integer",
+													"nullable": true
+												},
+												"window_start": { "type": "integer", "nullable": true }
+											}
+										},
+										"sources": { "type": "object" },
+										"winning_policy": {
+											"type": "object",
+											"properties": {
+												"group_id": { "type": "string", "nullable": true },
+												"group_name": { "type": "string", "nullable": true },
+												"id": { "type": "string" },
+												"name": { "type": "string" },
+												"via": { "type": "string", "nullable": true }
+											}
+										}
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"404": { "$ref": "#/components/responses/ScopedNotFound" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/vulnerabilities/summary": {
+			"get": {
+				"tags": ["Scoped API - Vulnerabilities"],
+				"summary": "Count CVEs and hosts",
+				"description": "Count CVEs and hosts. A credential can ask 60 times a minute for this and the other large reads, and an answer can be up to 45 seconds old. A write through the API ends that. A credential that is limited to host groups gets only what belongs to its hosts. Needs the scope vulnerability:get. Needs the Vulnerabilities module.",
+				"security": [{ "basicAuth": [] }],
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"critical": { "type": "integer" },
+										"cves": { "type": "integer" },
+										"exposed": { "type": "integer" },
+										"fixable": { "type": "integer" },
+										"high": { "type": "integer" },
+										"hosts_reboot_pending": { "type": "integer" },
+										"hosts_scanned": { "type": "integer" },
+										"hosts_total": { "type": "integer" },
+										"known_exploited": { "type": "integer" },
+										"last_scan_at": {
+											"type": "string",
+											"format": "date-time",
+											"nullable": true
+										},
+										"low": { "type": "integer" },
+										"medium": { "type": "integer" },
+										"no_fix": { "type": "integer" },
+										"reboot_required": { "type": "integer" },
+										"unconfirmed": { "type": "integer" },
+										"unknown": { "type": "integer" }
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"402": { "$ref": "#/components/responses/ScopedNotLicensed" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/vulnerabilities/cves": {
+			"get": {
+				"tags": ["Scoped API - Vulnerabilities"],
+				"summary": "List CVEs, the worst first",
+				"description": "The summary of a CVE is cut at 2000 characters. List CVEs, the worst first. A credential can ask 60 times a minute for this and the other large reads, and an answer can be up to 45 seconds old. A write through the API ends that. A credential that is limited to host groups gets only what belongs to its hosts. Needs the scope vulnerability:get. Needs the Vulnerabilities module.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "host_id",
+						"in": "query",
+						"description": "Only this host",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "severity",
+						"in": "query",
+						"description": "critical, high, medium, low or unknown",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "status",
+						"in": "query",
+						"description": "fixable, reboot_required, no_fix or unconfirmed",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "search",
+						"in": "query",
+						"description": "Part of the CVE ID or summary",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "known_exploited",
+						"in": "query",
+						"description": "Is known to be exploited: true or false",
+						"schema": { "type": "boolean" }
+					},
+					{
+						"name": "fixable",
+						"in": "query",
+						"description": "A fix can be installed: true or false",
+						"schema": { "type": "boolean" }
+					},
+					{
+						"name": "page",
+						"in": "query",
+						"description": "Page number, from 1",
+						"schema": { "type": "integer", "minimum": 1 }
+					},
+					{
+						"name": "limit",
+						"in": "query",
+						"description": "Rows per page: 50 unless sent, 200 at most",
+						"schema": { "type": "integer", "minimum": 1, "maximum": 200 }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"cves": {
+											"type": "array",
+											"items": {
+												"type": "object",
+												"properties": {
+													"cvss": { "type": "number", "nullable": true },
+													"cvss_vector": { "type": "string", "nullable": true },
+													"epss": { "type": "number", "nullable": true },
+													"epss_percentile": {
+														"type": "number",
+														"nullable": true
+													},
+													"exposed": { "type": "boolean" },
+													"has_exploit": { "type": "boolean" },
+													"hosts_count": { "type": "integer" },
+													"id": { "type": "string" },
+													"known_exploited": { "type": "boolean" },
+													"known_ransomware": { "type": "boolean" },
+													"packages": {
+														"type": "array",
+														"items": { "type": "string" }
+													},
+													"published": {
+														"type": "string",
+														"nullable": true,
+														"format": "date-time"
+													},
+													"remote": { "type": "boolean" },
+													"severity": { "type": "string" },
+													"status": { "type": "string" },
+													"summary": { "type": "string", "nullable": true }
+												}
+											}
+										},
+										"pagination": { "$ref": "#/components/schemas/Pagination" }
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"402": { "$ref": "#/components/responses/ScopedNotLicensed" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/vulnerabilities/cves/{cveId}": {
+			"get": {
+				"tags": ["Scoped API - Vulnerabilities"],
+				"summary": "Get a CVE",
+				"description": "The summary of a CVE is cut at 2000 characters. Get a CVE. A credential that is limited to host groups gets only what belongs to its hosts. Needs the scope vulnerability:get. Needs the Vulnerabilities module.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "cveId",
+						"in": "path",
+						"required": true,
+						"schema": { "type": "string" }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"cvss": { "type": "number", "nullable": true },
+										"cvss_vector": { "type": "string", "nullable": true },
+										"epss": { "type": "number", "nullable": true },
+										"epss_percentile": { "type": "number", "nullable": true },
+										"exposed": { "type": "boolean" },
+										"has_exploit": { "type": "boolean" },
+										"hosts_count": { "type": "integer" },
+										"id": { "type": "string" },
+										"known_exploited": { "type": "boolean" },
+										"known_ransomware": { "type": "boolean" },
+										"packages": {
+											"type": "array",
+											"items": { "type": "string" }
+										},
+										"published": {
+											"type": "string",
+											"nullable": true,
+											"format": "date-time"
+										},
+										"remote": { "type": "boolean" },
+										"severity": { "type": "string" },
+										"status": { "type": "string" },
+										"summary": { "type": "string", "nullable": true }
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"402": { "$ref": "#/components/responses/ScopedNotLicensed" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"404": { "$ref": "#/components/responses/ScopedNotFound" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/vulnerabilities/cves/{cveId}/hosts": {
+			"get": {
+				"tags": ["Scoped API - Vulnerabilities"],
+				"summary": "List the hosts and packages that a CVE affects",
+				"description": "List the hosts and packages that a CVE affects. A credential that is limited to host groups gets only what belongs to its hosts. Needs the scope vulnerability:get. Needs the Vulnerabilities module.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "cveId",
+						"in": "path",
+						"required": true,
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "status",
+						"in": "query",
+						"description": "fixable, reboot_required, no_fix or unconfirmed",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "page",
+						"in": "query",
+						"description": "Page number, from 1",
+						"schema": { "type": "integer", "minimum": 1 }
+					},
+					{
+						"name": "limit",
+						"in": "query",
+						"description": "Rows per page: 50 unless sent, 200 at most",
+						"schema": { "type": "integer", "minimum": 1, "maximum": 200 }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"hosts": {
+											"type": "array",
+											"items": {
+												"type": "object",
+												"properties": {
+													"candidate_version": {
+														"type": "string",
+														"nullable": true
+													},
+													"exposed": { "type": "boolean" },
+													"first_seen": {
+														"type": "string",
+														"format": "date-time"
+													},
+													"fixed_version": {
+														"type": "string",
+														"nullable": true
+													},
+													"friendly_name": { "type": "string" },
+													"host_id": { "type": "string" },
+													"hostname": { "type": "string", "nullable": true },
+													"installed_version": {
+														"type": "string",
+														"nullable": true
+													},
+													"last_seen": {
+														"type": "string",
+														"format": "date-time"
+													},
+													"package": { "type": "string" },
+													"source": { "type": "string" },
+													"source_package": {
+														"type": "string",
+														"nullable": true
+													},
+													"status": { "type": "string" }
+												}
+											}
+										},
+										"pagination": { "$ref": "#/components/schemas/Pagination" }
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"402": { "$ref": "#/components/responses/ScopedNotLicensed" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"404": { "$ref": "#/components/responses/ScopedNotFound" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/vulnerabilities/packages": {
+			"get": {
+				"tags": ["Scoped API - Vulnerabilities"],
+				"summary": "List packages with CVEs, the worst first",
+				"description": "List packages with CVEs, the worst first. A credential can ask 60 times a minute for this and the other large reads, and an answer can be up to 45 seconds old. A write through the API ends that. A credential that is limited to host groups gets only what belongs to its hosts. Needs the scope vulnerability:get. Needs the Vulnerabilities module.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "search",
+						"in": "query",
+						"description": "Part of the name",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "page",
+						"in": "query",
+						"description": "Page number, from 1",
+						"schema": { "type": "integer", "minimum": 1 }
+					},
+					{
+						"name": "limit",
+						"in": "query",
+						"description": "Rows per page: 50 unless sent, 200 at most",
+						"schema": { "type": "integer", "minimum": 1, "maximum": 200 }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"packages": {
+											"type": "array",
+											"items": {
+												"type": "object",
+												"properties": {
+													"critical": { "type": "integer" },
+													"cves": { "type": "integer" },
+													"fixable": { "type": "integer" },
+													"high": { "type": "integer" },
+													"hosts_count": { "type": "integer" },
+													"known_exploited": { "type": "integer" },
+													"low": { "type": "integer" },
+													"medium": { "type": "integer" },
+													"name": { "type": "string" },
+													"unconfirmed": { "type": "integer" }
+												}
+											}
+										},
+										"pagination": { "$ref": "#/components/schemas/Pagination" }
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"402": { "$ref": "#/components/responses/ScopedNotLicensed" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/vulnerabilities/hosts": {
+			"get": {
+				"tags": ["Scoped API - Vulnerabilities"],
+				"summary": "List hosts with their risk, the highest first",
+				"description": "List hosts with their risk, the highest first. A credential that is limited to host groups gets only what belongs to its hosts. Needs the scope vulnerability:get. Needs the Vulnerabilities module.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "host_id",
+						"in": "query",
+						"description": "Only this host",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "scanned",
+						"in": "query",
+						"description": "Has had a CVE scan: true or false",
+						"schema": { "type": "boolean" }
+					},
+					{
+						"name": "page",
+						"in": "query",
+						"description": "Page number, from 1",
+						"schema": { "type": "integer", "minimum": 1 }
+					},
+					{
+						"name": "limit",
+						"in": "query",
+						"description": "Rows per page: 50 unless sent, 200 at most",
+						"schema": { "type": "integer", "minimum": 1, "maximum": 200 }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"hosts": {
+											"type": "array",
+											"items": {
+												"type": "object",
+												"properties": {
+													"critical": { "type": "integer" },
+													"cves": { "type": "integer" },
+													"exposed": { "type": "boolean" },
+													"findings": { "type": "integer" },
+													"fixable": { "type": "integer" },
+													"friendly_name": { "type": "string" },
+													"high": { "type": "integer" },
+													"host_id": { "type": "string" },
+													"hostname": { "type": "string", "nullable": true },
+													"known_exploited": { "type": "integer" },
+													"last_scan_at": {
+														"type": "string",
+														"format": "date-time",
+														"nullable": true
+													},
+													"low": { "type": "integer" },
+													"medium": { "type": "integer" },
+													"no_fix": { "type": "integer" },
+													"os_type": { "type": "string" },
+													"os_version": { "type": "string" },
+													"reboot_pending": { "type": "boolean" },
+													"risk": { "type": "number" },
+													"scanned": { "type": "boolean" },
+													"unconfirmed": { "type": "integer" }
+												}
+											}
+										},
+										"pagination": { "$ref": "#/components/schemas/Pagination" }
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"402": { "$ref": "#/components/responses/ScopedNotLicensed" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/vulnerabilities/findings": {
+			"get": {
+				"tags": ["Scoped API - Vulnerabilities"],
+				"summary": "List other security findings, the worst first",
+				"description": "List other security findings, the worst first. A credential that is limited to host groups gets only what belongs to its hosts. Needs the scope vulnerability:get. Needs the Vulnerabilities module.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "host_id",
+						"in": "query",
+						"description": "Only this host",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "kind",
+						"in": "query",
+						"description": "Exact kind, such as port",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "severity",
+						"in": "query",
+						"description": "critical, high, medium or low",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "page",
+						"in": "query",
+						"description": "Page number, from 1",
+						"schema": { "type": "integer", "minimum": 1 }
+					},
+					{
+						"name": "limit",
+						"in": "query",
+						"description": "Rows per page: 50 unless sent, 200 at most",
+						"schema": { "type": "integer", "minimum": 1, "maximum": 200 }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"findings": {
+											"type": "array",
+											"items": {
+												"type": "object",
+												"properties": {
+													"detail": { "type": "string" },
+													"first_seen": {
+														"type": "string",
+														"format": "date-time"
+													},
+													"friendly_name": { "type": "string" },
+													"host_id": { "type": "string" },
+													"hostname": { "type": "string", "nullable": true },
+													"kind": { "type": "string" },
+													"last_seen": {
+														"type": "string",
+														"format": "date-time"
+													},
+													"ref": { "type": "string" },
+													"severity": { "type": "string" },
+													"title": { "type": "string" }
+												}
+											}
+										},
+										"pagination": { "$ref": "#/components/schemas/Pagination" }
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"402": { "$ref": "#/components/responses/ScopedNotLicensed" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/vulnerabilities/scans": {
+			"get": {
+				"tags": ["Scoped API - Vulnerabilities"],
+				"summary": "List CVE scans, the newest first",
+				"description": "List CVE scans, the newest first. A credential that is limited to host groups gets only what belongs to its hosts. Needs the scope vulnerability:get. Needs the Vulnerabilities module.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "host_id",
+						"in": "query",
+						"description": "Only this host",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "status",
+						"in": "query",
+						"description": "Exact status",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "page",
+						"in": "query",
+						"description": "Page number, from 1",
+						"schema": { "type": "integer", "minimum": 1 }
+					},
+					{
+						"name": "limit",
+						"in": "query",
+						"description": "Rows per page: 50 unless sent, 200 at most",
+						"schema": { "type": "integer", "minimum": 1, "maximum": 200 }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"pagination": { "$ref": "#/components/schemas/Pagination" },
+										"scans": {
+											"type": "array",
+											"items": {
+												"type": "object",
+												"properties": {
+													"cves_found": { "type": "integer" },
+													"finished_at": {
+														"type": "string",
+														"nullable": true,
+														"format": "date-time"
+													},
+													"friendly_name": { "type": "string" },
+													"host_id": { "type": "string" },
+													"hostname": { "type": "string", "nullable": true },
+													"id": { "type": "string" },
+													"items_total": { "type": "integer" },
+													"items_unanswered": { "type": "integer" },
+													"started_at": {
+														"type": "string",
+														"format": "date-time"
+													},
+													"status": { "type": "string" },
+													"trigger": { "type": "string" }
+												}
+											}
+										}
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"402": { "$ref": "#/components/responses/ScopedNotLicensed" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/hosts/{hostId}/vulnerabilities": {
+			"get": {
+				"tags": ["Scoped API - Vulnerabilities"],
+				"summary": "List the vulnerabilities of a host, the worst first",
+				"description": "List the vulnerabilities of a host, the worst first. A credential that is limited to host groups gets 404 for a host outside them. Needs the scope vulnerability:get. Needs the Vulnerabilities module.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "hostId",
+						"in": "path",
+						"required": true,
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "severity",
+						"in": "query",
+						"description": "critical, high, medium, low or unknown",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "status",
+						"in": "query",
+						"description": "fixable, reboot_required, no_fix or unconfirmed",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "page",
+						"in": "query",
+						"description": "Page number, from 1",
+						"schema": { "type": "integer", "minimum": 1 }
+					},
+					{
+						"name": "limit",
+						"in": "query",
+						"description": "Rows per page: 50 unless sent, 200 at most",
+						"schema": { "type": "integer", "minimum": 1, "maximum": 200 }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"pagination": { "$ref": "#/components/schemas/Pagination" },
+										"vulnerabilities": {
+											"type": "array",
+											"items": {
+												"type": "object",
+												"properties": {
+													"candidate_version": {
+														"type": "string",
+														"nullable": true
+													},
+													"cve_id": { "type": "string" },
+													"cvss": { "type": "number", "nullable": true },
+													"epss": { "type": "number", "nullable": true },
+													"exposed": { "type": "boolean" },
+													"first_seen": {
+														"type": "string",
+														"format": "date-time"
+													},
+													"fixed_version": {
+														"type": "string",
+														"nullable": true
+													},
+													"installed_version": {
+														"type": "string",
+														"nullable": true
+													},
+													"known_exploited": { "type": "boolean" },
+													"last_seen": {
+														"type": "string",
+														"format": "date-time"
+													},
+													"package": { "type": "string" },
+													"severity": { "type": "string" },
+													"source": { "type": "string" },
+													"source_package": {
+														"type": "string",
+														"nullable": true
+													},
+													"status": { "type": "string" },
+													"summary": { "type": "string", "nullable": true }
+												}
+											}
+										}
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"402": { "$ref": "#/components/responses/ScopedNotLicensed" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"404": { "$ref": "#/components/responses/ScopedNotFound" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/hosts/{hostId}/vulnerabilities/scan": {
+			"post": {
+				"tags": ["Scoped API - Vulnerabilities"],
+				"summary": "Start a CVE scan",
+				"description": "Start a CVE scan. It counts towards the scan allowance. A credential that is limited to host groups gets 404 for a host outside them. Needs the scope vulnerability:scan. Needs the Vulnerabilities module.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "hostId",
+						"in": "path",
+						"required": true,
+						"schema": { "type": "string" }
+					}
+				],
+				"responses": {
+					"202": {
+						"description": "Accepted",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"host_id": { "type": "string" },
+										"message": { "type": "string" }
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"402": { "$ref": "#/components/responses/ScopedNotLicensed" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"404": { "$ref": "#/components/responses/ScopedNotFound" },
+					"409": { "$ref": "#/components/responses/ScopedConflict" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/hosts/{hostId}/report": {
+			"post": {
+				"tags": ["Scoped API - Hosts"],
+				"summary": "Ask a host for a fresh report",
+				"description": "Ask a host for a fresh report. A credential that is limited to host groups gets 404 for a host outside them. Needs the scope host:report.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "hostId",
+						"in": "path",
+						"required": true,
+						"schema": { "type": "string" }
+					}
+				],
+				"responses": {
+					"202": {
+						"description": "Accepted",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"host_id": { "type": "string" },
+										"message": { "type": "string" }
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"402": { "$ref": "#/components/responses/ScopedNotLicensed" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"404": { "$ref": "#/components/responses/ScopedNotFound" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/hosts/{hostId}/agent_update": {
+			"post": {
+				"tags": ["Scoped API - Hosts"],
+				"summary": "Update the agent of a host",
+				"description": "Update the agent of a host. A credential that is limited to host groups gets 404 for a host outside them. Needs the scope host:report.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "hostId",
+						"in": "path",
+						"required": true,
+						"schema": { "type": "string" }
+					}
+				],
+				"responses": {
+					"202": {
+						"description": "Accepted",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"host_id": { "type": "string" },
+										"job_id": { "type": "string" },
+										"message": { "type": "string" }
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"402": { "$ref": "#/components/responses/ScopedNotLicensed" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"404": { "$ref": "#/components/responses/ScopedNotFound" },
+					"409": { "$ref": "#/components/responses/ScopedConflict" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
 				}
 			}
 		},

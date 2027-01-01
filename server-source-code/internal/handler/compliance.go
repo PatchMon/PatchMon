@@ -18,6 +18,7 @@ import (
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/alerts"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/apiscope"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/jsonlimit"
@@ -155,6 +156,7 @@ type complianceScanPayload struct {
 	Hostname     string               `json:"hostname"`
 	MachineID    string               `json:"machine_id"`
 	AgentVersion string               `json:"agent_version"`
+	ScanType     string               `json:"scan_type"`
 	// ComplianceHash is the agent's canonical hash of the scan payload.
 	// Optional — when present, server validates it before persisting.
 	ComplianceHash string `json:"compliance_hash,omitempty"`
@@ -422,7 +424,7 @@ func (h *ComplianceHandler) ReceiveScans(w http.ResponseWriter, r *http.Request)
 	openscapEnabled := host.ComplianceOpenscapEnabled
 	dockerBenchEnabled := host.ComplianceDockerBenchEnabled
 
-	processed, err := h.complianceStore.SubmitScan(r.Context(), host.ID, openscapEnabled, dockerBenchEnabled, storeScans)
+	processed, err := h.complianceStore.SubmitScan(r.Context(), host.ID, payload.ScanType, openscapEnabled, dockerBenchEnabled, storeScans)
 	if err != nil {
 		slog.Error("compliance submit scan failed", "error", err, "host_id", host.ID)
 		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to save scan results"})
@@ -629,6 +631,9 @@ func (h *ComplianceHandler) GetActiveScans(w http.ResponseWriter, r *http.Reques
 		StartedAt   string  `json:"startedAt"`
 		Status      string  `json:"status"`
 		Connected   bool    `json:"connected"`
+
+		APICredentialID   *string `json:"api_credential_id"`
+		APICredentialName *string `json:"api_credential_name"`
 	}
 	out := make([]scanWithStatus, 0, len(scans))
 	hostIDsInDB := make(map[string]bool)
@@ -650,6 +655,7 @@ func (h *ComplianceHandler) GetActiveScans(w http.ResponseWriter, r *http.Reques
 			ID: sc.ID, HostID: sc.HostID, HostName: hostName, ApiID: &apiID,
 			ProfileName: &profileName, ProfileType: &profileType,
 			StartedAt: startedAt, Status: sc.Status, Connected: connected,
+			APICredentialID: sc.ApiCredentialID, APICredentialName: sc.ApiCredentialName,
 		})
 	}
 
@@ -821,6 +827,7 @@ func (h *ComplianceHandler) GetScanHistory(w http.ResponseWriter, r *http.Reques
 			"passed": s.Passed, "failed": s.Failed, "warnings": s.Warnings,
 			"skipped": s.Skipped, "not_applicable": s.NotApplicable,
 			"score": s.Score, "error_message": s.ErrorMessage,
+			"api_credential_id": s.ApiCredentialID, "api_credential_name": s.ApiCredentialName,
 		})
 	}
 	totalPages := int(total) / limit
@@ -885,6 +892,7 @@ func (h *ComplianceHandler) GetHostScans(w http.ResponseWriter, r *http.Request)
 			"total_rules": s.TotalRules, "passed": s.Passed, "failed": s.Failed,
 			"warnings": s.Warnings, "skipped": s.Skipped, "not_applicable": s.NotApplicable,
 			"score": s.Score, "error_message": s.ErrorMessage,
+			"api_credential_id": s.ApiCredentialID, "api_credential_name": s.ApiCredentialName,
 			"compliance_profiles": map[string]interface{}{"name": s.ProfileName, "type": s.ProfileType},
 		})
 	}
@@ -942,6 +950,7 @@ func (h *ComplianceHandler) GetLatestScan(w http.ResponseWriter, r *http.Request
 		"total_rules": scan.TotalRules, "passed": scan.Passed, "failed": scan.Failed,
 		"warnings": scan.Warnings, "skipped": scan.Skipped, "not_applicable": scan.NotApplicable,
 		"score": scan.Score, "error_message": scan.ErrorMessage,
+		"api_credential_id": scan.ApiCredentialID, "api_credential_name": scan.ApiCredentialName,
 		"compliance_profiles": map[string]interface{}{"id": scan.ProfileID, "name": scan.ProfileName, "type": scan.ProfileType},
 		"compliance_results":  resultsOut,
 	})
@@ -970,6 +979,8 @@ func (h *ComplianceHandler) GetLatestScansByType(w http.ResponseWriter, r *http.
 			"completed_at":       v.CompletedAt,
 			"severity_breakdown": v.SeverityBreakdown,
 			"section_breakdown":  v.SectionBreakdown,
+
+			"api_credential_id": v.APICredentialID, "api_credential_name": v.APICredentialName,
 		}
 	}
 	JSON(w, http.StatusOK, out)
@@ -1145,6 +1156,7 @@ func (h *ComplianceHandler) TriggerScan(w http.ResponseWriter, r *http.Request) 
 	if h.integrationStatus != nil {
 		_ = h.integrationStatus.ClearComplianceScanCancel(r.Context(), hostID)
 	}
+	credentialID, credentialName := apiscope.CredentialOf(r.Context())
 	task, err := queue.NewRunScanTask(queue.RunScanPayload{
 		HostID:               hostID,
 		ApiID:                host.ApiID,
@@ -1153,6 +1165,8 @@ func (h *ComplianceHandler) TriggerScan(w http.ResponseWriter, r *http.Request) 
 		ProfileID:            req.ProfileID,
 		EnableRemediation:    req.EnableRemediation,
 		FetchRemoteResources: req.FetchRemoteResources,
+		APICredentialID:      credentialID,
+		APICredentialName:    credentialName,
 	})
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to create scan task")

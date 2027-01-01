@@ -4,8 +4,10 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/apiscope"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
@@ -14,11 +16,13 @@ import (
 )
 
 const (
-	auditEventGroupLimitChanged = "api_credential_host_groups_changed"
+	auditEventCredentialCreated = "api_credential_created"
+	auditEventCredentialChanged = "api_credential_changed"
+	auditEventCredentialDeleted = "api_credential_deleted"
 	maxAllowedHostGroups        = 500
 )
 
-// WithAudit records changes of a credential's host group limit.
+// WithAudit records who creates, changes and deletes credentials.
 func (h *AutoEnrollmentHandler) WithAudit(a *store.AuditLogsStore) *AutoEnrollmentHandler {
 	h.audit = a
 	return h
@@ -34,7 +38,7 @@ func (h *AutoEnrollmentHandler) newGroupLimit(w http.ResponseWriter, r *http.Req
 	if integrationType != store.IntegrationTypeAPI {
 		t.Metadata = nil
 	}
-	if err := changeGroupLimit(&t, *sent, unknown, nil); err != nil {
+	if err := changeGroupLimit(&t, *sent, unknown); err != nil {
 		Error(w, http.StatusBadRequest, err.Error())
 		return nil, false
 	}
@@ -65,7 +69,7 @@ func (h *AutoEnrollmentHandler) unknownGroups(w http.ResponseWriter, r *http.Req
 }
 
 // changeGroupLimit sets the host groups of t. A deleted group that t has already may stay. An empty list means every host.
-func changeGroupLimit(t *db.AutoEnrollmentToken, sent []string, unknown map[string]bool, needs func(resource, action string) string) error {
+func changeGroupLimit(t *db.AutoEnrollmentToken, sent []string, unknown map[string]bool) error {
 	before := t.AllowedHostGroupIds
 	var after []string
 	for _, id := range sent {
@@ -79,36 +83,120 @@ func changeGroupLimit(t *db.AutoEnrollmentToken, sent []string, unknown map[stri
 	if len(after) > 0 && store.TokenIntegrationType(t.Metadata) != store.IntegrationTypeAPI {
 		return invalidSetting{&scopeError{"Only an API credential can be limited to host groups"}}
 	}
-	wider := before != nil && (after == nil || slices.ContainsFunc(after, func(id string) bool { return !slices.Contains(before, id) }))
-	if wider {
-		scopes, _ := apiscope.Parse(t.Scopes)
-		for _, resource := range sortedKeys(scopes) {
-			for _, a := range scopes[resource] {
-				a = strings.TrimSpace(a)
-				if _, active := apiscope.Find(resource, a); !active {
-					continue
-				}
-				if missing := needs(resource, a); missing != "" {
-					return settingsRefusal("To give a token with " + resource + ":" + a + " more hosts, your role needs " + missing)
-				}
-			}
-		}
-	}
 	t.AllowedHostGroupIds = after
 	return nil
 }
 
-func (h *AutoEnrollmentHandler) auditGroupLimit(r *http.Request, tokenID, name string, before, after []string) {
-	if h.audit == nil || slices.Equal(before, after) {
+// widerRefusal refuses an edit that lets a credential do more than before, unless the caller's role covers every scope it has.
+func widerRefusal(before, after db.AutoEnrollmentToken, needs func(resource, action string) string) error {
+	var how string
+	switch {
+	case after.IsActive && !before.IsActive:
+		how = "To enable"
+	case before.ExpiresAt.Valid && (!after.ExpiresAt.Valid || after.ExpiresAt.Time.After(before.ExpiresAt.Time)):
+		how = "To extend the expiry of"
+	case widerAddresses(before.AllowedIpRanges, after.AllowedIpRanges):
+		how = "To allow more addresses for"
+	case before.AllowedHostGroupIds != nil && (after.AllowedHostGroupIds == nil ||
+		slices.ContainsFunc(after.AllowedHostGroupIds, func(id string) bool { return !slices.Contains(before.AllowedHostGroupIds, id) })):
+		how = "To give more hosts to"
+	default:
+		return nil
+	}
+	scopes, _ := apiscope.Parse(after.Scopes)
+	for _, resource := range sortedKeys(scopes) {
+		for _, a := range scopes[resource] {
+			a = strings.TrimSpace(a)
+			if _, active := apiscope.Find(resource, a); !active {
+				continue
+			}
+			if missing := needs(resource, a); missing != "" {
+				return settingsRefusal(how + " a token with " + resource + ":" + a + ", your role needs the permission " + missing)
+			}
+		}
+	}
+	return nil
+}
+
+// widerAddresses reports whether after allows an address that before does not.
+func widerAddresses(before, after []string) bool {
+	if len(before) == 0 {
+		return false
+	}
+	return len(after) == 0 || slices.ContainsFunc(after, func(entry string) bool {
+		to, ok := middleware.AddressRange(entry)
+		return ok && !slices.ContainsFunc(before, func(entry string) bool {
+			from, ok := middleware.AddressRange(entry)
+			if !ok || !from.Contains(to.IP) {
+				return false
+			}
+			was, _ := from.Mask.Size()
+			is, _ := to.Mask.Size()
+			return was <= is
+		})
+	})
+}
+
+// addressList leaves blank entries out of an IP allow list and refuses one that the sign-in check cannot read. A list of blanks is
+// refused too, because an empty list allows every address.
+func addressList(sent []string) ([]string, error) {
+	out := []string{}
+	for _, entry := range sent {
+		if entry = strings.TrimSpace(entry); entry == "" {
+			continue
+		}
+		if _, ok := middleware.AddressRange(entry); !ok {
+			return nil, &scopeError{"Not an IP address or a range such as 192.0.2.0/24: " + truncateUTF8(entry, 64)}
+		}
+		out = append(out, entry)
+	}
+	if len(sent) > 0 && len(out) == 0 {
+		return nil, &scopeError{"The list of allowed IP addresses has only blank entries"}
+	}
+	return out, nil
+}
+
+// auditCredential records what a create, an edit or a delete changed. It never records a secret.
+func (h *AutoEnrollmentHandler) auditCredential(r *http.Request, event string, before, after db.AutoEnrollmentToken) {
+	if h.audit == nil {
+		return
+	}
+	shown := after
+	if shown.ID == "" {
+		shown = before
+	}
+	was, is := auditedFields(before), auditedFields(after)
+	changes := map[string]any{}
+	for field, v := range is {
+		if old := was[field]; !reflect.DeepEqual(old, v) {
+			changes[field] = map[string]any{"old": old, "new": v}
+		}
+	}
+	if len(changes) == 0 {
 		return
 	}
 	actor, _ := r.Context().Value(middleware.UserIDKey).(string)
-	e := newAuditEntry(r, auditEventGroupLimitChanged, actor, "", true, map[string]any{
-		"credential_id": tokenID, "credential_name": name, "old": groupLimitValue(before), "new": groupLimitValue(after),
-	})
+	e := newAuditEntry(r, event, actor, "", true, map[string]any{"credential_id": shown.ID, "credential_name": shown.TokenName,
+		"credential_type": store.TokenIntegrationType(shown.Metadata), "changes": changes})
 	if err := h.audit.Record(context.WithoutCancel(r.Context()), e); err != nil {
-		slog.Error("api credential: audit write failed", "event", e.Event, "credential_id", tokenID, "error", err)
+		slog.Error("api credential: audit write failed", "event", e.Event, "credential_id", shown.ID, "error", err)
 	}
+}
+
+func auditedFields(t db.AutoEnrollmentToken) map[string]any {
+	if t.ID == "" {
+		return map[string]any{"name": nil, "active": nil, "allowed_ip_ranges": nil, "max_hosts_per_day": nil, "default_host_group_id": nil, "expires_at": nil, "scopes": nil, "allowed_host_group_ids": nil}
+	}
+	var expires, group any
+	if t.ExpiresAt.Valid {
+		expires = t.ExpiresAt.Time.UTC().Format(time.RFC3339)
+	}
+	if t.DefaultHostGroupID != nil {
+		group = *t.DefaultHostGroupID
+	}
+	scopes, _ := apiscope.Parse(t.Scopes)
+	return map[string]any{"name": t.TokenName, "active": t.IsActive, "allowed_ip_ranges": strings.Join(t.AllowedIpRanges, ", "), "max_hosts_per_day": t.MaxHostsPerDay, "default_host_group_id": group,
+		"expires_at": expires, "scopes": scopes, "allowed_host_group_ids": groupLimitValue(t.AllowedHostGroupIds)}
 }
 
 func groupLimitValue(ids []string) any {

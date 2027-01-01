@@ -77,7 +77,7 @@ var resources = []Resource{
 		{Key: "get", Label: "Read", Description: "List repositories and the hosts that use them", Permissions: []string{"can_view_hosts"}, Limit: LimitFilter},
 	}},
 	{Key: "patching", Label: "Patching", Description: "Patch runs and dry runs", Actions: []Action{
-		{Key: "get", Label: "Read", Description: "List patch runs, read their output, and preview what a run would do", Permissions: []string{"can_view_hosts"}, Limit: LimitFilter},
+		{Key: "get", Label: "Read", Description: "List patch runs, read their output, and see when a run on a host would start and what stands in its way", Permissions: []string{"can_view_hosts"}, Limit: LimitFilter},
 		{Key: "dry_run", Label: "Dry run", Description: "Start dry runs, which change nothing", Permissions: []string{"can_manage_patching"}, Limit: LimitHost, Unavailable: notInThisVersion, Writes: true},
 		{Key: "run", Label: "Run", Description: "Start and retry patch runs. Host Policies, maintenance windows and approvals apply",
 			Permissions: []string{"can_manage_patching"}, Limit: LimitHost, Unavailable: notInThisVersion, Writes: true},
@@ -97,7 +97,7 @@ var resources = []Resource{
 	}},
 	{Key: "docker", Label: "Docker", Description: "Docker hosts, containers, images, networks and volumes", Actions: []Action{
 		{Key: "get", Label: "Read", Description: "List Docker hosts, containers, images, networks and volumes", Permissions: []string{"can_view_hosts"}, Limit: LimitFilter},
-		{Key: "check", Label: "Check images", Description: "Check for image updates", Permissions: []string{"can_manage_docker"}, Limit: LimitRefuse, Writes: true},
+		{Key: "check", Label: "Check images", Description: "Check for image updates", Permissions: []string{"can_manage_docker"}, Limit: LimitHost, Writes: true},
 	}},
 	{Key: "policy", Label: "Host Policies", Description: "Host Policies", Actions: []Action{
 		{Key: "get", Label: "Read", Description: "Read policies, and the policy that applies to a host", Permissions: []string{"can_view_hosts"}, Limit: LimitFilter},
@@ -106,6 +106,30 @@ var resources = []Resource{
 		{Key: "get", Label: "Read", Description: "Read the summary, CVEs, affected packages and hosts, findings and scans", Permissions: []string{"can_view_hosts"}, Limit: LimitFilter},
 		{Key: "scan", Label: "Scan", Description: "Start a CVE scan. It counts towards the scan allowance", Permissions: []string{"can_manage_hosts"}, Limit: LimitHost, Writes: true},
 	}},
+}
+
+// permissionNames are the names on the Roles page.
+var permissionNames = map[string]string{
+	"can_manage_alerts":     "Manage Alerts",
+	"can_manage_compliance": "Manage Compliance",
+	"can_manage_docker":     "Manage Docker",
+	"can_manage_hosts":      "Manage Hosts",
+	"can_manage_patching":   "Manage Patching",
+	"can_reboot_hosts":      "Reboot Hosts",
+	"can_view_hosts":        "View Hosts",
+	"can_view_packages":     "View Packages",
+	"can_view_reports":      "View Reports",
+}
+
+// PermissionNames joins the names that the Roles page shows for permissions.
+func PermissionNames(permissions ...string) string {
+	names := make([]string, len(permissions))
+	for i, p := range permissions {
+		if names[i] = permissionNames[p]; names[i] == "" {
+			names[i] = p
+		}
+	}
+	return strings.Join(names, " and ")
 }
 
 // Resources returns the whole list in the order it is shown.

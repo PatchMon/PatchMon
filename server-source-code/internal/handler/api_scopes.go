@@ -36,6 +36,8 @@ type scopeActionItem struct {
 	Available   bool   `json:"available"`
 	Grantable   bool   `json:"grantable"`
 	Reason      string `json:"reason"`
+	// WorksWithGroupLimit is false for an action that refuses every credential limited to host groups.
+	WorksWithGroupLimit bool `json:"works_with_group_limit"`
 }
 
 type scopeResourceItem struct {
@@ -58,11 +60,11 @@ func (h *AutoEnrollmentHandler) Scopes(w http.ResponseWriter, r *http.Request) {
 			if reason == "" {
 				reason = h.moduleReason(r.Context(), res.Module, a.Writes)
 			}
-			action := scopeActionItem{Key: a.Key, Label: a.Label, Description: a.Description, Available: reason == "", Reason: reason}
+			action := scopeActionItem{Key: a.Key, Label: a.Label, Description: a.Description, Available: reason == "", Reason: reason, WorksWithGroupLimit: a.Limit != apiscope.LimitRefuse}
 			if action.Available {
 				item.Available = true
 				if missing := scopeNeeds(holds, a); missing != "" {
-					action.Reason = "Your role needs " + missing
+					action.Reason = "Your role needs the permission " + missing
 				}
 				action.Grantable = action.Reason == ""
 			}
@@ -91,7 +93,7 @@ func (h *AutoEnrollmentHandler) holds(r *http.Request) func(permission string) b
 
 func scopeNeeds(holds func(string) bool, a apiscope.Action) string {
 	if slices.ContainsFunc(a.Permissions, func(p string) bool { return !holds(p) }) {
-		return strings.Join(a.Permissions, " and ")
+		return apiscope.PermissionNames(a.Permissions...)
 	}
 	return ""
 }
@@ -122,7 +124,7 @@ func scopeRefusal(needs func(resource, action string) string, before, after map[
 				continue
 			}
 			if missing := needs(resource, action); missing != "" {
-				return "To give a token " + resource + ":" + action + ", your role needs " + missing
+				return "To give a token " + resource + ":" + action + ", your role needs the permission " + missing
 			}
 		}
 	}
