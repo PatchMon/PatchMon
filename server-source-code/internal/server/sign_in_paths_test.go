@@ -23,6 +23,7 @@ import (
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/google/uuid"
+	"github.com/hibiken/asynq"
 	"github.com/pquerna/otp/totp"
 	goredis "github.com/redis/go-redis/v9"
 	"golang.org/x/crypto/bcrypt"
@@ -35,6 +36,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/testnet"
@@ -64,6 +66,7 @@ type signInRig struct {
 	portal   ed25519.PrivateKey
 	secret   string
 	hashes   map[int]string
+	queue    *asynq.Inspector
 	seen     []string
 }
 
@@ -73,6 +76,8 @@ type signInRigOptions struct {
 	portal   bool
 	ssoHost  string
 	d        *database.DB
+	// notify gives the router an emitter, and the rig the queue it fills.
+	notify bool
 }
 
 // discordStub answers for discord.com, which the Discord client reaches through the default transport.
@@ -156,7 +161,14 @@ func newSignInRig(t *testing.T, o signInRigOptions) *signInRig {
 	}
 	lic := license.NewService(store.NewLicenseStore(resolver), keyring, reg, license.ConfigFromEnv(o.contexts, o.contexts, "2.2.0"), nil)
 	links := accountlink.NewService(accountlink.ConfigFrom(cfg, reg), store.NewAccountLinkStore(resolver), lic, store.NewAuditLogsStore(resolver), enc, &hostctx.RedisResolver{Default: rdb}, nil)
-	r.h, _ = NewRouters(context.Background(), cfg, r.d, rdb, nil, nil, nil, reg, pools, nil, nil, nil, nil, lic, links)
+	var emit *notifications.Emitter
+	if o.notify {
+		client := asynq.NewClient(asynq.RedisClientOpt{Addr: r.mr.Addr()})
+		r.queue = asynq.NewInspector(asynq.RedisClientOpt{Addr: r.mr.Addr()})
+		t.Cleanup(func() { _, _ = client.Close(), r.queue.Close() })
+		emit = notifications.NewEmitter(client, rdb, nil)
+	}
+	r.h, _ = NewRouters(context.Background(), cfg, r.d, rdb, nil, nil, nil, reg, pools, nil, emit, nil, nil, lic, links)
 	if r.secret, _, err = util.GenerateTOTPSecret("PatchMon", "test"); err != nil {
 		t.Fatal(err)
 	}
