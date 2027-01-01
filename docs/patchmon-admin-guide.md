@@ -6945,7 +6945,7 @@ Three tables, each showing the latest 200 entries. Use the refresh button in the
 
 - **Tool calls:** every permission check for a tool an assistant tried to use, from the last 30 days, with the user, client, tool and whether it was **allowed**. Allowed means the check passed, not that the tool succeeded. Arguments and results are not recorded.
 - **Patch requests:** update previews and submissions made by assistants, with the user, client, host, selected packages, submission state and the patch run's status. Follow the run link to the normal run details for output.
-- **Audit log:** changes to connections, clients and settings: approvals, refreshes, revocations (including a connection revoked because a token was reused), clients registered, enabled or disabled, **Client metadata became invalid**, **Client metadata rejected**, **Client metadata could not be fetched**, and settings changes.
+- **Audit log:** changes to connections, clients and settings: approvals, refreshes, revocations (including a connection revoked because a token was reused), clients registered, enabled or disabled, **Client metadata became invalid**, **Client metadata rejected**, **Client metadata could not be fetched**, and settings changes. **Tool failed** means that an internal error interrupted a tool call; the detail is the tool's name. It is recorded at most once a day per client and 20 times a day in total. Every failure is in the server log, with the tool, user and client but without the arguments.
 
 PatchMon deletes tool calls older than 30 days, and finished or expired patch requests older than 30 days. Audit entries are not deleted automatically; include them in your data retention policy.
 
