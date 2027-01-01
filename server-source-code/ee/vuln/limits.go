@@ -221,6 +221,8 @@ func shortVersions(in []string) []string {
 type itemAnswer struct {
 	hits      int
 	truncated bool
+	// total is how many the service knows for it, which a cut list does not show.
+	total int
 	// gap names the sources that the CVE service lacks for the item, separated by commas.
 	gap string
 }
@@ -241,7 +243,7 @@ func readAnswers(ctx context.Context, q *db.Queries, items []plannedItem, now ti
 		}
 		for _, it := range part {
 			if hs, ok := hits[it.key]; ok {
-				answers[it.key] = itemAnswer{hits: len(hs), truncated: truncated[it.key], gap: gaps[it.key]}
+				answers[it.key] = itemAnswer{hits: len(hs), truncated: truncated[it.key] > 0, total: truncated[it.key], gap: gaps[it.key]}
 			} else {
 				missing = append(missing, it)
 			}
@@ -506,6 +508,9 @@ type hostAtLimit struct {
 	reached, unanswered, stored, lastIncomplete bool
 	// earlier is the date of results that the last scan left as they were, checked when a scan last brought good ones.
 	earlier, checked *time.Time
+	// cut says for which packages the results behind the counts list fewer CVEs than the service knows, fewer that the counts are a lower limit.
+	cut   []cutList
+	fewer bool
 	// stale means that the earlier results are over a week old.
 	stale bool
 }
@@ -533,6 +538,10 @@ func hostsAtLimit(ctx context.Context, q *db.Queries, hostID *string) (map[strin
 		l.unanswered, l.stored, l.checked, l.stale = f.Unanswered, f.MatchedAt.Valid, tsPtr(f.CheckedAt), f.Stale
 		if f.Earlier {
 			l.earlier = tsPtr(f.MatchedAt)
+		}
+		if f.ResultStatus != "" {
+			result := readOutcome(f.ResultStatus, f.ResultError, 0, 0)
+			l.cut, l.fewer = result.lists, result.listsCut > 0 || result.status != "completed" || result.problem != ""
 		}
 		l.lastIncomplete = readOutcome(f.Status, f.Error, f.ItemsTotal, f.ItemsUnanswered).status != "completed"
 		out[f.HostID] = l
@@ -563,6 +572,7 @@ func scanHosts(ctx context.Context, q *db.Queries) (unchecked, incomplete []stri
 func addLimit(row map[string]any, s db.ListVulnHostStatesRow, atLimit map[string]hostAtLimit) map[string]any {
 	unchecked := atLimit[s.HostID].notChecked()
 	row["not_checked"], row["not_checked_since"], row["cve_limit"] = unchecked, nil, nil
+	row["counts_incomplete"], row["cut_lists"] = atLimit[s.HostID].fewer, nonNil(atLimit[s.HostID].cut)
 	row["last_scan_incomplete"], row["results_from"] = atLimit[s.HostID].lastIncomplete, atLimit[s.HostID].earlier
 	if unchecked || atLimit[s.HostID].stale {
 		row["not_checked_since"] = atLimit[s.HostID].checked

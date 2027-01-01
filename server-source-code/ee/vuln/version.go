@@ -65,9 +65,10 @@ func dpkgOrder(c byte) int {
 }
 
 func verrevcmp(a, b string) int {
+	// A zero byte in a version must not look like its end.
 	at := func(s string, i int) byte {
 		if i < len(s) {
-			return s[i]
+			return max(s[i], 1)
 		}
 		return 0
 	}

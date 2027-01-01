@@ -32,7 +32,11 @@ type fixRig struct {
 
 func newFixRig(t *testing.T) *fixRig {
 	t.Helper()
-	d := pgtest.OpenEmpty(t)
+	return newFixPages(t, pgtest.OpenEmpty(t))
+}
+
+func newFixPages(t *testing.T, d *database.DB) *fixRig {
+	t.Helper()
 	a, r := &api{d: server.ModuleDeps{DB: d}}, chi.NewRouter()
 	r.Get("/summary", a.summary)
 	r.Get("/actions", a.actions)

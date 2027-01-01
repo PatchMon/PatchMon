@@ -37,7 +37,9 @@ type plannedItem struct {
 	// offered is the candidate in the versions that installed counts in, or "" when they cannot be compared.
 	offered   string
 	changelog changelogSet
-	owners    []owner
+	// loaded holds what the installed kernel fixes that does not run yet.
+	loaded *idSet
+	owners []owner
 }
 
 // idSet is a set of CVE ids that items share.
@@ -118,7 +120,7 @@ const (
 	statusUnconfirmed = "unconfirmed"
 )
 
-var kernelABIPackage = regexp.MustCompile(`^linux-(image|image-unsigned|modules|modules-extra|headers|tools|cloud-tools|buildinfo)-\d`)
+var kernelABIPackage = regexp.MustCompile(`^linux-(image|image-unsigned|modules|modules-extra|headers|tools|cloud-tools|buildinfo)-\d+\.\d+\.\d`)
 
 var debKernelUserland = map[string]bool{"linux-libc-dev": true, "linux-tools-common": true, "linux-cloud-tools-common": true, "linux-doc": true}
 
@@ -217,11 +219,31 @@ func unversioned(inv *Inventory) any {
 	return map[string]any{"count": len(seen), "names": names}
 }
 
-func newestKernel(k Kernel) string {
-	newest := ""
-	for _, v := range k.Installed {
-		if newest == "" || dpkgCompare(v, newest) > 0 {
-			newest = v
+// newestKernel is the newest installed kernel when it is newer than the one that runs: in its line, or of a later series.
+func newestKernel(inv *Inventory) string {
+	k := inv.Kernel
+	images := map[string]Package{}
+	for _, p := range inv.Packages {
+		if release, ok := kernelImage(p.Name); ok {
+			images[release] = p
+		}
+	}
+	running, packaged := images[k.Running]
+	newest, version := "", cmp.Or(k.RunningVersion, running.Version)
+	if packaged {
+		newest = k.Running
+	}
+	line := lineOf(running.Source, version)
+	for _, release := range k.Installed {
+		p, ok := images[release]
+		switch {
+		case !packaged:
+			if newest == "" || dpkgCompare(release, newest) > 0 {
+				newest = release
+			}
+		case !ok || dpkgCompare(p.Version, version) <= 0:
+		case lineOf(p.Source, p.Version) == line || dpkgCompare(series(p.Version), series(version)) > 0:
+			newest, version = release, p.Version
 		}
 	}
 	return newest
@@ -256,18 +278,27 @@ func planItems(inv *Inventory) []plannedItem {
 	candidates := map[string]string{}
 	changelog := map[string]*idSet{}
 	kernelCandidate := ""
-	held := map[string]bool{}
+	held, installedAs := map[string]bool{}, map[string]Package{}
+	var line kernelLine
 	for _, p := range inv.Packages {
 		if p.Held {
 			held[p.Name] = true
 		}
+		installedAs[p.Name] = p
+		if slices.Contains(imagePackages(inv.Kernel.Running), p.Name) {
+			line = lineOf(p.Source, p.Version)
+		}
+	}
+	offersLine := func(f PendingFix) bool {
+		p, ok := installedAs[f.Package]
+		return series(f.CandidateVersion) == line.series && (!ok || lineOf(p.Source, p.Version) == line)
 	}
 	for _, p := range inv.PendingFixCVEs {
 		if !held[p.Package] {
 			candidates[p.Package] = p.CandidateVersion
 		}
-		if debKernelMeta(p.Package) && !held[p.Package] {
-			if v := metaKernelVersion(p.CandidateVersion); kernelCandidate == "" || dpkgCompare(v, kernelCandidate) > 0 {
+		if debKernelMeta(p.Package) && !held[p.Package] && offersLine(p) {
+			if v := p.CandidateVersion; kernelCandidate == "" || dpkgCompare(metaABI(v), metaABI(kernelCandidate)) > 0 {
 				kernelCandidate = v
 			}
 		}
@@ -298,7 +329,7 @@ func planItems(inv *Inventory) []plannedItem {
 		}
 		for c := range set.ids {
 			bySource[src].add(c)
-			if kernelSource(src) {
+			if kernelSource(src) && lineOf(src, candidates[name]) == line {
 				kernelFixes.add(c)
 			}
 		}
@@ -315,7 +346,7 @@ func planItems(inv *Inventory) []plannedItem {
 		}
 	}
 	running := inv.Kernel.Running
-	newest := newestKernel(inv.Kernel)
+	newest := newestKernel(inv)
 	if newest == running {
 		newest = ""
 	}
@@ -346,6 +377,9 @@ func planItems(inv *Inventory) []plannedItem {
 	}
 	installedServers := map[string]bool{}
 	macOS := inv.OS.Family == "darwin"
+	runningImage := slices.ContainsFunc(inv.Packages, func(p Package) bool {
+		return running != "" && slices.Contains(imagePackages(running), p.Name)
+	})
 	for _, p := range inv.Packages {
 		if srv, ok := webServerPackages[p.Name]; ok {
 			installedServers[srv] = true
@@ -365,6 +399,9 @@ func planItems(inv *Inventory) []plannedItem {
 		fam := purlFamily(p.PURL)
 		switch {
 		case fam == "deb" && (debKernelUserland[p.Name] || strings.HasPrefix(p.Name, "linux-source-")):
+			continue
+		case fam == "deb" && runningImage && !kernelABIPackage.MatchString(p.Name) && (debKernelMeta(p.Name) || debianKernelSource(p)):
+			// Their versions say which kernel is installed. The image that runs has the CVEs.
 			continue
 		case kernelABIPackage.MatchString(p.Name):
 			switch p.Name {
@@ -395,18 +432,34 @@ func planItems(inv *Inventory) []plannedItem {
 			src = p.Name
 		}
 		cand := candidates[p.Name]
-		if role == roleKernelRunning && fam == "deb" && cand == "" {
+		if role == roleKernelRunning && fam == "deb" {
 			cand = kernelCandidate
 		}
 		key, installed, offered := p.PURL, p.Version, cand
+		if fam == "deb" && role != rolePackage {
+			cand, offered = metaKernelVersion(cand), metaABI(cand)
+			if v := inv.Kernel.RunningVersion; role == roleKernelRunning && v != "" {
+				key, installed = withPURLVersion(key, v), v
+			}
+			key, _ = kernelPURL(key)
+		}
 		if fam == "deb" && role == rolePackage && p.SourceVersion != "" && p.SourceVersion != p.Version {
 			if k := withPURLVersion(p.PURL, p.SourceVersion); k != "" {
 				key, installed = k, p.SourceVersion
 				offered = scheme.offer(p, cand, func(name string) string { return candidates[name] })
 			}
 		}
+		var loaded *idSet
+		if role == roleKernelRunning && fam == "deb" && len(inv.Kernel.Fixes) > 0 {
+			loaded = newIDSet()
+			for _, f := range inv.Kernel.Fixes {
+				for _, c := range f.CVEs {
+					loaded.add(c)
+				}
+			}
+		}
 		add(plannedItem{
-			key: key, kind: "purl", role: role, pkg: p.Name, sourcePkg: src, installed: installed,
+			key: key, kind: "purl", role: role, loaded: loaded, pkg: p.Name, sourcePkg: src, installed: installed,
 			family: fam, exposed: exposedPkg[p.Name], candidate: cand, offered: offered, changelog: itemChangelog(role, changelog[p.Name], bySource[src], kernelFixes),
 		})
 	}
@@ -468,24 +521,16 @@ func itemChangelog(role itemRole, own, source, kernel *idSet) changelogSet {
 }
 
 func debKernelMeta(name string) bool {
-	if kernelABIPackage.MatchString(name) {
+	if kernelABIPackage.MatchString(name) || strings.HasSuffix(name, "-dbg") || strings.HasPrefix(name, "linux-image-uc-") {
 		return false
 	}
 	return strings.HasPrefix(name, "linux-image-") || name == "linux-generic" || name == "linux-virtual" ||
 		strings.HasPrefix(name, "linux-generic-") || strings.HasPrefix(name, "linux-virtual-")
 }
 
-// unsignedKernel turns the version of Debian's source of signed kernels (6.1.140+1) into that of its packages (6.1.140-1).
-func unsignedKernel(v string) string {
-	if strings.Contains(v, "-") {
-		return v
-	}
-	return strings.Replace(v, "+", "-", 1)
-}
-
 // metaKernelVersion turns an Ubuntu meta package version (6.8.0.149.149) into the kernel package form (6.8.0-149.149).
 func metaKernelVersion(v string) string {
-	if strings.Contains(v, "-") {
+	if v == "" || strings.Contains(v, "-") {
 		return v
 	}
 	parts := strings.Split(v, ".")
@@ -616,19 +661,18 @@ func (c *classifier) add(items []plannedItem, hits map[string][]cachedHit) {
 			if !c.kept(h.ID) {
 				continue
 			}
-			versions := trimV(h.Fixed)
-			if it.role == roleKernelRunning && it.family == "deb" {
-				for i := range versions {
-					versions[i] = unsignedKernel(versions[i])
-				}
+			fixed := pickFixed(fam, strings.TrimPrefix(it.installed, "v"), trimV(h.Fixed))
+			reached := func(v string) bool { return fixed != "" && v != "" && compareVersions(fam, v, fixed) >= 0 }
+			if it.role == roleKernelRunning && fam == "deb" {
+				fixed = pickKernelFix(it.installed, h.Fixed)
+				reached = func(v string) bool { return kernelReaches(v, fixed) }
 			}
-			fixed := pickFixed(fam, strings.TrimPrefix(it.installed, "v"), versions)
 			status := statusNotOffered
 			distro := it.kind == "purl" && (it.role == rolePackage || it.role == roleKernelRunning)
 			switch {
-			case it.role == roleKernelRunning && c.newestKernel != "" && fixed != "" && compareVersions(fam, c.newestKernel, fixed) >= 0:
+			case it.role == roleKernelRunning && reached(c.newestKernel):
 				status = statusRebootRequired
-			case fixed != "" && it.offered != "" && compareVersions(fam, it.offered, fixed) >= 0:
+			case reached(it.offered):
 				status = statusFixable
 			case it.candidate != "" && it.changelog.has(h.ID):
 				fixed, status = it.offered, statusFixable
@@ -862,7 +906,7 @@ func buildFindings(inv *Inventory, rows []vulnRow, now time.Time) []finding {
 			Data: map[string]any{"path": u.Path, "process": u.Process, "user": u.User, "kind": u.Kind, "version": u.Version, "cves": n, "sha256": u.SHA256}})
 	}
 
-	if newest := newestKernel(inv.Kernel); inv.Kernel.Running != "" && newest != "" && newest != inv.Kernel.Running {
+	if newest := newestKernel(inv); inv.Kernel.Running != "" && newest != "" && newest != inv.Kernel.Running {
 		out = append(out, finding{Kind: "kernel", Ref: "reboot", Severity: "medium", Title: fmt.Sprintf("Kernel %s is installed but %s is still running", newest, inv.Kernel.Running),
 			Detail: "Reboot the host to load the newer kernel and its security fixes.", Data: map[string]any{"running": inv.Kernel.Running, "newest": newest}})
 	}

@@ -588,7 +588,7 @@ func TestAnEmptyScanKeepsTheEarlierResult(t *testing.T) {
 	}
 }
 
-func (r *dayRig) restate(host string) {
+func (r *dayRig) restateNow(host string) {
 	r.t.Helper()
 	if err := restateHost(r.t.Context(), r.d, host); err != nil {
 		r.t.Fatal(err)
@@ -606,7 +606,7 @@ func TestAPackageReportChangesKeptResults(t *testing.T) {
 	_, before := r.run("h")
 	pages := &fixRig{t: t, d: r.d}
 	pages.report("h", "1 hour", [3]string{"p0", "2.0", ""}, [3]string{"p1", "1.0", ""}, [3]string{"p2", "1.0", ""})
-	r.restate("h")
+	r.restateNow("h")
 	after := r.page("h")
 	left := map[any]bool{}
 	for _, v := range after["vulnerabilities"].([]any) {
@@ -633,7 +633,7 @@ func TestAHostThatWasNotCheckedGetsNoTrendRowFromAPackageReport(t *testing.T) {
 	}
 	pages := &fixRig{t: t, d: r.d}
 	pages.report("h", "1 hour", [3]string{"p0", "2.0", ""})
-	r.restate("h")
+	r.restateNow("h")
 	if n := r.count(`SELECT count(*) FROM vuln_risk_history`); n != 0 {
 		t.Errorf("%d rows in the trend", n)
 	}
@@ -649,7 +649,7 @@ func TestAPatchedHostAtTheMonthlyLimitStaysChecked(t *testing.T) {
 	r.exec(`INSERT INTO vuln_scans (id, host_id, trigger, status, started_at, finished_at, items_total, error) VALUES ('limit', 'h', 'agent', 'failed', NOW(), NOW(), 3, $1)`, limitMark)
 	pages := &fixRig{t: t, d: r.d}
 	pages.report("h", "1 hour", [3]string{"p0", "2.0", ""}, [3]string{"p1", "2.0", ""}, [3]string{"p2", "2.0", ""})
-	r.restate("h")
+	r.restateNow("h")
 	page, sum := r.page("h"), r.read("/summary")
 	host, totals := page["host"].(map[string]any), sum["totals"].(map[string]any)
 	if host["not_checked"] != false || host["cves"] != 0.0 || host["cve_limit"] == nil || host["results_from"] == nil {
@@ -966,7 +966,7 @@ func TestABrokenStoredInventoryDoesNotBlockTheHost(t *testing.T) {
 			r.run("h")
 			r.exec(`UPDATE vuln_scans SET error = NULL`)
 			r.exec(`UPDATE vuln_inventories SET inventory = $1::jsonb`, stored)
-			if _, err := storedSystem(t.Context(), r.d.Queries, "h"); !errors.Is(err, errInventoryUnreadable) {
+			if _, err := storedInventory(t.Context(), r.d.Queries, "h"); !errors.Is(err, errInventoryUnreadable) {
 				t.Fatalf("the stored inventory is readable: %v", err)
 			}
 			if err := settle(t.Context(), r.d, "h"); err != nil {

@@ -435,7 +435,7 @@ func TestAnswersOfTheCVEServiceHaveALimit(t *testing.T) {
 	if err := r.m.storeResults(t.Context(), r.d.Queries, "/v1/match/packages", asked, results, answers, &matchStats{}); err != nil {
 		t.Fatal(err)
 	}
-	if len(answers) != 1 || answers["a"] != (itemAnswer{hits: maxVulnsPerItem, truncated: true}) {
+	if len(answers) != 1 || answers["a"] != (itemAnswer{hits: maxVulnsPerItem, truncated: true, total: len(hits)}) {
 		t.Errorf("answers %v", answers)
 	}
 	if n := r.count(`SELECT MAX(octet_length(hits::text))::int FROM vuln_match_cache`); n > 100<<10 {

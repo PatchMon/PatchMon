@@ -54,9 +54,9 @@ func TestRestateFollowsThePackageReport(t *testing.T) {
 			report{"kernel-core": {"5.14.0-741.37.1.el9_9", "", ""}}, true, "5.14.0-741.37.1.el9_9.x86_64", gone, ""},
 		{"old kernel-devel beside the new one", []Package{rocky("kernel-devel", "5.14.0-687.el9"), rocky("kernel-devel", "5.14.0-741.37.1.el9_9")},
 			vulnRow{Package: "kernel-devel", Fixed: "0:5.14.0-741.37.1.el9_9", Status: statusNotOffered}, report{"kernel-devel": {"5.14.0-741.37.1.el9_9", "", ""}}, false, "", gone, ""},
-		{"Ubuntu kernel through its meta package", []Package{deb("linux-image-5.14.0-687.el9", "6.8.0-100.100", "linux-signed", "6.8.0-100.100")},
-			vulnRow{Package: "linux-image-5.14.0-687.el9", Source: "kernel", Fixed: "6.8.0-149.149", Status: statusNoFix},
-			report{"linux-image-generic": {"6.8.0.100.100", "6.8.0.149.149", ""}}, false, "", statusFixable, "6.8.0-149.149"},
+		{"Ubuntu kernel through its meta package", []Package{deb("linux-image-6.8.0-100-generic", "6.8.0-100.100", "linux-signed", "6.8.0-100.100")},
+			vulnRow{Package: "linux-image-6.8.0-100-generic", Source: "kernel", Fixed: "6.8.0-149.149", Status: statusNoFix},
+			report{"linux-image-generic": {"6.8.0.100.100", "6.8.0.149.149", ""}}, false, "6.8.0-100-generic", statusFixable, "6.8.0-149.149"},
 		{"deb rebuild", []Package{deb("libfoo1", "1.2-3+b1", "foo", "1.2-3")}, vulnRow{Package: "libfoo1", Fixed: "1.2-4", Status: statusNoFix},
 			report{"libfoo1": {"1.2-3+b1", "1.2-4+b2", ""}}, false, "", statusFixable, "1.2-4+b2"},
 		{"deb with versions of its own", []Package{deb("dmsetup", "2:1.02.185-2", "lvm2", "2.03.16-2")}, vulnRow{Package: "dmsetup", Fixed: "2.03.16-3", Status: statusNoFix},
@@ -83,13 +83,16 @@ func TestRestateFollowsThePackageReport(t *testing.T) {
 				c.row.Source = "package"
 			}
 			if c.row.Installed == "" && len(c.packages) > 0 {
-				c.row.Installed = c.packages[0].Version
+				c.row.Installed, c.row.SourcePkg = c.packages[0].Version, c.packages[0].Source
 			}
 			inv := &Inventory{Packages: c.packages, Kernel: Kernel{Running: "5.14.0-687.el9.x86_64"}}
+			if strings.HasSuffix(c.running, "-generic") {
+				inv.Kernel.Running = c.running
+			}
 			if c.running == "" {
 				c.running = inv.Kernel.Running
 			}
-			got := newOffers(inv, &packageReport{newer: c.newer, running: c.running, packages: c.report}).restate([]vulnRow{c.row})
+			got := newOffers(inv, &packageReport{newer: c.newer, running: c.running, packages: c.report}, priorKernel{}).restate([]vulnRow{c.row})
 			if len(got) == 0 {
 				if c.status != gone {
 					t.Fatalf("the CVE is gone, want %s", c.status)
@@ -227,7 +230,7 @@ func TestACVEOnlyDisappearsWhenItsFixIsInstalled(t *testing.T) {
 						}
 					}
 					report := &packageReport{newer: true, packages: map[string]reportedPackage{c.name: {current: state.installed.own}, beside: {current: c.later.source}}}
-					left := newOffers(i, report).restate([]vulnRow{row})
+					left := newOffers(i, report, priorKernel{}).restate([]vulnRow{row})
 					gone := len(left) == 0
 					if gone && !state.fixed {
 						t.Errorf("%s, %s (named %v, legacy %v): the CVE is gone at %s, fixed in %s", c.name, what, named, legacy, state.installed.own, c.fixed.own)
@@ -248,7 +251,7 @@ func TestAnUpdateThatAptKeepsBackStaysOffered(t *testing.T) {
 	inv := &Inventory{Packages: []Package{{Name: "apt", Version: "2.4.11", PURL: "pkg:deb/ubuntu/apt@2.4.11"}}, PendingFixCVEs: []PendingFix{{Package: "apt", CandidateVersion: "2.4.15"}}}
 	row := vulnRow{Package: "apt", Source: "package", Installed: "2.4.11", Fixed: "2.4.12", Status: statusNotOffered}
 	for _, newer := range []bool{false, true} {
-		got := newOffers(inv, &packageReport{newer: newer, packages: map[string]reportedPackage{"apt": {current: "2.4.11"}}}).restate([]vulnRow{row})
+		got := newOffers(inv, &packageReport{newer: newer, packages: map[string]reportedPackage{"apt": {current: "2.4.11"}}}, priorKernel{}).restate([]vulnRow{row})
 		if len(got) != 1 || got[0].Status != statusFixable || got[0].Candidate != "2.4.15" {
 			t.Errorf("newer %v: %+v", newer, got)
 		}
@@ -263,7 +266,7 @@ func TestAManagerOnAMacOffersAnApplication(t *testing.T) {
 		"Google Chrome": {"132.0.6834.83", statusFixable}, "Firefox": {"131.0", statusNotOffered}, "Xcode": {"16.1", statusFixable}, "macOS": {"26.7", statusFixable},
 		"Slack": {"4.3", statusNotOffered}, "Zoom": {"6.1", statusNotOffered},
 	} {
-		got := newOffers(&Inventory{}, report).restate([]vulnRow{{Package: app, Source: "application", Fixed: c.fixed, Status: statusFixable}})
+		got := newOffers(&Inventory{}, report, priorKernel{}).restate([]vulnRow{{Package: app, Source: "application", Fixed: c.fixed, Status: statusFixable}})
 		if len(got) != 1 || got[0].Status != c.status {
 			t.Errorf("%s: %+v, want %s", app, got, c.status)
 		}
@@ -330,7 +333,7 @@ func TestKernelUpdatesThatAptKeepsBackStayOffered(t *testing.T) {
 				return rows[0]
 			}
 			report := func(newer bool, running string, packages map[string]reportedPackage) []vulnRow {
-				return newOffers(inv, &packageReport{newer: newer, running: running, packages: packages}).restate([]vulnRow{scan()})
+				return newOffers(inv, &packageReport{newer: newer, running: running, packages: packages}, priorKernel{}).restate([]vulnRow{scan()})
 			}
 			unchanged := map[string]reportedPackage{c.image: {current: c.installed}, c.meta: {current: c.metaInstalled}}
 			for _, newer := range []bool{false, true} {
@@ -338,12 +341,13 @@ func TestKernelUpdatesThatAptKeepsBackStayOffered(t *testing.T) {
 					t.Errorf("newer %v: %+v", newer, got)
 				}
 			}
-			newImage := "linux-image-9.9.9-9-new"
+			newRelease := series(c.running) + ".999-9" + releaseKind.FindString(c.running)
+			newImage := "linux-image-" + newRelease
 			updated := map[string]reportedPackage{c.image: {current: c.installed}, newImage: {current: c.candidate}, c.meta: {current: c.metaOffered}}
 			if got := report(true, c.running, updated); len(got) != 1 || got[0].Status != statusRebootRequired {
 				t.Errorf("installed: %+v", got)
 			}
-			if got := report(true, "9.9.9-9-new", updated); len(got) != 0 {
+			if got := report(true, newRelease, updated); len(got) != 0 {
 				t.Errorf("restarted: %+v", got)
 			}
 			inv.Packages[1].Held = true
@@ -363,7 +367,7 @@ func TestAProxmoxKernelThatAptKeepsBackStaysOffered(t *testing.T) {
 	inv := &Inventory{Packages: []Package{{Name: "proxmox-kernel-6.8", Version: "6.8.4-2", Source: "proxmox-kernel-6.8", SourceVersion: "6.8.4-2", PURL: "pkg:deb/debian/proxmox-kernel-6.8@6.8.4-2"}},
 		PendingFixCVEs: []PendingFix{{Package: "proxmox-kernel-6.8", CandidateVersion: "6.8.12-15"}}}
 	row := vulnRow{Package: "proxmox-kernel-6.8", Source: "package", Installed: "6.8.4-2", Fixed: "6.8.12-1", Candidate: "6.8.12-15", Status: statusFixable}
-	got := newOffers(inv, &packageReport{newer: true, packages: map[string]reportedPackage{"proxmox-kernel-6.8": {current: "6.8.4-2"}}}).restate([]vulnRow{row})
+	got := newOffers(inv, &packageReport{newer: true, packages: map[string]reportedPackage{"proxmox-kernel-6.8": {current: "6.8.4-2"}}}, priorKernel{}).restate([]vulnRow{row})
 	if len(got) != 1 || got[0].Status != statusFixable {
 		t.Errorf("%+v", got)
 	}
@@ -374,7 +378,7 @@ func TestAFixThatOnlyAChangelogNamesStaysKnown(t *testing.T) {
 	rows := []vulnRow{{Package: "dmsetup", Source: "package", Installed: "2.03.16-2", Candidate: "2:1.02.185-3", Status: statusFixable}}
 	report := &packageReport{newer: true, packages: map[string]reportedPackage{"dmsetup": {current: "2:1.02.185-2"}}}
 	for range 3 {
-		if rows = newOffers(inv, report).restate(rows); len(rows) != 1 || rows[0].Status != statusUnknown {
+		if rows = newOffers(inv, report, priorKernel{}).restate(rows); len(rows) != 1 || rows[0].Status != statusUnknown {
 			t.Fatalf("%+v", rows)
 		}
 	}

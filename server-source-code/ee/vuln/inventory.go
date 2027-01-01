@@ -42,6 +42,16 @@ type Kernel struct {
 	Running        string   `json:"running"`
 	Installed      []string `json:"installed"`
 	RebootRequired bool     `json:"reboot_required"`
+	// RunningVersion is the package version of the running kernel, as the kernel itself names it.
+	RunningVersion string `json:"running_version,omitempty"`
+	// Fixes are the versions between the running and the newest installed kernel, with the CVEs its changelog names.
+	Fixes []KernelFix `json:"fixes,omitempty"`
+}
+
+// KernelFix is one version of a kernel and the CVEs it fixes.
+type KernelFix struct {
+	Version string   `json:"version"`
+	CVEs    []string `json:"cves"`
 }
 
 // Package is one installed package; a macOS application or Homebrew formula carries a CPE instead of a purl.
@@ -156,7 +166,7 @@ var inventoryArrays = map[string]int{
 	"packages": 50000, "pending_fix_cves": 20000, "pending_fix_cves.cves": 2 * maxCVEsTotal,
 	"unmanaged": 2000, "unmanaged.purls": 2 * maxPURLsTotal, "listening": 20000, "users": 20000,
 	"websites": 5000, "websites.server_names": 20000, "websites.listen": 20000,
-	"firewall.rules": 20000, "collector_errors": 200, "kernel.installed": 100,
+	"firewall.rules": 20000, "collector_errors": 200, "kernel.installed": 100, "kernel.fixes": 1000, "kernel.fixes.cves": 2 * maxCVEsPerUpdate,
 }
 
 var inventoryShape = jsonlimit.For[Inventory](inventoryArrays)
@@ -263,6 +273,25 @@ func (inv *Inventory) bound() ([]string, error) {
 			}
 		}
 		p.CVEs = kept
+	}
+	short(&inv.Kernel.RunningVersion)
+	fixes := 0
+	for i := range inv.Kernel.Fixes {
+		f := &inv.Kernel.Fixes[i]
+		short(&f.Version)
+		kept := f.CVEs[:0]
+		for _, c := range f.CVEs {
+			switch {
+			case !cveIDPattern.MatchString(c):
+				badIDs++
+			case fixes >= maxCVEsPerUpdate:
+				cutCVEs++
+			default:
+				kept = append(kept, c)
+				fixes++
+			}
+		}
+		f.CVEs = kept
 	}
 	if badIDs > 0 {
 		notes = append(notes, fmt.Sprintf("dropped %d malformed CVE ids", badIDs))

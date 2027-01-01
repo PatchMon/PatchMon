@@ -90,7 +90,7 @@ func restateHost(ctx context.Context, d *database.DB, hostID string) error {
 	if _, err := inv.bound(); err != nil {
 		return fmt.Errorf("bound inventory: %w", err)
 	}
-	before, err := storedRows(ctx, tx, hostID)
+	before, err := storedRows(ctx, tx, hostID, nil)
 	if err != nil {
 		return fmt.Errorf("load host vulnerabilities: %w", err)
 	}
@@ -100,7 +100,11 @@ func restateHost(ctx context.Context, d *database.DB, hostID string) error {
 	}
 	rows := slices.Clone(before)
 	builds.mark(inv, rows)
-	rows = newOffers(inv, report).restate(rows)
+	prior, err := loadPriorKernel(ctx, tx, hostID)
+	if err != nil {
+		return fmt.Errorf("load the kernel of the last scan: %w", err)
+	}
+	rows = newOffers(inv, report, prior).restate(rows)
 	if err := storeRestated(ctx, tx, hostID, before, rows); err != nil {
 		return fmt.Errorf("store host vulnerabilities: %w", err)
 	}
@@ -124,7 +128,7 @@ func restateHost(ctx context.Context, d *database.DB, hostID string) error {
 		return err
 	}
 	n, risk := countStates(rows, info), float32(hostRisk(rows, info, firewallOff(inv.Firewall)))
-	newest := newestKernel(inv.Kernel)
+	newest := newestKernel(inv)
 	reboot := inv.Kernel.RebootRequired || newest != "" && inv.Kernel.Running != "" && newest != inv.Kernel.Running
 	checked := false
 	if err := tx.QueryRow(ctx, `UPDATE vuln_host_state SET risk = $2, cves = $3, critical = $4, high = $5, medium = $6, low = $7, kev = $8, fixable = $9, no_fix = $10,
@@ -149,9 +153,10 @@ func restateHost(ctx context.Context, d *database.DB, hostID string) error {
 	return tx.Commit(ctx)
 }
 
-func storedRows(ctx context.Context, tx pgx.Tx, hostID string) ([]vulnRow, error) {
+// storedRows reads the CVEs of a host, or, unless packages is nil, those of its kernel and of packages.
+func storedRows(ctx context.Context, tx pgx.Tx, hostID string, packages []string) ([]vulnRow, error) {
 	rows, err := tx.Query(ctx, `SELECT cve_id, package_name, source_package, installed_version, COALESCE(fixed_version, ''), COALESCE(candidate_version, ''), source, status, exposed
-		FROM host_vulnerabilities WHERE host_id = $1`, hostID)
+		FROM host_vulnerabilities WHERE host_id = $1 AND ($2::text[] IS NULL OR source = 'kernel' OR package_name LIKE 'linux-%' OR package_name = ANY($2))`, hostID, packages)
 	if err != nil {
 		return nil, err
 	}

@@ -516,23 +516,25 @@ func (a *api) summary(w http.ResponseWriter, r *http.Request) {
 	for _, t := range trendRows {
 		trend = append(trend, map[string]any{"date": t.Day.Time.Format("2006-01-02"), "score": math.Round(10*(0.6*float64(t.MaxRisk)+0.4*float64(t.AvgRisk))) / 10, "critical": t.Critical, "high": t.High})
 	}
+	markCut(packages, atLimit)
 	top := []map[string]any{}
 	for _, p := range packages {
 		top = append(top, map[string]any{"name": p.Name, "cves": p.CVEs, "hosts": p.Hosts, "max_severity": p.MaxSeverity, "fix_version": p.FixVersion,
-			"offered_fix_version": p.OfferedFix, "fixable": p.Fixable, "reboot": p.Reboot, "not_offered": p.NotOffered, "fix_unknown": p.FixUnknown, "fix_state": p.FixState, "can_patch": p.CanPatch, "no_fix": p.NoFix, "unconfirmed": p.Unconfirmed})
+			"offered_fix_version": p.OfferedFix, "fixable": p.Fixable, "reboot": p.Reboot, "not_offered": p.NotOffered, "fix_unknown": p.FixUnknown, "fix_state": p.FixState, "can_patch": p.CanPatch, "no_fix": p.NoFix, "unconfirmed": p.Unconfirmed, "service_total": p.ServiceTotal, "counts_incomplete": p.Incomplete})
 	}
 	var cveLimit any
 	if limited {
 		cveLimit = map[string]any{"resets_at": resets}
 	}
 	place.JSON(map[string]any{
-		"cve_limit":        cveLimit,
-		"totals":           totals,
-		"risk":             map[string]any{"score": fleetRisk(scores), "trend": trend},
-		"severity_by_host": byHost,
-		"fixability":       fix,
-		"top_packages":     top,
-		"last_scan_at":     last,
+		"counts_incomplete": countsIncomplete(atLimit),
+		"cve_limit":         cveLimit,
+		"totals":            totals,
+		"risk":              map[string]any{"score": fleetRisk(scores), "trend": trend},
+		"severity_by_host":  byHost,
+		"fixability":        fix,
+		"top_packages":      top,
+		"last_scan_at":      last,
 	})
 }
 
@@ -576,7 +578,12 @@ func (a *api) actions(w http.ResponseWriter, r *http.Request) {
 	for i := range items {
 		items[i].noteAll(items[i].Hosts, earlier)
 	}
-	place.JSON(map[string]any{"items": items})
+	atLimit, err := hostsAtLimit(ctx, q, nil)
+	if err != nil {
+		handler.Error(w, http.StatusInternalServerError, "Failed to load scans")
+		return
+	}
+	place.JSON(map[string]any{"items": items, "counts_incomplete": countsIncomplete(atLimit)})
 }
 
 func pageParams(r *http.Request, def int) (int, int) {
@@ -644,7 +651,12 @@ func (a *api) listCVEs(w http.ResponseWriter, r *http.Request) {
 	for _, c := range shown {
 		c.noteAll(c.Hosts, earlier)
 	}
-	place.JSON(map[string]any{"items": nonNil(shown), "total": total, "page": page, "page_size": size})
+	atLimit, err := hostsAtLimit(ctx, a.q(r), f.Host)
+	if err != nil {
+		handler.Error(w, http.StatusInternalServerError, "Failed to load scans")
+		return
+	}
+	place.JSON(map[string]any{"items": nonNil(shown), "counts_incomplete": countsIncomplete(atLimit), "total": total, "page": page, "page_size": size})
 }
 
 func (a *api) getCVE(w http.ResponseWriter, r *http.Request) {
@@ -728,6 +740,11 @@ func (a *api) getCVE(w http.ResponseWriter, r *http.Request) {
 			"installed_version": x.InstalledVersion, "fixed_version": x.FixedVersion, "candidate_version": x.CandidateVersion,
 			"status": x.Status, "fix_state": FixState(x.Status), "fix_note": fixNote(x.Source, x.Status, held[heldPackage{x.HostID, x.PackageName}]), "can_patch": canPatch(x.Source, x.Status), "exposed": x.Exposed, "source": x.Source, "results_from": new(earlierMark).note(x.HostID, earlier)})
 	}
+	atLimit, err := hostsAtLimit(ctx, q, nil)
+	if err != nil {
+		handler.Error(w, http.StatusInternalServerError, "Failed to load scans")
+		return
+	}
 	var full json.RawMessage
 	if c.FullDoc != nil && page == 1 {
 		full = c.FullDoc
@@ -737,6 +754,7 @@ func (a *api) getCVE(w http.ResponseWriter, r *http.Request) {
 			"epss_percentile": c.EpssPercentile, "kev": c.Kev, "kev_ransomware": c.KevRansomware, "has_exploit": c.HasExploit,
 			"remote": c.Remote, "published": tsPtr(c.Published), "summary": c.Summary, "full_fetched_at": tsPtr(c.FullFetchedAt), "full_doc": full},
 		"affected":           aff,
+		"counts_incomplete":  countsIncomplete(atLimit),
 		"total":              n.Total,
 		"page":               page,
 		"page_size":          size,
@@ -815,7 +833,13 @@ func (a *api) listPackages(w http.ResponseWriter, r *http.Request) {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load vulnerabilities")
 		return
 	}
-	place.JSON(map[string]any{"items": packages})
+	atLimit, err := hostsAtLimit(r.Context(), a.q(r), nil)
+	if err != nil {
+		handler.Error(w, http.StatusInternalServerError, "Failed to load scans")
+		return
+	}
+	markCut(packages, atLimit)
+	place.JSON(map[string]any{"items": packages, "counts_incomplete": countsIncomplete(atLimit)})
 }
 
 func hostRow(s db.ListVulnHostStatesRow, unknown int32, limitReason string, limitValue any) map[string]any {
@@ -861,7 +885,7 @@ func (a *api) listHosts(w http.ResponseWriter, r *http.Request) {
 		reason := limits.hostLimitReason(s)
 		out = append(out, addLimit(hostRow(s, unknown[s.HostID], reason, limits.value(reason)), s, atLimit))
 	}
-	place.JSON(map[string]any{"items": out})
+	place.JSON(map[string]any{"items": out, "counts_incomplete": countsIncomplete(atLimit)})
 }
 
 func (a *api) getHost(w http.ResponseWriter, r *http.Request) {
@@ -923,6 +947,7 @@ func (a *api) getHost(w http.ResponseWriter, r *http.Request) {
 			}
 			resp["collected_at"] = tsPtr(inv.CollectedAt)
 			resp["no_version"] = unversioned(&parsed)
+			parsed.Kernel.Fixes = nil
 			resp["os"], resp["kernel"], resp["firewall"] = parsed.OS, parsed.Kernel, parsed.Firewall
 			resp["listening"], resp["users"], resp["websites"] = nonNil(parsed.Listening), nonNil(parsed.Users), nonNil(parsed.Websites)
 			resp["unmanaged"], resp["collector_errors"] = nonNil(readAgentBuilds(ctx).others(parsed.Unmanaged)), nonNil(parsed.CollectorErrors)
