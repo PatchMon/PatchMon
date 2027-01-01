@@ -15,6 +15,9 @@ SELECT * FROM host_groups WHERE id = $1;
 -- name: ExistingHostGroupIDs :many
 SELECT id FROM host_groups WHERE id = ANY(@ids::TEXT[]);
 
+-- name: HostGroupNames :many
+SELECT name FROM host_groups WHERE id = ANY(@ids::TEXT[]) ORDER BY name;
+
 -- name: CreateHostGroup :exec
 INSERT INTO host_groups (id, name, description, color, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6);
 

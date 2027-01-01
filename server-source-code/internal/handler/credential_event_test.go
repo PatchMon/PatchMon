@@ -3,7 +3,9 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,6 +18,7 @@ import (
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/context/hostctxtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
@@ -87,13 +90,13 @@ func TestANewCredentialRaisesOneEvent(t *testing.T) {
 	for name, tc := range map[string]struct{ body, title, message string }{
 		"api": {`{"token_name":"Ansible\ninventory","metadata":{"integration_type":"api"},"scopes":{"host":["get","delete","get"]},"expires_at":"2099-12-31T23:59:00Z","allowed_ip_ranges":["10.0.0.0/24","10.0.1.1"]}`,
 			"API Credential Created - Ansible inventory",
-			`The scoped API credential "Ansible inventory" was created by ` + admin.Username + ".\nAccess: host: delete, get\nExpires: 31 December 2099, 23:59 UTC\nAllowed IP addresses: 10.0.0.0/24, 10.0.1.1"},
+			`The scoped API credential "Ansible inventory" was created by ` + admin.Username + ".\nAccess: host: delete, get\nReaches all hosts.\nExpires: 31 December 2099, 23:59 UTC\nAllowed IP addresses: 10.0.0.0/24, 10.0.1.1"},
 		"api without scopes": {`{"token_name":"a","metadata":{"integration_type":"api"}}`, "API Credential Created - a",
-			`The scoped API credential "a" was created by ` + admin.Username + ".\nAccess: none\nExpires: never"},
+			`The scoped API credential "a" was created by ` + admin.Username + ".\nAccess: none\nReaches all hosts.\nExpires: never"},
 		"gethomepage": {`{"token_name":"b","metadata":{"integration_type":"gethomepage"}}`, "API Credential Created - b",
 			`The GetHomepage credential "b" was created by ` + admin.Username + ".\nAccess: dashboard statistics (read only)\nExpires: never"},
-		"proxmox": {`{"token_name":"c","allowed_ip_ranges":["1","2","3","4","5","6","7"]}`, "API Credential Created - c",
-			`The Proxmox LXC enrolment token "c" was created by ` + admin.Username + ".\nAccess: enrol up to 100 hosts a day\nExpires: never\nAllowed IP addresses: 1, 2, 3, 4, 5 and 2 more"},
+		"proxmox": {`{"token_name":"c","allowed_ip_ranges":["10.0.0.1","10.0.0.2","10.0.0.3","10.0.0.4","10.0.0.5","10.0.0.6","10.0.0.7"]}`, "API Credential Created - c",
+			`The Proxmox LXC enrolment token "c" was created by ` + admin.Username + ".\nAccess: enrol up to 100 hosts a day\nExpires: never\nAllowed IP addresses: 10.0.0.1, 10.0.0.2, 10.0.0.3, 10.0.0.4, 10.0.0.5 and 2 more"},
 		"direct": {`{"token_name":"d","max_hosts_per_day":7,"metadata":{"integration_type":"direct-host"}}`, "API Credential Created - d",
 			`The direct host enrolment token "d" was created by ` + admin.Username + ".\nAccess: enrol up to 7 hosts a day\nExpires: never"},
 	} {
@@ -138,6 +141,76 @@ func TestANewCredentialRaisesOneEvent(t *testing.T) {
 			}
 			noEvent(t, events)
 		})
+	}
+}
+
+func TestACredentialThatCanPatchOrRebootStandsOut(t *testing.T) {
+	const patch, reboot = "API credential that can start patching created", "API credential that can reboot hosts created"
+	for name, tc := range map[string]struct{ kind, scopes, title, first, access string }{
+		"patch":              {"api", `{"patching":["get","run"]}`, patch, "This credential can start patching.", "patching: get, run"},
+		"reboot":             {"api", `{"reboot":["run"],"host":["get"]}`, reboot, "This credential can reboot hosts.", "host: get; reboot: run"},
+		"both":               {"api", `{"reboot":["run"],"patching":["run"]}`, patch, "This credential can start patching and reboot hosts.", "patching: run; reboot: run"},
+		"dry runs and reads": {"api", `{"patching":["get","dry_run","stop"],"reboot":["get"]}`, "API Credential Created - n", "", "patching: dry_run, get, stop; reboot: get"},
+		"retired and new":    {"api", `{"host":["put","patch","update"],"something":["new","run"]}`, "API Credential Created - n", "", "host: patch, put, update; something: new, run"},
+		"nothing":            {"api", `{"host":[]}`, "API Credential Created - n", "", "none"},
+		"unreadable":         {"api", `{"host":"get"}`, "API Credential Created - n", "", "its scopes cannot be read"},
+		"another kind":       {"direct-host", `{"patching":["run"]}`, "API Credential Created - n", "", "enrol up to 9 hosts a day"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tok := db.AutoEnrollmentToken{ID: "id", TokenName: "n", MaxHostsPerDay: 9, Metadata: []byte(`{"integration_type":"` + tc.kind + `"}`), Scopes: []byte(tc.scopes)}
+			ev := credentialCreatedEvent(describeCredential(tok, ""), "alice")
+			lines := strings.Split(ev.Message, "\n")
+			if tc.first != "" {
+				if lines[0] != tc.first {
+					t.Errorf("first line %q", lines[0])
+				}
+				lines = lines[1:]
+			}
+			if ev.Title != tc.title || ev.Severity != "warning" || !strings.HasSuffix(lines[0], ` "n" was created by alice.`) || lines[1] != "Access: "+tc.access {
+				t.Errorf("%q %q", ev.Title, ev.Message)
+			}
+		})
+	}
+}
+
+func TestTheReachOfACredentialInWords(t *testing.T) {
+	for _, tc := range []struct {
+		ids, names []string
+		err        error
+		want       string
+	}{
+		{nil, nil, nil, "Reaches all hosts."},
+		{[]string{}, nil, nil, "Reaches all hosts."},
+		{[]string{"1", "2"}, []string{"Dev", "Web\nReaches all hosts."}, nil, "Limited to host groups: Dev, Web Reaches all hosts.."},
+		{[]string{"1", "2"}, []string{"Web"}, nil, "Limited to host groups: Web. 1 other group no longer exists."},
+		{[]string{"1", "2", "3"}, []string{"Web"}, nil, "Limited to host groups: Web. 2 other groups no longer exist."},
+		{[]string{"1", "2", "3", "4", "5", "6", "7"}, []string{"a", "b", "c", "d", "e", "f", "g"}, nil, "Limited to host groups: a, b, c, d, e and 2 more."},
+		{[]string{"1"}, nil, nil, "Reaches no host: it is limited to host groups that no longer exist."},
+		{[]string{"1"}, nil, errors.New("down"), "Limited to host groups."},
+	} {
+		if got := hostReach(tc.ids, tc.names, tc.err); got != tc.want {
+			t.Errorf("%v %v %v: %q, want %q", tc.ids, tc.names, tc.err, got, tc.want)
+		}
+	}
+}
+
+func TestTheAlertNamesTheHostGroupsOfALimitedCredential(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	if _, err := d.Exec(context.Background(), `INSERT INTO host_groups (id, name, updated_at) VALUES ('g1', 'Web', NOW()), ('g2', 'Dev', NOW())`); err != nil {
+		t.Fatal(err)
+	}
+	events := make(chan sentEvent, 1)
+	h := credentialHandler(d, newSecurityEvents(d, sinkFunc(func(e sentEvent) { events <- e }), nil))
+	if rec := createCredential(context.Background(), h, "", `{"token_name":"a","metadata":{"integration_type":"api"},"allowed_host_group_ids":["g1","g2"]}`); rec.Code != http.StatusCreated {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if ev := nextEvent(t, events).ev; !strings.Contains(ev.Message, "\nLimited to host groups: Dev, Web.\n") {
+		t.Errorf("%q", ev.Message)
+	}
+	h.hostGroups = store.NewHostGroupsStore(pgtest.Failing(errors.New("down")))
+	tok := db.AutoEnrollmentToken{Metadata: []byte(`{"integration_type":"api"}`), AllowedHostGroupIds: []string{"g1"}}
+	if got := h.credentialReach(context.Background(), tok); got != "Limited to host groups." {
+		t.Errorf("after a failed lookup: %q", got)
 	}
 }
 
@@ -233,5 +306,36 @@ func TestACredentialAlertFollowsItsSettingsAndStaysInItsContext(t *testing.T) {
 		if got != want {
 			t.Errorf("alerts of %s: %q, want %q", e.ID, got, want)
 		}
+	}
+}
+
+func TestARuleForAllEventsSendsTheNewAlertsOutside(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	if _, err := d.Exec(context.Background(), `INSERT INTO notification_destinations (id, channel_type, display_name) VALUES ('hook', 'webhook', 'Hook'), ('strict', 'webhook', 'Strict');
+		INSERT INTO notification_routes (destination_id, event_types, min_severity) VALUES ('hook', '["*"]', 'informational'), ('strict', '["*"]', 'error')`); err != nil {
+		t.Fatal(err)
+	}
+	opt := asynq.RedisClientOpt{Addr: miniredis.RunT(t).Addr()}
+	client, inspector := asynq.NewClient(opt), asynq.NewInspector(opt)
+	defer func() { _, _ = client.Close(), inspector.Close() }()
+	emit := notifications.NewEmitter(client, nil, nil)
+	for _, eventType := range []string{"api_credential_created", "mcp_client_added"} {
+		emit.EmitEvent(context.Background(), d, "", notifications.Event{Type: eventType, Severity: "warning", ReferenceID: "x"})
+	}
+	tasks, err := inspector.ListPendingTasks(notifications.QueueNotifications)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]int{}
+	for _, task := range tasks {
+		var p notifications.NotificationDeliverPayload
+		if err := json.Unmarshal(task.Payload, &p); err != nil {
+			t.Fatal(err)
+		}
+		got[p.EventType+" "+p.DestinationID]++
+	}
+	want := map[string]int{"api_credential_created hook": 1, "api_credential_created internal-alerts": 1, "mcp_client_added hook": 1, "mcp_client_added internal-alerts": 1}
+	if !maps.Equal(got, want) {
+		t.Errorf("sent %v, want %v", got, want)
 	}
 }

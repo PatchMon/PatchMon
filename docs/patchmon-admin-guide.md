@@ -4971,7 +4971,7 @@ The server raises the following alert types. Each can be individually enabled, t
 | `user_created` | security | An administrator creates a user, or the first superadmin is created. Accounts created by SSO or Discord sign-in do not raise it |
 | `user_role_changed` | security | An administrator changes a user's role. SSO role sync does not raise it |
 | `user_tfa_disabled` | security | A user's two-factor authentication is removed, by the user or by an administrator's reset |
-| `api_credential_created` | security | A credential is created under **Settings → API integrations**: a scoped credential, a GetHomepage credential or an auto-enrolment token. Displayed as **API credential created**, severity **Warning**, with its name and kind, who created it, what it gives access to, when it expires and its allowed IP addresses. It never contains the token key or secret. Changing or deleting a credential does not raise it. On by default and routed to Internal Alerts |
+| `api_credential_created` | security | A credential is created under **Settings → API integrations**: a scoped credential, a GetHomepage credential or an auto-enrolment token. Displayed as **API credential created**, severity **Warning**, with its name and kind, who created it, what it gives access to, when it expires and its allowed IP addresses. For a scoped credential it also says whether it reaches all hosts or is limited to host groups. A scoped credential that can start patching or reboot hosts has its own title, and the first line of the alert says what it can do. It never contains the token key or secret. Changing or deleting a credential does not raise it. On by default and routed to Internal Alerts |
 | `mcp_client_added` | security | An AI assistant (MCP) client is added: a user registers it, or it connects for the first time and is added from its metadata document. Displayed as **MCP client added**, severity **Warning**, with the client's name and ID, how it was added, and the user who registered it or was connecting. Later connections, metadata updates and enabling or disabling the client do not raise it, and neither do clients the operator sets in `MCP_CLIENTS`. On by default and routed to Internal Alerts |
 | `sso_fallback_login` | system | A superadmin signs in with a password because the SSO provider is unreachable (see **Superadmin password login if SSO is down**) |
 | `sso_fallback_refused` | system | A superadmin without two-factor authentication gives the correct password while the SSO provider is unreachable, and is refused |
@@ -6931,7 +6931,7 @@ For a client added from a metadata document, PatchMon fetches the document again
 
 Whenever the document cannot be fetched, also on a client's first connection, the audit log shows **Client metadata could not be fetched** with the kind of failure. The server log has the full error.
 
-**Client metadata could not be fetched** and **Client metadata rejected** are each recorded at most once a day per client and 20 times a day in total. Every failure is in the server log.
+**Client metadata could not be fetched**, **Client metadata rejected** and, when there was no connection to revoke, **Client metadata became invalid** are each recorded at most once a day per client and 20 times a day in total. Every failure is in the server log.
 
 ---
 

@@ -21,13 +21,13 @@ type recordedEvents struct {
 	early  int
 }
 
-func (e *recordedEvents) Raise(_ context.Context, _ string, build func(string) notifications.Event) {
+func (e *recordedEvents) Raise(ctx context.Context, _ string, build func(context.Context, string) notifications.Event) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.stored != nil && !e.stored() {
 		e.early++
 	}
-	e.events = append(e.events, build("alice"))
+	e.events = append(e.events, build(ctx, "alice"))
 }
 
 func (e *recordedEvents) take() []notifications.Event {

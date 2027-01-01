@@ -9,9 +9,9 @@ import (
 
 const eventClientAdded = "mcp_client_added"
 
-// EventRaiser sends an event in the background, for the context of ctx. build gets the name of the user with actorID.
+// EventRaiser sends an event in the background, for the context of ctx. build runs there too, with the name of the user with actorID.
 type EventRaiser interface {
-	Raise(ctx context.Context, actorID string, build func(actor string) notifications.Event)
+	Raise(ctx context.Context, actorID string, build func(ctx context.Context, actor string) notifications.Event)
 }
 
 func (s *Server) SetEvents(events EventRaiser) { s.events = events }
@@ -20,7 +20,9 @@ func (s *Server) clientAdded(ctx context.Context, c Client, source, actorID stri
 	if s.events == nil {
 		return
 	}
-	s.events.Raise(ctx, actorID, func(actor string) notifications.Event { return clientAddedEvent(c, source, actorID, actor) })
+	s.events.Raise(ctx, actorID, func(_ context.Context, actor string) notifications.Event {
+		return clientAddedEvent(c, source, actorID, actor)
+	})
 }
 
 func clientAddedEvent(c Client, source, actorID, actor string) notifications.Event {

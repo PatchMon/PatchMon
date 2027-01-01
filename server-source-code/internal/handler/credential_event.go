@@ -1,13 +1,13 @@
 package handler
 
 import (
-	"encoding/json"
+	"context"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/apiscope"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -15,32 +15,135 @@ import (
 
 const (
 	eventCredentialCreated = "api_credential_created"
-	maxEventIPRanges       = 5
+	maxEventListItems      = 5
 	maxEventIPRangeLength  = 64
+	maxEventGroupLength    = 100
 )
 
-// credentialKind names a new credential as the API integrations page does, and says what it gives access to.
-func credentialKind(t db.CreateAutoEnrollmentTokenParams) (kind, access string) {
-	switch store.TokenIntegrationType(t.Metadata) {
-	case store.IntegrationTypeAPI:
-		return "scoped API credential", scopeSummary(t.Scopes)
-	case store.IntegrationTypeGetHomepage:
-		return "GetHomepage credential", "dashboard statistics (read only)"
-	case "proxmox-lxc":
-		kind = "Proxmox LXC enrolment token"
-	case "direct-host":
-		kind = "direct host enrolment token"
-	default:
-		kind = "enrolment token"
+func (h *AutoEnrollmentHandler) raiseCredentialCreated(ctx context.Context, p db.CreateAutoEnrollmentTokenParams) {
+	t := db.AutoEnrollmentToken{
+		ID: p.ID, TokenName: p.TokenName, CreatedByUserID: p.CreatedByUserID, AllowedIpRanges: p.AllowedIpRanges, MaxHostsPerDay: p.MaxHostsPerDay,
+		ExpiresAt: p.ExpiresAt, Metadata: p.Metadata, Scopes: p.Scopes, AllowedHostGroupIds: p.AllowedHostGroupIds,
 	}
-	return kind, fmt.Sprintf("enrol up to %d hosts a day", t.MaxHostsPerDay)
+	h.events.Raise(ctx, stringPtrValue(t.CreatedByUserID), func(ctx context.Context, actor string) notifications.Event {
+		return credentialCreatedEvent(describeCredential(t, h.credentialReach(ctx, t)), actor)
+	})
 }
 
-func scopeSummary(raw []byte) string {
-	var scopes map[string][]string
-	_ = json.Unmarshal(raw, &scopes)
+// credentialReach says which hosts an API credential reaches, or "" for other kinds, which cannot be limited to host groups.
+func (h *AutoEnrollmentHandler) credentialReach(ctx context.Context, t db.AutoEnrollmentToken) string {
+	if store.TokenIntegrationType(t.Metadata) != store.IntegrationTypeAPI {
+		return ""
+	}
+	if len(t.AllowedHostGroupIds) == 0 {
+		return hostReach(nil, nil, nil)
+	}
+	names, err := h.hostGroups.Names(ctx, t.AllowedHostGroupIds)
+	return hostReach(t.AllowedHostGroupIds, names, err)
+}
+
+// hostReach puts a host group limit into words. names are those of the groups in ids that still exist.
+func hostReach(ids, names []string, lookup error) string {
+	switch missing := len(ids) - len(names); {
+	case len(ids) == 0:
+		return "Reaches all hosts."
+	case lookup != nil:
+		return "Limited to host groups."
+	case len(names) == 0:
+		return "Reaches no host: it is limited to host groups that no longer exist."
+	case missing == 1:
+		return "Limited to host groups: " + shortList(names, maxEventGroupLength) + ". 1 other group no longer exists."
+	case missing > 1:
+		return fmt.Sprintf("Limited to host groups: %s. %d other groups no longer exist.", shortList(names, maxEventGroupLength), missing)
+	}
+	return "Limited to host groups: " + shortList(names, maxEventGroupLength) + "."
+}
+
+// credentialFacts is what an alert says about a credential, without its key or secret.
+type credentialFacts struct {
+	id, name, kind      string
+	canPatch, canReboot bool
+	lines               []string
+	meta                map[string]interface{}
+}
+
+func describeCredential(t db.AutoEnrollmentToken, reach string) credentialFacts {
+	f := credentialFacts{id: t.ID, name: cleanDeclineReason(t.TokenName)}
+	var access string
+	switch store.TokenIntegrationType(t.Metadata) {
+	case store.IntegrationTypeAPI:
+		scopes, err := apiscope.Parse(t.Scopes)
+		f.kind, access = "scoped API credential", scopeSummary(scopes)
+		if err != nil {
+			access = "its scopes cannot be read"
+		}
+		f.canPatch, f.canReboot = scopesCanPatch(scopes), scopesCanReboot(scopes)
+	case store.IntegrationTypeGetHomepage:
+		f.kind, access = "GetHomepage credential", "dashboard statistics (read only)"
+	case "proxmox-lxc":
+		f.kind = "Proxmox LXC enrolment token"
+	case "direct-host":
+		f.kind = "direct host enrolment token"
+	default:
+		f.kind = "enrolment token"
+	}
+	if access == "" {
+		access = fmt.Sprintf("enrol up to %d hosts a day", t.MaxHostsPerDay)
+	}
+	f.meta = map[string]interface{}{
+		"credential_id":      f.id,
+		"credential_name":    f.name,
+		"credential_kind":    f.kind,
+		"access":             access,
+		"can_start_patching": f.canPatch,
+		"can_reboot_hosts":   f.canReboot,
+		"allowed_ip_ranges":  shortItems(t.AllowedIpRanges, maxEventIPRangeLength),
+		"allowed_ip_count":   len(t.AllowedIpRanges),
+	}
+	f.lines = append(f.lines, "Access: "+access)
+	if reach != "" {
+		f.lines = append(f.lines, reach)
+		f.meta["reach"] = reach
+	}
+	expiry := "never"
+	if t.ExpiresAt.Valid {
+		at := t.ExpiresAt.Time.UTC()
+		expiry = at.Format("2 January 2006, 15:04 UTC")
+		f.meta["expires_at"] = at.Format(time.RFC3339)
+	}
+	f.lines = append(f.lines, "Expires: "+expiry)
+	if len(t.AllowedIpRanges) > 0 {
+		f.lines = append(f.lines, "Allowed IP addresses: "+shortList(t.AllowedIpRanges, maxEventIPRangeLength))
+	}
+	f.meta["created_by_id"] = stringPtrValue(t.CreatedByUserID)
+	return f
+}
+
+func credentialCreatedEvent(f credentialFacts, actor string) notifications.Event {
+	title, warning := "API Credential Created - "+f.name, ""
+	switch {
+	case f.canPatch && f.canReboot:
+		title, warning = "API credential that can start patching created", "This credential can start patching and reboot hosts.\n"
+	case f.canPatch:
+		title, warning = "API credential that can start patching created", "This credential can start patching.\n"
+	case f.canReboot:
+		title, warning = "API credential that can reboot hosts created", "This credential can reboot hosts.\n"
+	}
+	f.meta["created_by"] = actor
+	return notifications.Event{
+		Type:          eventCredentialCreated,
+		Severity:      "warning",
+		Title:         title,
+		Message:       warning + fmt.Sprintf("The %s \"%s\" was created by %s.\n", f.kind, f.name, actor) + strings.Join(f.lines, "\n"),
+		ReferenceType: "api_credential",
+		ReferenceID:   f.id,
+		Metadata:      f.meta,
+	}
+}
+
+func scopeSummary(scopes map[string][]string) string {
 	var out []string
-	for _, resource := range slices.Sorted(maps.Keys(scopes)) {
+	for _, resource := range sortedKeys(scopes) {
 		if actions := slices.Compact(slices.Sorted(slices.Values(scopes[resource]))); len(actions) > 0 {
 			out = append(out, resource+": "+strings.Join(actions, ", "))
 		}
@@ -51,47 +154,18 @@ func scopeSummary(raw []byte) string {
 	return strings.Join(out, "; ")
 }
 
-func shortIPRanges(ranges []string) []string {
+func shortItems(items []string, length int) []string {
 	out := []string{}
-	for _, r := range ranges[:min(len(ranges), maxEventIPRanges)] {
-		out = append(out, truncateForLog(cleanDeclineReason(r), maxEventIPRangeLength))
+	for _, s := range items[:min(len(items), maxEventListItems)] {
+		out = append(out, truncateForLog(cleanDeclineReason(s), length))
 	}
 	return out
 }
 
-func credentialCreatedEvent(t db.CreateAutoEnrollmentTokenParams, actor string) notifications.Event {
-	name := cleanDeclineReason(t.TokenName)
-	kind, access := credentialKind(t)
-	expiry := "never"
-	meta := map[string]interface{}{
-		"credential_id":     t.ID,
-		"credential_name":   name,
-		"credential_kind":   kind,
-		"access":            access,
-		"created_by":        actor,
-		"created_by_id":     stringPtrValue(t.CreatedByUserID),
-		"allowed_ip_ranges": shortIPRanges(t.AllowedIpRanges),
-		"allowed_ip_count":  len(t.AllowedIpRanges),
+func shortList(items []string, length int) string {
+	s := strings.Join(shortItems(items, length), ", ")
+	if n := len(items) - maxEventListItems; n > 0 {
+		s += fmt.Sprintf(" and %d more", n)
 	}
-	if t.ExpiresAt.Valid {
-		at := t.ExpiresAt.Time.UTC()
-		expiry = at.Format("2 January 2006, 15:04 UTC")
-		meta["expires_at"] = at.Format(time.RFC3339)
-	}
-	msg := fmt.Sprintf("The %s \"%s\" was created by %s.\nAccess: %s\nExpires: %s", kind, name, actor, access, expiry)
-	if n := len(t.AllowedIpRanges); n > 0 {
-		msg += "\nAllowed IP addresses: " + strings.Join(shortIPRanges(t.AllowedIpRanges), ", ")
-		if n > maxEventIPRanges {
-			msg += fmt.Sprintf(" and %d more", n-maxEventIPRanges)
-		}
-	}
-	return notifications.Event{
-		Type:          eventCredentialCreated,
-		Severity:      "warning",
-		Title:         "API Credential Created - " + name,
-		Message:       msg,
-		ReferenceType: "api_credential",
-		ReferenceID:   t.ID,
-		Metadata:      meta,
-	}
+	return s
 }

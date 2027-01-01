@@ -22,7 +22,6 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
-	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtime"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -287,7 +286,7 @@ func (h *AutoEnrollmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 
 	h.auditCredential(r, auditEventCredentialCreated, db.AutoEnrollmentToken{}, db.AutoEnrollmentToken{ID: id, TokenName: req.TokenName, IsActive: true, AllowedIpRanges: allowedIPRanges,
 		MaxHostsPerDay: maxHostsPerDay, DefaultHostGroupID: hostGroupID, ExpiresAt: expiresAt, Metadata: metadataBytes, Scopes: scopesBytes, AllowedHostGroupIds: limit})
-	h.events.Raise(r.Context(), userID, func(actor string) notifications.Event { return credentialCreatedEvent(created, actor) })
+	h.raiseCredentialCreated(r.Context(), created)
 
 	// Fetch back with joins so we have host_groups and users in response
 	row, err := h.tokens.GetByID(r.Context(), id)

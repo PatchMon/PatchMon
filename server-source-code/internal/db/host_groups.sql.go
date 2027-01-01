@@ -219,6 +219,30 @@ func (q *Queries) GetHostIDsInGroups(ctx context.Context, arg GetHostIDsInGroups
 	return items, nil
 }
 
+const hostGroupNames = `-- name: HostGroupNames :many
+SELECT name FROM host_groups WHERE id = ANY($1::TEXT[]) ORDER BY name
+`
+
+func (q *Queries) HostGroupNames(ctx context.Context, ids []string) ([]string, error) {
+	rows, err := q.db.Query(ctx, hostGroupNames, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		items = append(items, name)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const hostInHostGroup = `-- name: HostInHostGroup :one
 SELECT EXISTS (
     SELECT 1 FROM host_group_memberships WHERE host_id = $1 AND host_group_id = $2

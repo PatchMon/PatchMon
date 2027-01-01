@@ -31,9 +31,9 @@ func newSecurityEvents(db database.DBProvider, sink eventSink, log *slog.Logger)
 	return &SecurityEvents{db: db, sink: sink, log: log, pending: newEventSlots(64, 1024)}
 }
 
-// Raise sends the event in the background, after the caller's write has committed. build gets the name of the user with actorID,
-// and the event's severity is replaced by the one set in Alert Lifecycle.
-func (s *SecurityEvents) Raise(ctx context.Context, actorID string, build func(actor string) notifications.Event) {
+// Raise sends the event in the background, after the caller's write has committed. build runs there too, with the name of the
+// user with actorID, and the event's severity is replaced by the one set in Alert Lifecycle.
+func (s *SecurityEvents) Raise(ctx context.Context, actorID string, build func(ctx context.Context, actor string) notifications.Event) {
 	if s == nil || s.db == nil || s.sink == nil {
 		return
 	}
@@ -53,7 +53,7 @@ func (s *SecurityEvents) Raise(ctx context.Context, actorID string, build func(a
 		defer s.pending.release(host)
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		ev := build(actorName(ctx, d, actorID))
+		ev := build(ctx, actorName(ctx, d, actorID))
 		ev.Severity = alerts.ResolveSeverity(ctx, d, ev.Type, ev.Severity)
 		s.sink.EmitEvent(ctx, d, host, ev)
 	}()
