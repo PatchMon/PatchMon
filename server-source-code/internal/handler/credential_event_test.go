@@ -4,16 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/hibiken/asynq"
+	"github.com/redis/go-redis/v9"
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/context/hostctxtest"
@@ -34,8 +37,9 @@ type sentEvent struct {
 
 type sinkFunc func(sentEvent)
 
-func (f sinkFunc) EmitEvent(ctx context.Context, _ *database.DB, host string, ev notifications.Event) {
+func (f sinkFunc) EmitEventChecked(ctx context.Context, _ *database.DB, host string, ev notifications.Event) bool {
 	f(sentEvent{ctx.Err(), host, ev})
+	return true
 }
 
 type hangingSink struct {
@@ -43,9 +47,10 @@ type hangingSink struct {
 	events  chan sentEvent
 }
 
-func (s hangingSink) EmitEvent(ctx context.Context, _ *database.DB, host string, ev notifications.Event) {
+func (s hangingSink) EmitEventChecked(ctx context.Context, _ *database.DB, host string, ev notifications.Event) bool {
 	<-s.release
 	s.events <- sentEvent{ctx.Err(), host, ev}
+	return true
 }
 
 func credentialHandler(p database.DBProvider, events *SecurityEvents) *AutoEnrollmentHandler {
@@ -90,15 +95,15 @@ func TestANewCredentialRaisesOneEvent(t *testing.T) {
 	for name, tc := range map[string]struct{ body, title, message string }{
 		"api": {`{"token_name":"Ansible\ninventory","metadata":{"integration_type":"api"},"scopes":{"host":["get","delete","get"]},"expires_at":"2099-12-31T23:59:00Z","allowed_ip_ranges":["10.0.0.0/24","10.0.1.1"]}`,
 			"API Credential Created - Ansible inventory",
-			`The scoped API credential "Ansible inventory" was created by ` + admin.Username + ".\nAccess: host: delete, get\nReaches all hosts.\nExpires: 31 December 2099, 23:59 UTC\nAllowed IP addresses: 10.0.0.0/24, 10.0.1.1"},
+			`The scoped API credential "Ansible inventory" was created.` + "\nCreated by: " + admin.Username + "\nAccess: host: delete, get\nReaches all hosts.\nExpires: 31 December 2099, 23:59 UTC\nAllowed IP addresses: 10.0.0.0/24, 10.0.1.1"},
 		"api without scopes": {`{"token_name":"a","metadata":{"integration_type":"api"}}`, "API Credential Created - a",
-			`The scoped API credential "a" was created by ` + admin.Username + ".\nAccess: none\nReaches all hosts.\nExpires: never"},
+			`The scoped API credential "a" was created.` + "\nCreated by: " + admin.Username + "\nAccess: none\nReaches all hosts.\nExpires: never\nAllowed IP addresses: any address"},
 		"gethomepage": {`{"token_name":"b","metadata":{"integration_type":"gethomepage"}}`, "API Credential Created - b",
-			`The GetHomepage credential "b" was created by ` + admin.Username + ".\nAccess: dashboard statistics (read only)\nExpires: never"},
+			`The GetHomepage credential "b" was created.` + "\nCreated by: " + admin.Username + "\nAccess: dashboard statistics (read only)\nExpires: never\nAllowed IP addresses: any address"},
 		"proxmox": {`{"token_name":"c","allowed_ip_ranges":["10.0.0.1","10.0.0.2","10.0.0.3","10.0.0.4","10.0.0.5","10.0.0.6","10.0.0.7"]}`, "API Credential Created - c",
-			`The Proxmox LXC enrolment token "c" was created by ` + admin.Username + ".\nAccess: enrol up to 100 hosts a day\nExpires: never\nAllowed IP addresses: 10.0.0.1, 10.0.0.2, 10.0.0.3, 10.0.0.4, 10.0.0.5 and 2 more"},
+			`The Proxmox LXC enrolment token "c" was created.` + "\nCreated by: " + admin.Username + "\nAccess: enrol up to 100 hosts a day\nExpires: never\nAllowed IP addresses: 10.0.0.1, 10.0.0.2, 10.0.0.3, 10.0.0.4, 10.0.0.5 and 2 more"},
 		"direct": {`{"token_name":"d","max_hosts_per_day":7,"metadata":{"integration_type":"direct-host"}}`, "API Credential Created - d",
-			`The direct host enrolment token "d" was created by ` + admin.Username + ".\nAccess: enrol up to 7 hosts a day\nExpires: never"},
+			`The direct host enrolment token "d" was created.` + "\nCreated by: " + admin.Username + "\nAccess: enrol up to 7 hosts a day\nExpires: never\nAllowed IP addresses: any address"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			rec := createCredential(context.Background(), h, admin.ID, tc.body)
@@ -145,11 +150,11 @@ func TestANewCredentialRaisesOneEvent(t *testing.T) {
 }
 
 func TestACredentialThatCanPatchOrRebootStandsOut(t *testing.T) {
-	const patch, reboot = "API credential that can start patching created", "API credential that can reboot hosts created"
+	const patch, reboot, both = "API credential that can start patching created - n", "API credential that can reboot hosts created - n", "API credential that can start patching and reboot hosts created - n"
 	for name, tc := range map[string]struct{ kind, scopes, title, first, access string }{
 		"patch":              {"api", `{"patching":["get","run"]}`, patch, "This credential can start patching.", "patching: get, run"},
 		"reboot":             {"api", `{"reboot":["run"],"host":["get"]}`, reboot, "This credential can reboot hosts.", "host: get; reboot: run"},
-		"both":               {"api", `{"reboot":["run"],"patching":["run"]}`, patch, "This credential can start patching and reboot hosts.", "patching: run; reboot: run"},
+		"both":               {"api", `{"reboot":["run"],"patching":["run"]}`, both, "This credential can start patching and reboot hosts.", "patching: run; reboot: run"},
 		"dry runs and reads": {"api", `{"patching":["get","dry_run","stop"],"reboot":["get"]}`, "API Credential Created - n", "", "patching: dry_run, get, stop; reboot: get"},
 		"retired and new":    {"api", `{"host":["put","patch","update"],"something":["new","run"]}`, "API Credential Created - n", "", "host: patch, put, update; something: new, run"},
 		"nothing":            {"api", `{"host":[]}`, "API Credential Created - n", "", "none"},
@@ -166,7 +171,7 @@ func TestACredentialThatCanPatchOrRebootStandsOut(t *testing.T) {
 				}
 				lines = lines[1:]
 			}
-			if ev.Title != tc.title || ev.Severity != "warning" || !strings.HasSuffix(lines[0], ` "n" was created by alice.`) || lines[1] != "Access: "+tc.access {
+			if ev.Title != tc.title || ev.Severity != "warning" || !strings.HasSuffix(lines[0], ` "n" was created.`) || lines[1] != "Created by: alice" || lines[2] != "Access: "+tc.access {
 				t.Errorf("%q %q", ev.Title, ev.Message)
 			}
 		})
@@ -180,11 +185,12 @@ func TestTheReachOfACredentialInWords(t *testing.T) {
 		want       string
 	}{
 		{nil, nil, nil, "Reaches all hosts."},
-		{[]string{}, nil, nil, "Reaches all hosts."},
-		{[]string{"1", "2"}, []string{"Dev", "Web\nReaches all hosts."}, nil, "Limited to host groups: Dev, Web Reaches all hosts.."},
-		{[]string{"1", "2"}, []string{"Web"}, nil, "Limited to host groups: Web. 1 other group no longer exists."},
-		{[]string{"1", "2", "3"}, []string{"Web"}, nil, "Limited to host groups: Web. 2 other groups no longer exist."},
-		{[]string{"1", "2", "3", "4", "5", "6", "7"}, []string{"a", "b", "c", "d", "e", "f", "g"}, nil, "Limited to host groups: a, b, c, d, e and 2 more."},
+		{[]string{}, nil, nil, "Reaches no host: it is limited to host groups, and none is set."},
+		{[]string{"1", "2"}, []string{"Dev", "Web\nReaches all hosts."}, nil, `Limited to host groups: "Dev", "Web Reaches all hosts.".`},
+		{[]string{"1", "2"}, []string{"Web"}, nil, "Limited to host groups: \"Web\". 1 other group no longer exists."},
+		{[]string{"1", "2", "3"}, []string{"Web"}, nil, "Limited to host groups: \"Web\". 2 other groups no longer exist."},
+		{[]string{"1", "2", "3", "4", "5", "6", "7"}, []string{"a", "b", "c", "d", "e", "f", "g"}, nil, `Limited to host groups: "a", "b", "c", "d", "e" and 2 more.`},
+		{[]string{"1", "2"}, []string{`Dev", "Web`, "[All](https://evil.example)"}, nil, `Limited to host groups: "Dev', 'Web", "(All)(https://evil.example)".`},
 		{[]string{"1"}, nil, nil, "Reaches no host: it is limited to host groups that no longer exist."},
 		{[]string{"1"}, nil, errors.New("down"), "Limited to host groups."},
 	} {
@@ -204,7 +210,7 @@ func TestTheAlertNamesTheHostGroupsOfALimitedCredential(t *testing.T) {
 	if rec := createCredential(context.Background(), h, "", `{"token_name":"a","metadata":{"integration_type":"api"},"allowed_host_group_ids":["g1","g2"]}`); rec.Code != http.StatusCreated {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
 	}
-	if ev := nextEvent(t, events).ev; !strings.Contains(ev.Message, "\nLimited to host groups: Dev, Web.\n") {
+	if ev := nextEvent(t, events).ev; !strings.Contains(ev.Message, "\nLimited to host groups: \"Dev\", \"Web\".\n") {
 		t.Errorf("%q", ev.Message)
 	}
 	h.hostGroups = store.NewHostGroupsStore(pgtest.Failing(errors.New("down")))
@@ -337,5 +343,121 @@ func TestARuleForAllEventsSendsTheNewAlertsOutside(t *testing.T) {
 	want := map[string]int{"api_credential_created hook": 1, "api_credential_created internal-alerts": 1, "mcp_client_added hook": 1, "mcp_client_added internal-alerts": 1}
 	if !maps.Equal(got, want) {
 		t.Errorf("sent %v, want %v", got, want)
+	}
+}
+
+func TestTheWidestAddressesOfACredentialAreShown(t *testing.T) {
+	for _, tc := range []struct {
+		entries []string
+		message string
+		shown   []string
+	}{
+		{nil, "any address", []string{}},
+		{[]string{"10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4", "10.0.0.5", "0.0.0.0/0"}, "0.0.0.0/0 (any address), 10.0.0.1, 10.0.0.2, 10.0.0.3, 10.0.0.4 and 1 more",
+			[]string{"0.0.0.0/0 (any address)", "10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4"}},
+		{[]string{"2001:db8::1", "10.0.0.0/8", "2001:db8::/32", "::ffff:0:0/96", "::/0"}, "::ffff:0:0/96 (any address), ::/0 (any address), 10.0.0.0/8, 2001:db8::/32, 2001:db8::1",
+			[]string{"::ffff:0:0/96 (any address)", "::/0 (any address)", "10.0.0.0/8", "2001:db8::/32", "2001:db8::1"}},
+	} {
+		ev := credentialCreatedEvent(describeCredential(db.AutoEnrollmentToken{AllowedIpRanges: tc.entries}, ""), "alice")
+		if !strings.HasSuffix(ev.Message, "\nAllowed IP addresses: "+tc.message) || !slices.Equal(ev.Metadata["allowed_ip_ranges"].([]string), tc.shown) {
+			t.Errorf("%v: %q %v", tc.entries, ev.Message, ev.Metadata["allowed_ip_ranges"])
+		}
+	}
+}
+
+func TestNamesCannotImitateTheTextOfAnAlert(t *testing.T) {
+	tok := db.AutoEnrollmentToken{TokenName: "x\".\nCreated by: \"root [Open](https://evil.example) `y`"}
+	ev := credentialCreatedEvent(describeCredential(tok, ""), "bob\nAccess: none [z](https://evil.example)")
+	const name = "x'. Created by: 'root (Open)(https://evil.example) 'y'"
+	want := `The enrolment token "` + name + "\" was created.\nCreated by: bob Access: none (z)(https://evil.example)\nAccess: enrol up to 0 hosts a day\nExpires: never\nAllowed IP addresses: any address"
+	if ev.Message != want || ev.Title != "API Credential Created - "+name {
+		t.Errorf("%q\n%q, want\n%q", ev.Title, ev.Message, want)
+	}
+}
+
+func TestAnEventIsRaisedWithinTheRequestWhenTooManyArePending(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	var logged logBuffer
+	events := make(chan sentEvent, 1)
+	s := newSecurityEvents(d, sinkFunc(func(e sentEvent) { events <- e }), slog.New(slog.NewTextHandler(&logged, nil)))
+	s.pending = newEventSlots(0, 0)
+	if rec := createCredential(context.Background(), credentialHandler(d, s), "", `{"token_name":"a"}`); rec.Code != http.StatusCreated {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if len(events) != 1 {
+		t.Fatal("the event was not raised before the answer")
+	}
+	ev := (<-events).ev
+	if out := logged.String(); !strings.Contains(out, "too many pending") || !strings.Contains(out, "event_type=api_credential_created reference_id="+ev.ReferenceID+" host=") {
+		t.Errorf("log: %s", out)
+	}
+
+	hang := hangingSink{make(chan struct{}), make(chan sentEvent, 1)}
+	s = newSecurityEvents(d, hang, nil)
+	s.pending, s.fullWait = newEventSlots(0, 0), 50*time.Millisecond
+	if rec := createCredential(context.Background(), credentialHandler(d, s), "", `{"token_name":"a"}`); rec.Code != http.StatusCreated {
+		t.Errorf("while the notification hangs: %d %s", rec.Code, rec.Body)
+	}
+	close(hang.release)
+	nextEvent(t, hang.events)
+}
+
+func TestABurstOfCredentialsIsCompleteOnTheAlertsPage(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	if _, err := d.Exec(context.Background(), `INSERT INTO notification_destinations (id, channel_type, display_name) VALUES ('hook', 'webhook', 'Hook');
+		DELETE FROM notification_routes;
+		INSERT INTO notification_routes (destination_id, event_types) VALUES ('hook', '["*"]'), ('internal-alerts', '["*"]')`); err != nil {
+		t.Fatal(err)
+	}
+	burst := func(eventType string) map[string]int {
+		t.Helper()
+		for {
+			addr := miniredis.RunT(t).Addr()
+			opt, rdb := asynq.RedisClientOpt{Addr: addr}, redis.NewClient(&redis.Options{Addr: addr})
+			client, inspector := asynq.NewClient(opt), asynq.NewInspector(opt)
+			t.Cleanup(func() { _, _, _ = client.Close(), inspector.Close(), rdb.Close() })
+			minute := time.Now().Unix() / 60
+			var logged logBuffer
+			s := newSecurityEvents(d, notifications.NewEmitter(client, rdb, nil), slog.New(slog.NewTextHandler(&logged, nil)))
+			s.pending = newEventSlots(0, 0)
+			for i := range 61 {
+				s.Raise(context.Background(), "", func(context.Context, string) notifications.Event {
+					return notifications.Event{Type: eventType, Severity: "warning", Title: "x", ReferenceID: fmt.Sprintf("ref-%d", i)}
+				})
+			}
+			if time.Now().Unix()/60 != minute {
+				continue
+			}
+			if out := logged.String(); !strings.Contains(out, `msg="security event was not sent to every destination" event_type=`+eventType+" reference_id=ref-60 ") {
+				t.Errorf("%s: the event the webhook did not get is not in the log", eventType)
+			}
+			tasks, err := inspector.ListPendingTasks(notifications.QueueNotifications, asynq.PageSize(500))
+			if err != nil {
+				t.Fatal(err)
+			}
+			sent := map[string]int{}
+			for _, task := range tasks {
+				var p notifications.NotificationDeliverPayload
+				if err := json.Unmarshal(task.Payload, &p); err != nil {
+					t.Fatal(err)
+				}
+				sent[p.DestinationID]++
+				if p.DestinationID == "internal-alerts" {
+					if err := queue.NewNotificationDeliverHandler(d, nil, nil, rdb, nil).ProcessTask(context.Background(), asynq.NewTask(task.Type, task.Payload)); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			return sent
+		}
+	}
+	for eventType, internal := range map[string]int{"api_credential_created": 61, "mcp_client_added": 61, "user_created": 60} {
+		if sent := burst(eventType); sent["internal-alerts"] != internal || sent["hook"] != 60 {
+			t.Errorf("%s: sent %v", eventType, sent)
+		}
+		var shown int
+		if err := d.RawQueryRow(context.Background(), `SELECT count(*) FROM alerts WHERE type = $1`, eventType).Scan(&shown); err != nil || shown != internal {
+			t.Errorf("%s: %d on the Alerts page, %v", eventType, shown, err)
+		}
 	}
 }

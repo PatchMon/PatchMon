@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -77,9 +79,17 @@ func TestAMetadataClientRaisesOneEventWhenItIsAdded(t *testing.T) {
 	if len(got) != 1 || events.early != 0 {
 		t.Fatalf("%d events, %d before the client was stored", len(got), events.early)
 	}
+	page := f.browser("GET", "/oauth/authorize?"+q.Encode(), nil).Body.String()
+	consent := regexp.MustCompile(`name="consent" value="([^"]+)"`).FindStringSubmatch(page)
+	if len(consent) != 2 {
+		t.Fatal("no consent form")
+	}
+	if out := f.browser("POST", "/oauth/authorize", url.Values{"consent": {consent[1]}, "decision": {"deny"}}); !strings.Contains(out.Header().Get("Location"), "error=access_denied") {
+		t.Fatalf("refusing: %d %s", out.Code, out.Header())
+	}
 	ev := got[0]
 	if ev.Type != "mcp_client_added" || ev.Severity != "warning" || ev.Title != "MCP Client Added - Metadata app" ||
-		ev.Message != "The MCP client \"Metadata app\" was added from its metadata document when alice first connected it.\nClient ID: "+id ||
+		ev.Message != "The MCP client \"Metadata app\" was added from its metadata document.\nIt was added when \"alice\" opened its sign-in page. This does not mean that access was approved.\nClient ID: "+id ||
 		ev.ReferenceType != "mcp_client" || ev.ReferenceID != id || ev.Metadata["source"] != "metadata_document" || ev.Metadata["user_id"] != f.user {
 		t.Errorf("%+v", ev)
 	}
@@ -159,15 +169,16 @@ func TestARegisteredClientRaisesOneEvent(t *testing.T) {
 	register := func(id, name string) int {
 		return apiCall(f.s, f.user, "POST", "/api/v1/mcp/clients", `{"id":"`+id+`","name":"`+name+`","redirect_uris":["http://localhost/callback"]}`).Code
 	}
-	if code := register(id, `Codex\nClient ID: other\u202e`); code != http.StatusCreated {
+	if code := register(id, `Codex\" was registered.\nClient ID: [other](https://evil.example)\u202e`); code != http.StatusCreated {
 		t.Fatal(code)
 	}
 	got := events.take()
 	if len(got) != 1 || events.early != 0 {
 		t.Fatalf("%d events, %d before the client was stored", len(got), events.early)
 	}
+	const name = "Codex' was registered. Client ID: (other)(https://evil.example)"
 	if ev := got[0]; ev.Type != "mcp_client_added" || ev.ReferenceID != id || ev.Metadata["source"] != "database" || ev.Metadata["user_id"] != f.user ||
-		ev.Title != "MCP Client Added - CodexClient ID: other" || ev.Message != "The MCP client \"CodexClient ID: other\" was registered by alice.\nClient ID: "+id {
+		ev.Title != "MCP Client Added - "+name || ev.Message != "The MCP client \""+name+"\" was registered.\nRegistered by: alice\nClient ID: "+id {
 		t.Errorf("%+v", ev)
 	}
 	for name, want := range map[string]struct {

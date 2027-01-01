@@ -2,7 +2,6 @@ package mcpserver
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 )
@@ -26,16 +25,17 @@ func (s *Server) clientAdded(ctx context.Context, c Client, source, actorID stri
 }
 
 func clientAddedEvent(c Client, source, actorID, actor string) notifications.Event {
-	name, id := clean(c.Name, capName), clean(c.ID, capValue)
-	msg := fmt.Sprintf("The MCP client \"%s\" was registered by %s.", name, actor)
+	name, id, by := clean(notifications.SafeName(c.Name), capName), clean(c.ID, capValue), notifications.SafeName(actor)
+	msg := `The MCP client "` + name + "\" was registered.\nRegistered by: " + by
 	if source == SourceMetadataDocument {
-		msg = fmt.Sprintf("The MCP client \"%s\" was added from its metadata document when %s first connected it.", name, actor)
+		msg = `The MCP client "` + name + "\" was added from its metadata document.\n" +
+			`It was added when "` + by + `" opened its sign-in page. This does not mean that access was approved.`
 	}
 	return notifications.Event{
 		Type:          eventClientAdded,
 		Severity:      "warning",
 		Title:         "MCP Client Added - " + name,
-		Message:       msg + "\nClient ID: " + id,
+		Message:       msg + "\nClient ID: " + notifications.SafeName(id),
 		ReferenceType: "mcp_client",
 		ReferenceID:   id,
 		Metadata: map[string]interface{}{
@@ -43,7 +43,7 @@ func clientAddedEvent(c Client, source, actorID, actor string) notifications.Eve
 			"client_name": name,
 			"source":      source,
 			"user_id":     actorID,
-			"username":    actor,
+			"username":    by,
 		},
 	}
 }

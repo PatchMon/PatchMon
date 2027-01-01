@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/apiscope"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
@@ -36,27 +38,34 @@ func (h *AutoEnrollmentHandler) credentialReach(ctx context.Context, t db.AutoEn
 		return ""
 	}
 	if len(t.AllowedHostGroupIds) == 0 {
-		return hostReach(nil, nil, nil)
+		return hostReach(t.AllowedHostGroupIds, nil, nil)
 	}
 	names, err := h.hostGroups.Names(ctx, t.AllowedHostGroupIds)
 	return hostReach(t.AllowedHostGroupIds, names, err)
 }
 
-// hostReach puts a host group limit into words. names are those of the groups in ids that still exist.
+// hostReach puts a host group limit into words. Only nil ids mean no limit, as for the API routes. names are those of the groups in ids that still exist.
 func hostReach(ids, names []string, lookup error) string {
+	quoted := make([]string, len(names))
+	for i, name := range names {
+		quoted[i] = `"` + truncateForLog(notifications.SafeName(name), maxEventGroupLength) + `"`
+	}
+	groups := shortList(quoted)
 	switch missing := len(ids) - len(names); {
-	case len(ids) == 0:
+	case ids == nil:
 		return "Reaches all hosts."
+	case len(ids) == 0:
+		return "Reaches no host: it is limited to host groups, and none is set."
 	case lookup != nil:
 		return "Limited to host groups."
 	case len(names) == 0:
 		return "Reaches no host: it is limited to host groups that no longer exist."
 	case missing == 1:
-		return "Limited to host groups: " + shortList(names, maxEventGroupLength) + ". 1 other group no longer exists."
+		return "Limited to host groups: " + groups + ". 1 other group no longer exists."
 	case missing > 1:
-		return fmt.Sprintf("Limited to host groups: %s. %d other groups no longer exist.", shortList(names, maxEventGroupLength), missing)
+		return fmt.Sprintf("Limited to host groups: %s. %d other groups no longer exist.", groups, missing)
 	}
-	return "Limited to host groups: " + shortList(names, maxEventGroupLength) + "."
+	return "Limited to host groups: " + groups + "."
 }
 
 // credentialFacts is what an alert says about a credential, without its key or secret.
@@ -68,7 +77,7 @@ type credentialFacts struct {
 }
 
 func describeCredential(t db.AutoEnrollmentToken, reach string) credentialFacts {
-	f := credentialFacts{id: t.ID, name: cleanDeclineReason(t.TokenName)}
+	f := credentialFacts{id: t.ID, name: notifications.SafeName(t.TokenName)}
 	var access string
 	switch store.TokenIntegrationType(t.Metadata) {
 	case store.IntegrationTypeAPI:
@@ -90,6 +99,7 @@ func describeCredential(t db.AutoEnrollmentToken, reach string) credentialFacts 
 	if access == "" {
 		access = fmt.Sprintf("enrol up to %d hosts a day", t.MaxHostsPerDay)
 	}
+	addresses := widestFirst(t.AllowedIpRanges)
 	f.meta = map[string]interface{}{
 		"credential_id":      f.id,
 		"credential_name":    f.name,
@@ -97,7 +107,7 @@ func describeCredential(t db.AutoEnrollmentToken, reach string) credentialFacts 
 		"access":             access,
 		"can_start_patching": f.canPatch,
 		"can_reboot_hosts":   f.canReboot,
-		"allowed_ip_ranges":  shortItems(t.AllowedIpRanges, maxEventIPRangeLength),
+		"allowed_ip_ranges":  addresses[:min(len(addresses), maxEventListItems)],
 		"allowed_ip_count":   len(t.AllowedIpRanges),
 	}
 	f.lines = append(f.lines, "Access: "+access)
@@ -112,29 +122,32 @@ func describeCredential(t db.AutoEnrollmentToken, reach string) credentialFacts 
 		f.meta["expires_at"] = at.Format(time.RFC3339)
 	}
 	f.lines = append(f.lines, "Expires: "+expiry)
-	if len(t.AllowedIpRanges) > 0 {
-		f.lines = append(f.lines, "Allowed IP addresses: "+shortList(t.AllowedIpRanges, maxEventIPRangeLength))
+	if len(addresses) == 0 {
+		f.lines = append(f.lines, "Allowed IP addresses: any address")
+	} else {
+		f.lines = append(f.lines, "Allowed IP addresses: "+shortList(addresses))
 	}
 	f.meta["created_by_id"] = stringPtrValue(t.CreatedByUserID)
 	return f
 }
 
 func credentialCreatedEvent(f credentialFacts, actor string) notifications.Event {
-	title, warning := "API Credential Created - "+f.name, ""
+	title, warning := "API Credential Created", ""
 	switch {
 	case f.canPatch && f.canReboot:
-		title, warning = "API credential that can start patching created", "This credential can start patching and reboot hosts.\n"
+		title, warning = "API credential that can start patching and reboot hosts created", "This credential can start patching and reboot hosts.\n"
 	case f.canPatch:
 		title, warning = "API credential that can start patching created", "This credential can start patching.\n"
 	case f.canReboot:
 		title, warning = "API credential that can reboot hosts created", "This credential can reboot hosts.\n"
 	}
-	f.meta["created_by"] = actor
+	by := notifications.SafeName(actor)
+	f.meta["created_by"] = by
 	return notifications.Event{
 		Type:          eventCredentialCreated,
 		Severity:      "warning",
-		Title:         title,
-		Message:       warning + fmt.Sprintf("The %s \"%s\" was created by %s.\n", f.kind, f.name, actor) + strings.Join(f.lines, "\n"),
+		Title:         title + " - " + f.name,
+		Message:       warning + fmt.Sprintf("The %s \"%s\" was created.\nCreated by: %s\n", f.kind, f.name, by) + strings.Join(f.lines, "\n"),
 		ReferenceType: "api_credential",
 		ReferenceID:   f.id,
 		Metadata:      f.meta,
@@ -154,16 +167,34 @@ func scopeSummary(scopes map[string][]string) string {
 	return strings.Join(out, "; ")
 }
 
-func shortItems(items []string, length int) []string {
-	out := []string{}
-	for _, s := range items[:min(len(items), maxEventListItems)] {
-		out = append(out, truncateForLog(cleanDeclineReason(s), length))
+// widestFirst sorts the entries of an IP allow list by how much of IPv4 or IPv6 they cover, so that a short list shows the widest.
+func widestFirst(entries []string) []string {
+	type entry struct {
+		text   string
+		narrow float64
+	}
+	list := make([]entry, 0, len(entries))
+	for _, text := range entries {
+		e := entry{truncateForLog(notifications.SafeName(text), maxEventIPRangeLength), 2}
+		if network, ok := middleware.AddressRange(text); ok {
+			ones, bits := network.Mask.Size()
+			e.narrow = float64(ones) / float64(bits)
+			if ones == 0 {
+				e.text += " (any address)"
+			}
+		}
+		list = append(list, e)
+	}
+	slices.SortStableFunc(list, func(a, b entry) int { return cmp.Compare(a.narrow, b.narrow) })
+	out := make([]string, len(list))
+	for i, e := range list {
+		out[i] = e.text
 	}
 	return out
 }
 
-func shortList(items []string, length int) string {
-	s := strings.Join(shortItems(items, length), ", ")
+func shortList(items []string) string {
+	s := strings.Join(items[:min(len(items), maxEventListItems)], ", ")
 	if n := len(items) - maxEventListItems; n > 0 {
 		s += fmt.Sprintf(" and %d more", n)
 	}

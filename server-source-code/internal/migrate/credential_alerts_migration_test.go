@@ -80,6 +80,25 @@ func TestCredentialAlertsAreOnAndRoutedToInternalAlerts(t *testing.T) {
 		}
 	})
 
+	t.Run("down keeps a default rule that an admin edited", func(t *testing.T) {
+		for name, edit := range map[string]string{
+			"other events":        `event_types = '["api_credential_created", "user_created"]'`,
+			"another destination": `destination_id = 'hook'`,
+		} {
+			dbURL, conn := before(t, `INSERT INTO notification_destinations (id, channel_type, display_name) VALUES ('hook', 'webhook', 'Hook')`)
+			migrateTo(t, pmmigrate.Open, dbURL, version)
+			if _, err := conn.Exec(ctx, `UPDATE notification_routes SET `+edit+` WHERE id = 'default-api-credential-created'`); err != nil {
+				t.Fatal(err)
+			}
+			migrateTo(t, pmmigrate.Open, dbURL, version-1)
+			var left string
+			if err := conn.QueryRow(ctx, `SELECT coalesce(string_agg(id, ' '), '') FROM notification_routes WHERE id LIKE 'default-%'`).Scan(&left); err != nil || left != "default-api-credential-created" {
+				t.Errorf("%s: %q is left, %v", name, left, err)
+			}
+			migrateTo(t, pmmigrate.Open, dbURL, version)
+		}
+	})
+
 	t.Run("existing settings and rules stay", func(t *testing.T) {
 		dbURL, conn := before(t, `INSERT INTO alert_config (id, alert_type, is_enabled, default_severity, category, updated_at) VALUES ('own', 'api_credential_created', false, 'error', 'security', NOW());
 			INSERT INTO notification_routes (id, destination_id, event_types, min_severity, enabled) VALUES ('own', 'internal-alerts', '["api_credential_created"]', 'critical', false)`)

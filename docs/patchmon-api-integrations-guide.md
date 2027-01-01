@@ -5587,7 +5587,7 @@ Register a client when it cannot identify itself with a client metadata document
 
   An environment client cannot be disabled in the web UI, and it takes precedence over a registered client with the same ID.
 
-Registering a client in the web UI raises the **MCP client added** alert, and so does the first connection of a client that is added from its metadata document. A client set in `MCP_CLIENTS` does not raise it. See [Alerts Overview](https://patchmon.net/docs/patchmon-admin-guide#alerts-overview) in the Admin Guide.
+Registering a client in the web UI raises the **MCP client added** alert, and so does the first time a user opens the sign-in page of a client that is added from its metadata document. That is before access is approved, so the alert does not mean that it was. A client set in `MCP_CLIENTS` does not raise it. See [Alerts Overview](https://patchmon.net/docs/patchmon-admin-guide#alerts-overview) in the Admin Guide.
 
 Redirect URIs must match exactly, except that for `http://` loopback addresses (`localhost`, `127.0.0.1`, `[::1]`) the port may differ. Use the redirect URI from the client's documentation.
 
