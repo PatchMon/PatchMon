@@ -2013,7 +2013,7 @@ const HostDetail = () => {
 					hostId={hostId}
 					hostName={host.friendly_name || host.hostname}
 				/>
-				<div className="basis-full flex flex-wrap items-center gap-x-4 md:gap-y-1">
+				<div className="basis-full min-w-0 flex flex-wrap items-center gap-x-4 md:gap-y-1">
 					<HostStatusSentence
 						hostId={hostId}
 						host={hostForPills}

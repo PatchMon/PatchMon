@@ -182,7 +182,7 @@ const ClientHostDetail = () => {
 					updateIntervalMinutes={interval > 0 ? interval : undefined}
 					statusText={CLIENT_STATUS_TEXT}
 				/>
-				<div className="basis-full empty:hidden">
+				<div className="basis-full min-w-0 empty:hidden">
 					<HostNextActivity hostId={hostId} />
 				</div>
 			</div>

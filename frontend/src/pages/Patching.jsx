@@ -28,7 +28,10 @@ import {
 import BulkActionBar from "../components/BulkActionBar";
 import { useGlassSegmented } from "../components/glass/useGlassSegmented";
 import LoadError from "../components/LoadError";
-import PageHeader, { HeaderSection } from "../components/layout/PageHeader";
+import PageHeader, {
+	HeaderIconButton,
+	HeaderSection,
+} from "../components/layout/PageHeader";
 import { CompactPackageSummary } from "../components/PackageListDisplay";
 import { PatchRunStatusBadge } from "../components/PatchRunStatusBadge";
 import PatchWizard from "../components/PatchWizard";
@@ -39,8 +42,9 @@ import RunsNeedYou from "../components/patching/RunsNeedYou";
 import MobileSelectAll from "../components/ui/MobileSelectAll";
 import TableShell from "../components/ui/TableShell";
 import { useClientMode } from "../ee/msp/useClientMode";
+import { usePageRefresh } from "../hooks/usePageRefresh";
 import { searchWithoutTab, useTabParam } from "../hooks/useTabParam";
-import { patchingDashboardQuery } from "../queries/pageQueries";
+import { hostNamesQuery, patchingDashboardQuery } from "../queries/pageQueries";
 import { formatDate } from "../utils/api";
 import { failedToLoad } from "../utils/loadErrors";
 import { patchingAPI } from "../utils/patchingApi";
@@ -53,6 +57,12 @@ import {
 	RUN_GROUPS,
 	runListSentence,
 } from "../utils/runOutcome";
+
+const REFRESH_KEYS = [
+	patchingDashboardQuery.queryKey,
+	["patching-runs"],
+	hostNamesQuery.queryKey,
+];
 
 const ValidatedBadge = () => (
 	<span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-200">
@@ -97,6 +107,7 @@ const PatchingRuns = () => {
 		window.localStorage.setItem("patching-runs-limit", String(runsLimit));
 	}, [runsLimit]);
 
+	const { refresh, isRefreshing } = usePageRefresh(REFRESH_KEYS);
 	const dashboardQuery = useQuery(patchingDashboardQuery);
 	const { data: dashboard, isLoading } = dashboardQuery;
 
@@ -316,6 +327,15 @@ const PatchingRuns = () => {
 		<PageHeader
 			toolbar={
 				!clientMode && <HeaderSection icon={History} label="Runs & History" />
+			}
+			actions={
+				<HeaderIconButton
+					icon={RefreshCw}
+					label="Refresh patching data"
+					onClick={refresh}
+					disabled={isRefreshing}
+					spinning={isRefreshing}
+				/>
 			}
 		/>
 	);

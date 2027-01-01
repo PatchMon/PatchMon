@@ -23,17 +23,22 @@ import ComplianceStats from "../components/compliance/ComplianceStats";
 import ScanHistoryTab from "../components/compliance/ScanHistoryTab";
 import ScanResultsTab from "../components/compliance/ScanResultsTab";
 import LoadError from "../components/LoadError";
-import PageHeader, { HeaderTabs } from "../components/layout/PageHeader";
+import PageHeader, {
+	HeaderIconButton,
+	HeaderTabs,
+} from "../components/layout/PageHeader";
 import ModalPortal from "../components/ui/ModalPortal";
 import TableShell from "../components/ui/TableShell";
 import Toggle from "../components/ui/Toggle";
 import { useDialogFocus } from "../components/ui/useDialogFocus";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
+import { usePageRefresh } from "../hooks/usePageRefresh";
 import { useTabParam } from "../hooks/useTabParam";
 import {
 	complianceActiveScansQuery,
 	complianceDashboardQuery,
+	hostFilterOptionsQuery,
 } from "../queries/pageQueries";
 import { adminHostsAPI, settingsAPI } from "../utils/api";
 import { complianceAPI } from "../utils/complianceApi";
@@ -61,6 +66,17 @@ const COMPLIANCE_TABS = [
 	{ id: "scan-results", label: "Scan Results", icon: ListChecks },
 	{ id: "history", label: "History", icon: History },
 	{ id: "settings", label: "Settings", icon: Settings },
+];
+
+const REFRESH_KEYS = [
+	complianceDashboardQuery.queryKey,
+	complianceActiveScansQuery.queryKey,
+	["compliance-rules"],
+	["compliance-scan-history"],
+	["hosts-list"],
+	hostFilterOptionsQuery.queryKey,
+	["settings"],
+	["server-ssg-info"],
 ];
 
 const OS_SCANNER_NAMES = {
@@ -159,6 +175,7 @@ const Compliance = () => {
 
 	const hasActiveScans = (activeScansData?.activeScans?.length ?? 0) > 0;
 
+	const { refresh, isRefreshing } = usePageRefresh(REFRESH_KEYS);
 	const dashboardQuery = useQuery({
 		...complianceDashboardQuery,
 		refetchInterval: hasActiveScans ? 30000 : 120000,
@@ -386,6 +403,15 @@ const Compliance = () => {
 					active={activeTab}
 					onChange={setActiveTab}
 					label="Compliance sections"
+				/>
+			}
+			actions={
+				<HeaderIconButton
+					icon={RefreshCw}
+					label="Refresh compliance data"
+					onClick={refresh}
+					disabled={isRefreshing}
+					spinning={isRefreshing}
 				/>
 			}
 		/>

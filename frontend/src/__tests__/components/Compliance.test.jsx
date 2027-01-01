@@ -31,6 +31,7 @@ vi.mock("../../utils/complianceApi", () => ({
 		getDashboard: vi.fn(),
 		getActiveScans: vi.fn(),
 		triggerScan: vi.fn(),
+		getSSGInfo: vi.fn(),
 	},
 }));
 
@@ -39,6 +40,8 @@ vi.mock("../../utils/api", () => ({
 	adminHostsAPI: {
 		list: vi.fn(),
 	},
+	dashboardAPI: { getHostFilterOptions: vi.fn() },
+	settingsAPI: { get: vi.fn(), getPublic: vi.fn() },
 }));
 
 // Mock AuthContext so ThemeProvider can render (ThemeProvider uses useAuth)
@@ -59,7 +62,7 @@ vi.mock("react-chartjs-2", () => ({
 	Pie: () => null,
 }));
 
-import { adminHostsAPI } from "../../utils/api";
+import { adminHostsAPI, dashboardAPI, settingsAPI } from "../../utils/api";
 import { complianceAPI } from "../../utils/complianceApi";
 
 describe("Compliance Dashboard", () => {
@@ -134,6 +137,7 @@ describe("Compliance Dashboard", () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
+		window.history.replaceState(null, "", "/");
 		queryClient = new QueryClient({
 			defaultOptions: {
 				queries: { retry: false },
@@ -143,6 +147,15 @@ describe("Compliance Dashboard", () => {
 		// Set default mock implementations
 		complianceAPI.getActiveScans.mockResolvedValue({ data: [] });
 		adminHostsAPI.list.mockResolvedValue({ data: [] });
+		settingsAPI.getPublic.mockResolvedValue({ data: {} });
+		settingsAPI.get.mockResolvedValue({
+			data: {
+				default_compliance_mode: "on-demand",
+				compliance_scan_interval: 1440,
+			},
+		});
+		complianceAPI.getSSGInfo.mockResolvedValue({ files: [] });
+		dashboardAPI.getHostFilterOptions.mockResolvedValue({ data: {} });
 	});
 
 	const renderComponent = () => {
@@ -184,6 +197,53 @@ describe("Compliance Dashboard", () => {
 					screen.getByRole("navigation", { name: "Compliance sections" }),
 				).toBeInTheDocument();
 			});
+		});
+
+		it("refreshes the figures, the running scans and the hosts", async () => {
+			complianceAPI.getDashboard.mockResolvedValue({ data: mockDashboardData });
+			renderComponent();
+			await screen.findByTestId("coverage-note");
+			const calls = [
+				complianceAPI.getDashboard,
+				complianceAPI.getActiveScans,
+				adminHostsAPI.list,
+			];
+			for (const call of calls) expect(call).toHaveBeenCalledTimes(1);
+			fireEvent.click(
+				screen.getByRole("button", { name: "Refresh compliance data" }),
+			);
+			await waitFor(() => {
+				for (const call of calls) expect(call).toHaveBeenCalledTimes(2);
+			});
+		});
+
+		it("refreshes the settings tab and keeps what is not saved yet", async () => {
+			complianceAPI.getDashboard.mockResolvedValue({ data: mockDashboardData });
+			renderComponent();
+			fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+			fireEvent.change(await screen.findByRole("spinbutton"), {
+				target: { value: "720" },
+			});
+			settingsAPI.get.mockResolvedValue({
+				data: {
+					default_compliance_mode: "on-demand",
+					compliance_scan_interval: 360,
+				},
+			});
+			dashboardAPI.getHostFilterOptions.mockResolvedValue({
+				data: { osDistribution: [{ name: "macOS", count: 1 }] },
+			});
+			const refresh = screen.getByRole("button", {
+				name: "Refresh compliance data",
+			});
+			fireEvent.click(refresh);
+			expect(
+				await screen.findByText(/macOS hosts use NIST mSCP/),
+			).toBeVisible();
+			await waitFor(() => expect(refresh).toBeEnabled());
+			expect(settingsAPI.get).toHaveBeenCalledTimes(2);
+			expect(complianceAPI.getSSGInfo).toHaveBeenCalledTimes(2);
+			expect(screen.getByRole("spinbutton")).toHaveValue(720);
 		});
 
 		it("states which hosts the compliance results cover", async () => {

@@ -3575,7 +3575,7 @@ When the task has ended, read both `cgroup.freeze` files again. If one says `1`,
 
 ### Getting to Runs & History
 
-From the left sidebar, click **Patching**. The URL becomes `/patching?tab=runs` and is shareable.
+From the left sidebar, click **Patching**. The URL becomes `/patching?tab=runs` and is shareable. **Refresh** at the top right reloads the figures, the runs and the list of hosts to filter on.
 
 Deep-link filters are also supported via URL parameters:
 
@@ -4457,7 +4457,7 @@ Both endpoints accept agent API-key authentication.
 
 There are three ways in:
 
-1. **Compliance** (top-level sidebar): the fleet-wide view. Four tabs: Hosts (per-host table with scan controls, the tab it opens on), Scan Results (drill into rules), History (chronological scan list), Settings (default mode, interval, SSG content). The compliance overview charts are on the **Dashboard → Compliance** tab.
+1. **Compliance** (top-level sidebar): the fleet-wide view. Four tabs: Hosts (per-host table with scan controls, the tab it opens on), Scan Results (drill into rules), History (chronological scan list), Settings (default mode, interval, SSG content). **Refresh** at the top right reloads the figures, the running scans and the open tab; settings you have not saved yet stay as you typed them. The compliance overview charts are on the **Dashboard → Compliance** tab.
 2. **Hosts → select a host → Compliance tab**: per-host drill-down with the same scan controls, latest scan summary, and rule breakdown by status, severity and section.
 3. **Dashboard → Compliance cards**: the main PatchMon dashboard includes a compliance summary card that deep-links into the Compliance page with the relevant filter applied.
 
