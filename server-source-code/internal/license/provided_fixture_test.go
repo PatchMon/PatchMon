@@ -55,6 +55,7 @@ type providedFixture struct {
 	secret  string
 	hash    string
 	sign    func(*licfmt.Payload) (string, error)
+	offline bool
 	member  sync.Mutex
 	ended   bool
 	noted   ProvidedInstall
@@ -79,15 +80,30 @@ func newProvidedFixture(t *testing.T) *providedFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	kr, err := licfmt.NewKeyring(licfmt.Key{Kid: "on-unit", Class: licfmt.ClassOnline, PublicKey: pub})
+	kr, err := licfmt.NewKeyring(
+		licfmt.Key{Kid: "on-unit", Class: licfmt.ClassOnline, PublicKey: pub},
+		licfmt.Key{Kid: "off-unit", Class: licfmt.ClassOffline, PublicKey: pub},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sign := func(p *licfmt.Payload) (string, error) { return licfmt.Sign("on-unit", p, priv) }
-	ls := licensetest.New(sign)
+	sign := func(p *licfmt.Payload) (string, error) {
+		kid := "on-unit"
+		if p.Mode == licfmt.ModeOffline {
+			kid = "off-unit"
+		}
+		return licfmt.Sign(kid, p, priv)
+	}
+	x := &providedFixture{}
+	ls := licensetest.New(func(p *licfmt.Payload) (string, error) {
+		if x.offline {
+			p.Mode = licfmt.ModeOffline
+		}
+		return sign(p)
+	})
 	ls.Server = httptest.NewServer(ls)
 	t.Cleanup(ls.Close)
-	x := &providedFixture{t: t, d: d, ls: ls, st: store.NewLicenseStore(d), ctx: hostctx.WithDB(context.Background(), d), audit: &safeAuditor{}, sign: sign}
+	x.t, x.d, x.ls, x.st, x.ctx, x.audit, x.sign = t, d, ls, store.NewLicenseStore(d), hostctx.WithDB(context.Background(), d), &safeAuditor{}, sign
 	x.svc = NewService(x.st, kr, nil, Config{ServerURL: ls.URL, Online: true, allowLocalHTTP: true, ProductVersion: "2.2.0"}, nil)
 	x.svc.SetDeps(Deps{Enc: enc, Audit: x.audit})
 	id, err := x.st.InstallIdentity(x.ctx)

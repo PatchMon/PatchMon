@@ -303,6 +303,7 @@ func (s *LicenseStore) StoreRefreshed(ctx context.Context, expectedRevision int6
 		NextRefreshAt:      pgtime.FromPtr(doc.NextRefreshAt),
 		ServerNotices:      doc.ServerNotices,
 		SupportTier:        nilIfEmpty(doc.SupportTier),
+		VerifiedAt:         pgtime.From(doc.VerifiedAt),
 		ExpectedRevision:   expectedRevision,
 	})
 	if err != nil {
@@ -372,6 +373,12 @@ func (s *LicenseStore) SetPendingTrial(ctx context.Context, requestID string, ex
 func (s *LicenseStore) AdvanceClockHighWater(ctx context.Context, observed time.Time) error {
 	d := s.db.DB(ctx)
 	return d.Queries.AdvanceClockHighWater(ctx, pgtime.From(observed))
+}
+
+// AdvanceDocumentHighWater raises the newest licence issue time seen.
+func (s *LicenseStore) AdvanceDocumentHighWater(ctx context.Context, issued time.Time) error {
+	d := s.db.DB(ctx)
+	return d.Queries.AdvanceDocumentHighWater(ctx, pgtime.From(issued))
 }
 
 // Prune trims the document history and expired seat ledger rows.

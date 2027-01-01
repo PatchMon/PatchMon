@@ -69,6 +69,30 @@ describe("supportAccess", () => {
 	});
 });
 
+describe("supportAccess with an offline licence", () => {
+	const offline = (over) => ({ plan: "pro", mode: "offline", ...over });
+
+	it("says the plan is not in the file instead of guessing", () => {
+		expect(supportAccess(offline(), null)).toEqual({
+			open: false,
+			unknown: true,
+			text: "Your support plan is not named in an offline licence file",
+		});
+	});
+
+	it.each([
+		["Community Registered", offline({ plan: "community" })],
+		["a trial", offline({ trial: true })],
+		["an online licence", offline({ mode: "online" })],
+		["no usable licence", offline({ plan: undefined })],
+	])("leaves %s as it was", (_name, entitlements) => {
+		expect(supportAccess(entitlements, null)).toEqual({
+			open: false,
+			text: null,
+		});
+	});
+});
+
 describe("supportPlanLabel", () => {
 	it("offers plans to Community and an add-on to a paid licence", () => {
 		expect(supportPlanLabel({ state: "unlicensed" })).toBe("See support plans");

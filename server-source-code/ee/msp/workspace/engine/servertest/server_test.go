@@ -626,6 +626,10 @@ func TestOneAPIIDInThreeContexts(t *testing.T) {
 			p.ok(p.send(v, http.MethodPost, fetchReport(hostOne), token, ""), "job")
 		}
 		eventually(t, "every context ran its job", func() bool { return in.reports() == [3]int{i + 1, i + 1, i + 1} })
+		eventually(t, "the next jobs are no duplicates of these", func() bool {
+			active, err := p.inspector.ListActiveTasks(queue.QueueAgentCommands)
+			return err == nil && len(active) == 0
+		})
 		eventually(t, "the last agent got its report", func() bool { return len(agents[last].messages()) > before[last] })
 		for v, a := range agents {
 			want := before[v]

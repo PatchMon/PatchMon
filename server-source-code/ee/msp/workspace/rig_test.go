@@ -210,12 +210,12 @@ func licence(t *testing.T, d *database.DB, ws *engine.Workspaces, active bool) (
 	license.RegisterLimit(license.LimitInfo{Key: "pmvas", Label: license.CombinedHostsLabel, Module: "pmvas", External: true,
 		Usage: func(ctx context.Context, tx store.SeatTx) (int, error) { return tx.MacOrVulnHosts(ctx) }})
 	hosts := licenceHosts
-	token := func(modules []string, plan string, age time.Duration) string {
+	token := func(mode string, modules []string, plan string, age time.Duration) string {
 		start := time.Now().UTC().Truncate(time.Second).Add(-age)
 		end := start.Add(720 * time.Hour)
 		tok, err := licfmt.Sign("off-unit", &licfmt.Payload{Customer: licensee, CustomerID: "cus_" + licenceIDs, DocID: "ldoc_" + licenceIDs,
 			LicenceID: "lic_" + licenceIDs, InstallID: id.InstallID, Issued: start, NotBefore: start, Expires: end,
-			TermEnd: end, GraceDays: 14, MaxHosts: &hosts, Mode: licfmt.ModeOffline, Modules: modules, Limits: map[string]int{"pmvas": licenceMacs}, Plan: plan, V: licfmt.Version, OverLimit: licfmt.OverLimitWarn}, priv)
+			TermEnd: end, GraceDays: 14, MaxHosts: &hosts, Mode: mode, Modules: modules, Limits: map[string]int{"pmvas": licenceMacs}, Plan: plan, V: licfmt.Version, OverLimit: licfmt.OverLimitWarn}, priv)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -223,13 +223,13 @@ func licence(t *testing.T, d *database.DB, ws *engine.Workspaces, active bool) (
 	}
 	hold := func(modules []string, plan string, age time.Duration) {
 		t.Helper()
-		if _, err := d.Exec(ctx, `UPDATE license_state SET revision = revision + 1, source = 'file', token = $1`, token(modules, plan, age)); err != nil {
+		if _, err := d.Exec(ctx, `UPDATE license_state SET revision = revision + 1, source = 'online', token = $1`, token(licfmt.ModeOnline, modules, plan, age)); err != nil {
 			t.Fatal(err)
 		}
 		svc.EvictHost("")
 	}
 	if active {
-		if err := svc.Upload(ctx, "", token([]string{"core", "msp", "pmvas"}, "community", time.Hour)); err != nil {
+		if err := svc.Upload(ctx, "", token(licfmt.ModeOffline, []string{"core", "msp", "pmvas"}, "community", time.Hour)); err != nil {
 			t.Fatal(err)
 		}
 	}

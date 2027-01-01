@@ -110,6 +110,8 @@ import {
 	moduleSourceText,
 	moduleStateBadge,
 	noticeText,
+	offlineCveNeed,
+	offlineEndingText,
 	overLimitNotice,
 	poolIncludedText,
 	poolUsageText,
@@ -205,6 +207,7 @@ const StatusDetails = ({
 	const licence = status.licence;
 	const summary =
 		manager && status.state === "unlicensed" ? null : statusSummary(status);
+	const cveNeed = offlineCveNeed(status);
 	const displayLabel = licence ? licenceLabel(licence.label, licence.plan) : "";
 	const supportText = licence
 		? supportAccess(
@@ -212,6 +215,7 @@ const StatusDetails = ({
 					cloud,
 					trial: status.trial,
 					plan: isUsableState(status.state) ? licence.plan : undefined,
+					mode: licence.mode,
 				},
 				status.support_tier,
 			).text
@@ -262,6 +266,7 @@ const StatusDetails = ({
 			) : (
 				supportText && <p>{supportText}</p>
 			)}
+			{cveNeed && <p>{cveNeed.text}</p>}
 			{withExtras && licence?.key_hint && (
 				<p>Licence key ending {licence.key_hint}</p>
 			)}
@@ -699,6 +704,10 @@ const StatusBar = ({
 					{detail && <p className="mt-1 break-words">{detail}</p>}
 				</Notice>
 			))}
+
+			{offlineEndingText(status) && (
+				<Notice>{offlineEndingText(status)}</Notice>
+			)}
 
 			{(status.online?.notices ?? [])
 				.filter((n) => noticeText(status, n))

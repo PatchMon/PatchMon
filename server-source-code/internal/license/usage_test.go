@@ -34,6 +34,7 @@ type shared struct {
 	main, acme context.Context
 	kr         licfmt.Keyring
 	token      string
+	file       string
 	calls      *fakeLicenceServer
 	elsewhere  func(own string) (Usage, error)
 }
@@ -96,9 +97,11 @@ func newShared(t *testing.T) *shared {
 	}
 	now := time.Now().UTC().Truncate(time.Second)
 	p := payload([]string{"core", "macos", "pmvas", "msp"}, 30)
-	p.Mode, p.InstallID, p.Issued, p.NotBefore = licfmt.ModeOnline, id.InstallID, now.Add(-time.Hour), now.Add(-time.Hour)
+	p.InstallID, p.Issued, p.NotBefore = id.InstallID, now.Add(-time.Hour), now.Add(-time.Hour)
 	p.Expires, p.TermEnd = now.Add(30*24*time.Hour), now.Add(30*24*time.Hour)
-	s.token = sign(t, priv, p)
+	s.token = signOnline(t, priv, p)
+	p.Mode = licfmt.ModeOffline
+	s.file = sign(t, priv, p)
 	t.Setenv("AI_ENCRYPTION_KEY", strings.Repeat("0123456789abcdef", 4))
 	enc, err := util.NewEncryption()
 	if err != nil {
@@ -108,7 +111,11 @@ func newShared(t *testing.T) *shared {
 	s.svc.SetDeps(Deps{Enc: enc, Audit: store.NewAuditLogsStore(hostctx.NormalDB(d))})
 	s.elsewhere = func(string) (Usage, error) { return Usage{}, nil }
 	s.svc.ServeWorkspaces(ws)
-	if err := s.svc.Upload(s.main, "", s.token); err != nil {
+	v, err := s.svc.verifyNewMode(s.main, s.token, licfmt.ModeOnline)
+	if err != nil || !v.Usable() {
+		t.Fatal(v, err)
+	}
+	if err := s.svc.saveDocument(s.main, storedFrom(v, s.token, SourceOnline)); err != nil {
 		t.Fatal(err)
 	}
 	return s
@@ -152,6 +159,31 @@ func TestMainsLicenceCountsInAWorkspace(t *testing.T) {
 	}
 }
 
+func TestAnOfflineFileOnMainCountsInAWorkspace(t *testing.T) {
+	s := newShared(t)
+	exec(t, s.dbs[""], `UPDATE license_state SET token = NULL, source = 'none', revision = revision + 1`)
+	s.svc.EvictHost("")
+	if s.svc.Has(s.acme, "macos") != ModuleAbsent {
+		t.Fatal("a licence before the upload")
+	}
+	if _, err := s.svc.BuildRequestFile(s.main, "main.example.test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.svc.Upload(s.main, "", s.file); err != nil {
+		t.Fatal(err)
+	}
+	if s.svc.Has(s.main, "macos") != ModuleActive || s.svc.Has(s.acme, "macos") != ModuleActive {
+		t.Error("the file does not count in both contexts")
+	}
+	st, err := s.svc.Status(s.main)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Actions["upload"] != true || st.Actions["request_file"] != true {
+		t.Errorf("actions %v", st.Actions)
+	}
+}
+
 func TestTheOnlineDocumentOfAWorkspaceIsMains(t *testing.T) {
 	s := newShared(t)
 	doc := s.svc.OnlineDocument(s.main, "", "macos")
@@ -182,7 +214,7 @@ func TestAWorkspaceNeverTouchesALicence(t *testing.T) {
 	code := strings.Repeat("a", 43)
 	for name, do := range map[string]func() error{
 		"activate":      func() error { return s.svc.Activate(s.acme, "u", testKeyText) },
-		"upload":        func() error { return s.svc.Upload(s.acme, "u", s.token) },
+		"upload":        func() error { return s.svc.Upload(s.acme, "u", s.file) },
 		"refresh":       func() error { return s.svc.Refresh(s.acme) },
 		"release":       func() error { return s.svc.Release(s.acme, "u", true) },
 		"claim":         func() error { return s.svc.RedeemClaim(s.acme, "u", code, true) },
@@ -194,7 +226,7 @@ func TestAWorkspaceNeverTouchesALicence(t *testing.T) {
 		"status":        func() error { _, err := s.svc.Status(s.acme); return err },
 		"platform":      func() error { return s.svc.PlatformRefresh(s.acme) },
 		"platform key":  func() error { return s.svc.Provision(s.acme, testKeyText, "") },
-		"unmarked job":  func() error { return s.svc.Upload(t.Context(), "u", s.token) },
+		"unmarked job":  func() error { return s.svc.Upload(t.Context(), "u", s.file) },
 		"unmarked read": func() error { _, err := s.svc.Status(t.Context()); return err },
 	} {
 		var fe *FlowError

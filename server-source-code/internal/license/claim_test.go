@@ -161,7 +161,7 @@ func claimFixture(t *testing.T) (*Service, context.Context, *store.LicenseStore,
 		n := f.tokens.Add(1)
 		body := map[string]any{
 			"activation_id": "act_claim", "activation_token": "tok_claim_" + string(rune('0'+n)),
-			"licence": map[string]string{"token": sign(t, priv, p)}, "refresh_after": now.Add(24 * time.Hour),
+			"licence": map[string]string{"token": signOnline(t, priv, p)}, "refresh_after": now.Add(24 * time.Hour),
 			"licence_key": testKeyText,
 		}
 		if tier, _ := f.tier.Load().(string); tier != "" {

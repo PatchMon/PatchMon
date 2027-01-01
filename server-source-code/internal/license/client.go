@@ -28,6 +28,9 @@ type Config struct {
 	ProductVersion string
 	allowLocalHTTP bool
 
+	CVEAPIKeySet bool
+	CVEAPIURLSet bool
+
 	ReadOnlyRemoval     bool
 	ReadOnlyRemovalDays int
 	ReadOnlyWarningDays int
@@ -58,6 +61,9 @@ func ConfigFromEnv(adminMode, multiContext bool, version string) Config {
 		MultiContext:   multiContext,
 		ProductVersion: version,
 		allowLocalHTTP: devBuild,
+
+		CVEAPIKeySet: strings.TrimSpace(os.Getenv("CVEAPI_API_KEY")) != "",
+		CVEAPIURLSet: strings.TrimSpace(os.Getenv("CVEAPI_URL")) != "",
 
 		ReadOnlyRemoval:     strings.EqualFold(strings.TrimSpace(os.Getenv("PATCHMON_LICENSE_READ_ONLY_REMOVAL")), "on"),
 		ReadOnlyRemovalDays: envDays("PATCHMON_LICENSE_READ_ONLY_REMOVAL_DAYS", DefaultReadOnlyRemovalDays, 1, 3650),

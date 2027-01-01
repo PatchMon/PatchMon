@@ -157,6 +157,33 @@ const SettingsSupport = () => {
 			) : (
 				<LockedCard text={`${text} Ask your admin to add support.`} />
 			);
+		if (access.unknown) {
+			return (
+				<LockedCard
+					title="Your support plan"
+					badge="Not shown here"
+					text="An offline licence file does not say which support plan you have, so PatchMon cannot show it. Any support you bought still applies."
+				>
+					<p className="text-sm text-secondary-700 dark:text-secondary-200">
+						To reach us, raise a request in the PatchMon portal, or email{" "}
+						<a
+							href="mailto:support@patchmon.net"
+							className="text-primary-600 underline dark:text-primary-400"
+						>
+							support@patchmon.net
+						</a>
+						. You can do either from any computer with internet access.
+					</p>
+					<PortalButton
+						href={linkTo("raiseRequest")}
+						screen="raise_request"
+						primary
+					>
+						Raise a request
+					</PortalButton>
+				</LockedCard>
+			);
+		}
 		if (!access.open) {
 			return lockedCard("Raising a ticket needs a support plan.");
 		}

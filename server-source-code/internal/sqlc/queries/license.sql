@@ -38,7 +38,8 @@ UPDATE license_state SET
     trial_request_expires_at = NULL,
     trial_email = NULL,
     clock_high_water_at = CASE
-        WHEN clock_high_water_at IS NOT NULL AND sqlc.arg(doc_issued_at)::timestamp >= clock_high_water_at - interval '48 hours'
+        WHEN clock_high_water_at IS NOT NULL AND (sqlc.arg(doc_issued_at)::timestamp >= clock_high_water_at - interval '48 hours'
+            OR sqlc.arg(doc_issued_at)::timestamp > COALESCE(high_water_at, '-infinity'::timestamp))
             THEN LEAST(clock_high_water_at, GREATEST(sqlc.arg(doc_issued_at)::timestamp, sqlc.arg(verified_at)::timestamp))
         ELSE clock_high_water_at
     END,
@@ -63,6 +64,11 @@ UPDATE license_state SET
     refresh_blocked_reason = NULL,
     server_notices = sqlc.narg(server_notices),
     support_tier = COALESCE(sqlc.narg(support_tier), support_tier),
+    clock_high_water_at = CASE
+        WHEN sqlc.arg(doc_issued_at)::timestamp > COALESCE(high_water_at, '-infinity'::timestamp)
+            THEN LEAST(clock_high_water_at, GREATEST(sqlc.arg(doc_issued_at)::timestamp, sqlc.arg(verified_at)::timestamp))
+        ELSE clock_high_water_at
+    END,
     updated_at = CURRENT_TIMESTAMP
 WHERE id = 1 AND revision = sqlc.arg(expected_revision);
 
@@ -142,6 +148,10 @@ WHERE id = 1;
 UPDATE license_state
 SET clock_high_water_at = LEAST(sqlc.arg(observed)::timestamp, COALESCE(clock_high_water_at, sqlc.arg(observed)::timestamp) + interval '2 hours')
 WHERE id = 1 AND (clock_high_water_at IS NULL OR clock_high_water_at < sqlc.arg(observed)::timestamp);
+
+-- name: AdvanceDocumentHighWater :exec
+UPDATE license_state SET high_water_at = sqlc.arg(issued_at)
+WHERE id = 1 AND (high_water_at IS NULL OR high_water_at < sqlc.arg(issued_at));
 
 -- name: InsertLicenseDocument :exec
 INSERT INTO license_documents (doc_id, licence_id, kid, token, source, issued_at, expires_at)

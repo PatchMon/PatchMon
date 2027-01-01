@@ -12,6 +12,10 @@ var productionKeys = []licfmt.Key{
 	{Kid: "on-2026a", Class: licfmt.ClassOnline, PublicKey: mustKey("6GCqAN4SdSuZ2DqRicrgtVGcF+7Ty9qBD/wjjMDpSys=")},
 }
 
+// offlineKeys verify offline licence files: none, or the active and the standby key. sign-release.sh reads these lines, each in the form
+// {Kid: "off-2026a", Class: licfmt.ClassOffline, PublicKey: mustKey("<public key>")},
+var offlineKeys = []licfmt.Key{}
+
 func mustKey(b64 string) ed25519.PublicKey {
 	k, err := base64.StdEncoding.DecodeString(b64)
 	if err != nil || len(k) != ed25519.PublicKeySize {
@@ -27,6 +31,7 @@ var devBuild = false
 // CompiledKeyring returns the keys this build trusts.
 func CompiledKeyring() (licfmt.Keyring, error) {
 	keys := append([]licfmt.Key{}, productionKeys...)
+	keys = append(keys, offlineKeys...)
 	if extraKeys != nil {
 		keys = append(keys, extraKeys()...)
 	}

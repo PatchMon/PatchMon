@@ -9,6 +9,7 @@ import {
 } from "../../utils/edition";
 import {
 	daysText,
+	offlineDaysLeft,
 	TRIAL_WARNING_DAYS,
 	trialDaysLeft,
 } from "../../utils/licenceDisplay";
@@ -42,12 +43,25 @@ export const licenceNavStatus = (status) => {
 	} else if (!status.trial && status.state === "read_only") {
 		found.push({ text: "Read-only", severity: "danger" });
 	}
-	const term = status.days_left?.term;
-	if (!status.trial && termEnding && Number.isInteger(term)) {
+	const term = offlineDaysLeft(status) ?? status.days_left?.term;
+	if (
+		!status.trial &&
+		(termEnding || offlineDaysLeft(status) !== null) &&
+		Number.isInteger(term)
+	) {
 		found.push({
 			text: `Expires in ${daysText(term)}`,
 			severity: term <= TRIAL_WARNING_DAYS ? "danger" : "warning",
 		});
+	}
+	const grace = status.days_left?.grace;
+	if (
+		!status.trial &&
+		status.state === "grace" &&
+		status.licence?.mode === "offline" &&
+		Number.isInteger(grace)
+	) {
+		found.push({ text: `Grace: ${daysText(grace)} left`, severity: "danger" });
 	}
 	if (status.trial && (status.state === "active" || status.state === "grace")) {
 		const left = trialDaysLeft(status);

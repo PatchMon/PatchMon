@@ -226,7 +226,10 @@ var licenceKeys = sync.OnceValues(func() (licfmt.Keyring, ed25519.PrivateKey) {
 	if err != nil {
 		panic(err)
 	}
-	kr, err := licfmt.NewKeyring(licfmt.Key{Kid: "off-unit", Class: licfmt.ClassOffline, PublicKey: pub})
+	kr, err := licfmt.NewKeyring(
+		licfmt.Key{Kid: "off-unit", Class: licfmt.ClassOffline, PublicKey: pub},
+		licfmt.Key{Kid: "on-unit", Class: licfmt.ClassOnline, PublicKey: pub},
+	)
 	if err != nil {
 		panic(err)
 	}
@@ -598,9 +601,9 @@ func newSharedServer(t *testing.T, contexts int, modules ...string) *sharedServe
 	n.poolCache = hostctxtest.PoolCache(reg, dbs)
 	kr, _ := licenceKeys()
 	n.lic = license.NewService(store.NewLicenseStore(&hostctx.DBResolver{Default: n.d}), kr, reg, license.Config{}, testLog)
-	for i, c := range s.contexts {
+	for _, c := range s.contexts {
 		if len(modules) > 0 {
-			licenceFor(t, hostctx.WithEntry(hostctx.WithDB(context.Background(), c.d), entries[i]), n.lic, "Context "+c.host, modules...)
+			licenceFor(t, context.Background(), license.NewService(store.NewLicenseStore(c.d), kr, nil, license.Config{}, testLog), "Context "+c.host, modules...)
 		}
 	}
 	n.start(cfg, reg)

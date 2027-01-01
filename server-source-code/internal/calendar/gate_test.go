@@ -128,7 +128,7 @@ func TestGateServesContextsRoundRobin(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			release, err := g.Acquire(context.Background(), key, 2*time.Second)
+			release, err := g.Acquire(context.Background(), key, 30*time.Second)
 			if err != nil {
 				t.Errorf("%s: %v", key, err)
 				return

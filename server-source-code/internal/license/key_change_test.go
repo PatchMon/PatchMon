@@ -31,7 +31,7 @@ func TestOnlineLicenceAfterEncryptionKeyChange(t *testing.T) {
 		p := payload([]string{"core"}, 30)
 		p.InstallID, p.Issued, p.NotBefore = id.InstallID, now.Add(-time.Hour), now.Add(-time.Hour)
 		p.Expires, p.TermEnd = now.Add(30*24*time.Hour), now.Add(30*24*time.Hour)
-		return sign(t, priv, p)
+		return signOnline(t, priv, p)
 	}
 	const licenceKey = "PMK1-ABCD-EFGH-IJKL-MNOP-QRST"
 

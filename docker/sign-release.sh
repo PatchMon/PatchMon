@@ -362,6 +362,17 @@ if [ "$repo" = PatchMon/PatchMon ]; then
   done
 fi
 [ -n "$ssg_pin" ] || grep -qxF docker/ssg-release.pin <<< "$tracked" || die "docker/ssg-release.pin is not tracked at ${want_sha} under exactly that name"
+require_offline_licence_key() {
+  local guide keyring="$1/server-source-code/internal/license/keyring.go"
+  [ -f "$keyring" ] || die "server-source-code/internal/license/keyring.go is missing at ${want_sha}"
+  if grep -qE '^[[:space:]]*\{Kid: "[^"]+", Class: licfmt\.ClassOffline, PublicKey: mustKey\("[A-Za-z0-9+/]{43}="\)\},$' "$keyring"; then return; fi
+  for guide in docs/patchmon-admin-guide.md docs/patchmon-operator-guide.md; do
+    [ -f "$1/$guide" ] || die "${guide} is missing at ${want_sha}"
+    grep -qF 'Offline licence files are not available yet' "$1/$guide" \
+      || die "${guide} at ${want_sha} offers offline licence files, but keyring.go has no offline key, so every file would be refused"
+  done
+}
+require_offline_licence_key "$src"
 attr_files="$(printf '%s\n' "$tracked" | grep -iE '(^|/)\.gitattributes$' || true)"
 root_attrs='* text=auto
 *.js text eol=lf

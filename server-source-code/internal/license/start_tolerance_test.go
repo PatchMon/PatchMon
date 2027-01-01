@@ -1,6 +1,7 @@
 package license
 
 import (
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"os"
@@ -84,6 +85,7 @@ type clockFixture struct {
 	real  time.Time
 	slow  time.Duration
 	codes int
+	priv  ed25519.PrivateKey
 }
 
 func newClockFixture(t *testing.T, cloud bool) *clockFixture {
@@ -200,7 +202,7 @@ func TestActivationOnASlowClock(t *testing.T) {
 }
 
 func TestADocumentRefusedForAnotherReasonDoesNotBlameTheClock(t *testing.T) {
-	for _, reason := range []string{"wrong_install", "bad_signature"} {
+	for _, reason := range []string{"wrong_install", "bad_signature", "offline"} {
 		for name, install := range installs {
 			t.Run(reason+" "+name, func(t *testing.T) {
 				x := newClockFixture(t, install.cloud)
@@ -306,7 +308,7 @@ type signer func(*licfmt.Payload) string
 func (x *clockFixture) trustNewKey() signer {
 	x.t.Helper()
 	kr, priv := testKey(x.t)
-	x.svc.keyring = kr
+	x.svc.keyring, x.priv = kr, priv
 	return func(p *licfmt.Payload) string { return sign(x.t, priv, p) }
 }
 

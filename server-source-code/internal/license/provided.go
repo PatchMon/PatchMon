@@ -120,7 +120,7 @@ func (s *Service) clockBehind(st *store.LicenseState) bool {
 	if st.HighWaterAt != nil {
 		in.highWater = *st.HighWaterAt
 	}
-	if st.ClockHighWaterAt != nil {
+	if st.ClockHighWaterAt != nil && st.Token != "" {
 		in.clockHighWater = *st.ClockHighWaterAt
 	}
 	return in.clockRolledBack()
@@ -246,7 +246,7 @@ func (s *Service) redeemProvided(ctx context.Context, c ProvidedClaim) (Provided
 	if err != nil {
 		return none, mapClaimError(err)
 	}
-	v, err := s.verifyNew(ctx, resp.Licence.Token)
+	v, err := s.verifyNewMode(ctx, resp.Licence.Token, licfmt.ModeOnline)
 	if err != nil {
 		return none, err
 	}

@@ -150,6 +150,11 @@ const OfflineLicenceSteps = ({
 				{upload.isPending ? "Uploading..." : "Upload licence file"}
 			</button>
 		),
+		status.source === "env_file" && (
+			<span key="env" className="min-w-0">
+				Your server operator replaces the file that PATCHMON_LICENSE_FILE names.
+			</span>
+		),
 	].filter(Boolean);
 
 	return (

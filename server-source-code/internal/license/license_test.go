@@ -13,6 +13,7 @@ import (
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license/licfmt"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
 
@@ -35,7 +36,10 @@ func testKey(t *testing.T) (licfmt.Keyring, ed25519.PrivateKey) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	kr, err := licfmt.NewKeyring(licfmt.Key{Kid: "off-unit", Class: licfmt.ClassOffline, PublicKey: pub})
+	kr, err := licfmt.NewKeyring(
+		licfmt.Key{Kid: "off-unit", Class: licfmt.ClassOffline, PublicKey: pub},
+		licfmt.Key{Kid: "on-unit", Class: licfmt.ClassOnline, PublicKey: pub},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,6 +60,16 @@ func payload(mods []string, days int) *licfmt.Payload {
 func sign(t *testing.T, priv ed25519.PrivateKey, p *licfmt.Payload) string {
 	t.Helper()
 	tok, err := licfmt.Sign("off-unit", p, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tok
+}
+
+func signOnline(t *testing.T, priv ed25519.PrivateKey, p *licfmt.Payload) string {
+	t.Helper()
+	p.Mode = licfmt.ModeOnline
+	tok, err := licfmt.Sign("on-unit", p, priv)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -418,5 +432,36 @@ func TestStatusLicenceCarriesTheLabel(t *testing.T) {
 	}
 	if _, ok := m["label"]; ok {
 		t.Fatalf("label must be absent when the licence has none: %s", body)
+	}
+}
+
+func TestConfigReadsWhichCVEServiceSettingsAreSet(t *testing.T) {
+	for _, c := range []struct {
+		url, key       string
+		urlSet, keySet bool
+	}{{"", "", false, false}, {"https://cve.example.test", " ", true, false}, {" ", "k", false, true}, {"https://cve.example.test", "k", true, true}} {
+		t.Setenv("CVEAPI_URL", c.url)
+		t.Setenv("CVEAPI_API_KEY", c.key)
+		if got := ConfigFromEnv(false, false, "2.2.0"); got.CVEAPIURLSet != c.urlSet || got.CVEAPIKeySet != c.keySet {
+			t.Errorf("url %q key %q: url set %v, key set %v", c.url, c.key, got.CVEAPIURLSet, got.CVEAPIKeySet)
+		}
+	}
+}
+
+func TestStatusKeepsTheCVEServiceSettingsFromNamedContexts(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	svc := NewService(store.NewLicenseStore(d), licfmt.Keyring{}, nil, Config{CVEAPIKeySet: true, CVEAPIURLSet: true}, nil)
+	for _, named := range []bool{false, true} {
+		ctx := hostctx.WithDB(t.Context(), d)
+		if named {
+			ctx = hostctx.WithEntry(ctx, &hostctx.Entry{ID: "a", Host: "a.example"})
+		}
+		st, err := svc.Status(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.CVEAPIKeySet == named || st.CVEAPIURLSet == named {
+			t.Errorf("named context %v: key set %v, url set %v", named, st.CVEAPIKeySet, st.CVEAPIURLSet)
+		}
 	}
 }

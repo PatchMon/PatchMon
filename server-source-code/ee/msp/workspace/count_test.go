@@ -173,6 +173,7 @@ func TestAWorkspaceLearnsOnlyWhoProvidesItsLicence(t *testing.T) {
 	w, password := r.active("Acme Ltd", acmeHost)
 	token := r.ana(w.ID, acmeHost, password)
 	r.exec(addHosts, 6871, 0)
+	r.hold([]string{"core", "msp", "pmvas"}, "community", time.Hour)
 	r.exec(`UPDATE license_state SET licence_key_hint = $1, support_tier = 'priority', last_refresh_error = 'refused by the service'`, licenceKeyEnd)
 	r.lic.EvictHost("")
 	installID, term := "", ""

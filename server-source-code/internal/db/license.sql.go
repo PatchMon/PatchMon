@@ -22,6 +22,16 @@ func (q *Queries) AdvanceClockHighWater(ctx context.Context, observed pgtype.Tim
 	return err
 }
 
+const advanceDocumentHighWater = `-- name: AdvanceDocumentHighWater :exec
+UPDATE license_state SET high_water_at = $1
+WHERE id = 1 AND (high_water_at IS NULL OR high_water_at < $1)
+`
+
+func (q *Queries) AdvanceDocumentHighWater(ctx context.Context, issuedAt pgtype.Timestamp) error {
+	_, err := q.db.Exec(ctx, advanceDocumentHighWater, issuedAt)
+	return err
+}
+
 const clearLicenseState = `-- name: ClearLicenseState :exec
 UPDATE license_state SET
     revision = revision + 1,
@@ -748,7 +758,8 @@ UPDATE license_state SET
     trial_request_expires_at = NULL,
     trial_email = NULL,
     clock_high_water_at = CASE
-        WHEN clock_high_water_at IS NOT NULL AND $3::timestamp >= clock_high_water_at - interval '48 hours'
+        WHEN clock_high_water_at IS NOT NULL AND ($3::timestamp >= clock_high_water_at - interval '48 hours'
+            OR $3::timestamp > COALESCE(high_water_at, '-infinity'::timestamp))
             THEN LEAST(clock_high_water_at, GREATEST($3::timestamp, $13::timestamp))
         ELSE clock_high_water_at
     END,
@@ -815,8 +826,13 @@ UPDATE license_state SET
     refresh_blocked_reason = NULL,
     server_notices = $6,
     support_tier = COALESCE($7, support_tier),
+    clock_high_water_at = CASE
+        WHEN $2::timestamp > COALESCE(high_water_at, '-infinity'::timestamp)
+            THEN LEAST(clock_high_water_at, GREATEST($2::timestamp, $8::timestamp))
+        ELSE clock_high_water_at
+    END,
     updated_at = CURRENT_TIMESTAMP
-WHERE id = 1 AND revision = $8
+WHERE id = 1 AND revision = $9
 `
 
 type StoreRefreshedDocumentParams struct {
@@ -827,6 +843,7 @@ type StoreRefreshedDocumentParams struct {
 	NextRefreshAt      pgtype.Timestamp `json:"next_refresh_at"`
 	ServerNotices      []byte           `json:"server_notices"`
 	SupportTier        *string          `json:"support_tier"`
+	VerifiedAt         pgtype.Timestamp `json:"verified_at"`
 	ExpectedRevision   int64            `json:"expected_revision"`
 }
 
@@ -839,6 +856,7 @@ func (q *Queries) StoreRefreshedDocument(ctx context.Context, arg StoreRefreshed
 		arg.NextRefreshAt,
 		arg.ServerNotices,
 		arg.SupportTier,
+		arg.VerifiedAt,
 		arg.ExpectedRevision,
 	)
 	if err != nil {

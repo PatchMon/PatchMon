@@ -117,6 +117,22 @@ func (s *Service) guardMutation(ctx context.Context) error {
 	return nil
 }
 
+func (s *Service) severalContexts() bool { return s.registry != nil || s.cfg.MultiContext }
+
+func errNoFilesHere() *FlowError {
+	return flowErr(http.StatusForbidden, "license_upload_unavailable", "Licence files cannot be used on a server with several contexts.")
+}
+
+func (s *Service) guardUpload(ctx context.Context) error {
+	if err := s.guardMutation(ctx); err != nil {
+		return err
+	}
+	if s.severalContexts() {
+		return errNoFilesHere()
+	}
+	return nil
+}
+
 func (s *Service) guardOnline(ctx context.Context) error {
 	if err := s.guardMutation(ctx); err != nil {
 		return err
@@ -232,18 +248,50 @@ func (s *Service) verifyNew(ctx context.Context, token string) (Verified, error)
 	if st.ClockHighWaterAt != nil {
 		in.clockHighWater = *st.ClockHighWaterAt
 	}
-	return evaluate(in), nil
+	v := evaluate(in)
+	if v.Reason == ReasonClockRollback && v.Payload.Issued.After(in.highWater) && !in.now.Before(v.Payload.Issued.Add(-startTolerance)) {
+		in.clockHighWater = time.Time{}
+		v = evaluate(in)
+	}
+	return v, nil
 }
 
-func uploadRefusal(v Verified) *FlowError {
+const reasonWrongMode = "wrong_mode"
+
+func (s *Service) verifyNewMode(ctx context.Context, token, mode string) (Verified, error) {
+	v, err := s.verifyNew(ctx, token)
+	if err != nil || v.Payload == nil {
+		return v, err
+	}
+	wrongClass := licfmt.ClassOffline
+	if mode == licfmt.ModeOffline {
+		wrongClass = licfmt.ClassOnline
+	}
+	if v.Payload.Mode != mode || v.Class == wrongClass {
+		return Verified{State: StateInvalid, Reason: reasonWrongMode}, nil
+	}
+	return v, nil
+}
+
+// markSeen keeps a refused expired licence from passing for a new one after the clock is set back.
+func (s *Service) markSeen(ctx context.Context, v Verified) {
+	if v.State != StateReadOnly || v.Reason == ReasonClockRollback {
+		return
+	}
+	if err := s.store.AdvanceDocumentHighWater(ctx, v.Payload.Issued); err != nil {
+		s.log.Warn("licence issue mark not stored", "error", err)
+	}
+}
+
+func (s *Service) uploadRefusal(v Verified) *FlowError {
 	if v.Reason == ReasonClockRollback {
-		return flowErr(http.StatusUnprocessableEntity, ReasonClockRollback, "The server clock is behind the last licence check. Correct the clock, then try again.")
+		return flowErr(http.StatusUnprocessableEntity, ReasonClockRollback, "The server clock is behind the last licence check. If the clock is wrong, correct it and try again. If it is right, send us a new licence request and upload the new file.")
 	}
 	code := v.Reason
 	if v.State == StateReadOnly || code == "" {
 		code = string(licfmt.CodeExpired)
 	}
-	return flowErr(http.StatusUnprocessableEntity, code, uploadMessage(code))
+	return flowErr(http.StatusUnprocessableEntity, code, s.uploadMessage(code))
 }
 
 const (
@@ -276,14 +324,20 @@ func rejectedRenewal(fe *FlowError) string {
 	return "refresh_document_rejected"
 }
 
-func uploadMessage(code string) string {
+func (s *Service) uploadMessage(code string) string {
+	if code == reasonWrongMode {
+		if !offlineFiles(s.keyring) {
+			return "This is not an offline licence file. Activate the licence with its key."
+		}
+		return "This is not an offline licence file. Activate the licence with its key, or ask us for an offline licence file."
+	}
 	switch licfmt.Code(code) {
 	case licfmt.CodeUnknownKid:
 		return "This licence was signed with a key this version does not trust. Upgrade PatchMon."
 	case licfmt.CodeWrongInstall:
 		return "This licence belongs to a different PatchMon server."
 	case licfmt.CodeExpired:
-		return "This licence has expired."
+		return "This licence has expired. If its end date is still ahead, the clock on this server is wrong: correct it before you ask for a new file."
 	case licfmt.CodeNotYetValid:
 		return "This licence is not valid yet."
 	case licfmt.CodeBadSignature, licfmt.CodeNonCanonical, licfmt.CodeUnknownField, licfmt.CodeMalformed, licfmt.CodeClassViolation:
@@ -330,19 +384,20 @@ func storedFrom(v Verified, token, source string) store.StoredDocument {
 
 // Upload verifies and stores an offline licence file.
 func (s *Service) Upload(ctx context.Context, userID, text string) error {
-	if err := s.guardMutation(ctx); err != nil {
+	if err := s.guardUpload(ctx); err != nil {
 		return err
 	}
 	token := strings.TrimSpace(text)
 	if token == "" {
 		return flowErr(http.StatusBadRequest, "malformed", "Licence file is empty")
 	}
-	v, err := s.verifyNew(ctx, token)
+	v, err := s.verifyNewMode(ctx, token, licfmt.ModeOffline)
 	if err != nil {
 		return err
 	}
 	if !v.Usable() {
-		fe := uploadRefusal(v)
+		fe := s.uploadRefusal(v)
+		s.markSeen(ctx, v)
 		s.record(ctx, userID, "license.upload_rejected", false, map[string]any{"code": fe.Code})
 		return fe
 	}
@@ -502,7 +557,7 @@ func (s *Service) activateWith(ctx context.Context, userID, key, source string, 
 }
 
 func (s *Service) storeActivation(ctx context.Context, userID, key, source string, resp *activationResponse, atRevision *int64) (Verified, error) {
-	v, err := s.verifyNew(ctx, resp.Licence.Token)
+	v, err := s.verifyNewMode(ctx, resp.Licence.Token, licfmt.ModeOnline)
 	if err != nil {
 		return Verified{}, err
 	}
@@ -836,7 +891,7 @@ func (s *Service) renew(ctx context.Context, st *store.LicenseState) (kept bool,
 		}
 		return kept, mapServerError(err)
 	}
-	v, err := s.verifyNew(ctx, resp.Licence.Token)
+	v, err := s.verifyNewMode(ctx, resp.Licence.Token, licfmt.ModeOnline)
 	if err != nil {
 		return kept, err
 	}
@@ -847,6 +902,7 @@ func (s *Service) renew(ctx context.Context, st *store.LicenseState) (kept bool,
 	}
 	next := clampRefresh(resp.RefreshAfter, now)
 	doc := storedFrom(v, resp.Licence.Token, st.Source)
+	doc.VerifiedAt = now
 	doc.NextRefreshAt = &next
 	doc.ServerNotices = noticesJSON(resp.Notices)
 	doc.SupportTier = supportTier(resp.SupportTier)
@@ -1151,7 +1207,7 @@ func (s *Service) VerifyTrial(ctx context.Context, userID, code string) error {
 		}
 		return mapTrialError(err)
 	}
-	v, err := s.verifyNew(ctx, resp.Licence.Token)
+	v, err := s.verifyNewMode(ctx, resp.Licence.Token, licfmt.ModeOnline)
 	if err != nil {
 		return err
 	}
@@ -1196,6 +1252,9 @@ const requestFileType = "patchmon-licence-request"
 func (s *Service) BuildRequestFile(ctx context.Context, hostname string) (*RequestFile, error) {
 	if inWorkspace(ctx) {
 		return nil, managedElsewhere()
+	}
+	if s.severalContexts() {
+		return nil, errNoFilesHere()
 	}
 	d, _, err := s.descriptor(ctx)
 	if err != nil {
@@ -1249,13 +1308,18 @@ func (s *Service) LoadEnvFile(ctx context.Context) {
 		return
 	}
 	token := strings.TrimSpace(string(raw))
-	v, err := s.verifyNew(ctx, token)
+	v, err := s.verifyNewMode(ctx, token, licfmt.ModeOffline)
 	if err != nil {
 		s.log.Warn("licence state unavailable", "error", err)
 		return
 	}
 	if v.State == StateInvalid || v.State == StateUnlicensed {
 		s.log.Warn("PATCHMON_LICENSE_FILE does not hold a licence this server accepts", "code", v.Reason)
+		return
+	}
+	if !v.Usable() && (v.Reason == ReasonClockRollback || s.verified(ctx, "").Usable()) {
+		s.log.Warn("PATCHMON_LICENSE_FILE is not usable now and was not loaded", "code", s.uploadRefusal(v).Code)
+		s.markSeen(ctx, v)
 		return
 	}
 	doc := storedFrom(v, token, SourceEnvFile)
@@ -1296,6 +1360,9 @@ func (s *Service) Sweep(ctx context.Context, host string) bool {
 	return err == nil && s.refreshDue(st, now)
 }
 
+// longestRefreshWait is above every wait that clampRefresh, backoff and the renewal failures store. A longer one was stored while the clock was wrong.
+const longestRefreshWait = 49 * time.Hour
+
 func (s *Service) prune(ctx context.Context, now time.Time) {
 	if now.Minute() < 15 && now.Hour() == 3 {
 		if err := s.store.Prune(ctx); err != nil {
@@ -1307,7 +1374,7 @@ func (s *Service) prune(ctx context.Context, now time.Time) {
 func (s *Service) refreshDue(st *store.LicenseState, now time.Time) bool {
 	return s.cfg.OnlineAvailable() &&
 		(st.Source == SourceOnline || st.Source == SourceProvisioned) &&
-		st.RefreshBlockedReason == "" && st.NextRefreshAt != nil && !st.NextRefreshAt.After(now)
+		st.RefreshBlockedReason == "" && st.NextRefreshAt != nil && (!st.NextRefreshAt.After(now) || st.NextRefreshAt.Sub(now) > longestRefreshWait)
 }
 
 // RefreshIfDue renews an online licence when it is still due; run from the per-context refresh task.

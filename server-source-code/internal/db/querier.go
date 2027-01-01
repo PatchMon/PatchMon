@@ -21,6 +21,7 @@ type Querier interface {
 	// A group that already has a client is left as it is; ListGroupsOfOtherMSPClients then finds it.
 	AddMSPClientGroups(ctx context.Context, arg AddMSPClientGroupsParams) error
 	AdvanceClockHighWater(ctx context.Context, observed pgtype.Timestamp) error
+	AdvanceDocumentHighWater(ctx context.Context, issuedAt pgtype.Timestamp) error
 	AdvanceRollout(ctx context.Context, arg AdvanceRolloutParams) (int64, error)
 	AnotherHostMatchesGuest(ctx context.Context, arg AnotherHostMatchesGuestParams) (bool, error)
 	AnswerFleetReport(ctx context.Context, arg AnswerFleetReportParams) (int64, error)

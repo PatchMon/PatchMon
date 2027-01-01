@@ -38,6 +38,9 @@ func statusLicence(v Verified, keyHint string) *StatusLicence {
 		Issued: p.Issued, NotBefore: p.NotBefore, Expires: p.Expires, GraceEnds: v.GraceEnds, TermEnd: p.TermEnd,
 		Kid: v.Kid, KeyHint: keyHint, OverLimit: v.OverLimitMode(),
 	}
+	if p.Mode == licfmt.ModeOffline {
+		out.KeyHint = ""
+	}
 	if slices.Contains(licfmt.LabelColours(), p.LabelColour) {
 		out.LabelColour = p.LabelColour
 	}
@@ -112,6 +115,9 @@ type Status struct {
 	// OfflineFiles is whether this build can verify offline licence files. It stays false where the platform runs the licence.
 	OfflineFiles bool            `json:"offline_files"`
 	Services     *StatusServices `json:"services"`
+
+	CVEAPIKeySet bool `json:"cveapi_key_set"`
+	CVEAPIURLSet bool `json:"cveapi_url_set"`
 }
 
 func daysUntil(t, now time.Time) *int {
@@ -226,6 +232,9 @@ func (s *Service) Status(ctx context.Context) (*Status, error) {
 		Limits:   []StatusLimit{},
 		Modules:  []StatusModule{},
 	}
+	if hostctx.EntryFromContext(ctx) == nil {
+		out.CVEAPIKeySet, out.CVEAPIURLSet = s.cfg.CVEAPIKeySet, s.cfg.CVEAPIURLSet
+	}
 	if v.Reason != "" {
 		r := v.Reason
 		out.Reason = &r
@@ -315,10 +324,10 @@ func (s *Service) Status(ctx context.Context) (*Status, error) {
 	out.Actions = map[string]any{
 		"activate":     onlineOK,
 		"trial":        onlineOK && v.State == StateUnlicensed && !pending,
-		"upload":       mutable,
+		"upload":       mutable && !s.severalContexts(),
 		"refresh":      onlineOK && isOnline,
 		"release":      mutable && st.Source != SourceNone && !inFleet,
-		"request_file": true,
+		"request_file": !s.severalContexts(),
 	}
 	return out, nil
 }
@@ -361,6 +370,7 @@ type EntitlementsView struct {
 	UI        map[string]string      `json:"ui"`
 	Label     string                 `json:"label,omitempty"`
 	Plan      string                 `json:"plan,omitempty"`
+	Mode      string                 `json:"mode,omitempty"`
 	LicenceID string                 `json:"licence_id,omitempty"`
 	Cloud     bool                   `json:"cloud"`
 	Provided  bool                   `json:"provided,omitempty"`
@@ -395,6 +405,7 @@ func (s *Service) View(ctx context.Context, withBanner bool) EntitlementsView {
 	if e.Licence.Usable() && e.Licence.Payload != nil {
 		out.Label = e.Licence.Payload.Label
 		out.Plan = e.Licence.Payload.Plan
+		out.Mode = e.Licence.Payload.Mode
 	}
 	if withBanner {
 		out.Banner = s.banner(ctx, e)
@@ -414,7 +425,7 @@ func (s *Service) banner(ctx context.Context, e Entitlements) map[string]string 
 	}
 	switch {
 	case v.Reason == ReasonClockRollback:
-		return map[string]string{"level": "danger", "message": "The server clock is behind the last licence check. Correct the clock; nothing has been deleted."}
+		return map[string]string{"level": "danger", "message": "The server clock is behind the last licence check. If the clock is wrong, correct it. If it is right, a new licence fixes this. Nothing has been deleted."}
 	case v.State == StateReadOnly:
 		return map[string]string{"level": "danger", "message": "Your licence has ended. Licensed modules are read-only; nothing has been deleted and core features are unaffected."}
 	case v.State == StateGrace:

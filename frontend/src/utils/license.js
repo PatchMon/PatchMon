@@ -91,7 +91,8 @@ const ERROR_TEXT = {
 		"This licence was issued for a different server. Request a new file with this server's install ID.",
 	not_yet_valid:
 		"This licence is not valid yet. Check this server's clock, or wait until its start date.",
-	expired: "This licence has expired.",
+	expired:
+		"This licence has expired. If its end date is still ahead, the clock on this server is wrong: correct it before you ask for a new file.",
 	unsupported_version:
 		"This licence format is newer than this version supports. Update PatchMon, then try again.",
 };

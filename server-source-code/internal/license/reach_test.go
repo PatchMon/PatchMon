@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -273,7 +272,7 @@ func TestOfflineFilesFollowTheCompiledKeyring(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hasOffline := slices.ContainsFunc(productionKeys, func(k licfmt.Key) bool { return k.Class == licfmt.ClassOffline })
+	hasOffline := len(offlineKeys) > 0
 	if !devBuild && offlineFiles(compiled) != hasOffline {
 		t.Errorf("compiled keyring: offline files %v, holds an offline key %v", offlineFiles(compiled), hasOffline)
 	}

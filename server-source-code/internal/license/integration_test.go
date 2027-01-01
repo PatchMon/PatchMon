@@ -417,6 +417,13 @@ func TestUploadOverOnlineLicenceKeepsOnlineCredentials(t *testing.T) {
 	if got.Source != SourceFile || got.ActivationTokenEnc != "enc-token" || got.LicenceKeyEnc != "enc-key" || got.LicenceKeyHint != "ABCD" {
 		t.Fatalf("state after upload %+v", got)
 	}
+	page, err := svc.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Licence.Mode != licfmt.ModeOffline || page.Licence.KeyHint != "" {
+		t.Fatalf("the page names a key for an offline licence: %+v", page.Licence)
+	}
 }
 
 func loadHost(t *testing.T, d *database.DB, id string) *models.Host {
