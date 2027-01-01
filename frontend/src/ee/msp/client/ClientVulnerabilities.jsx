@@ -9,6 +9,7 @@ import PageHeader, {
 import FillView from "../../../components/ui/FillView";
 import { useTabParam } from "../../../hooks/useTabParam";
 import { vulnSummaryQuery } from "../../../queries/pageQueries";
+import { hostScopeOf } from "../../vulnerabilities/listControls";
 import { invalidateVulnData } from "../../vulnerabilities/vulnApi";
 import {
 	CveDrawer,
@@ -140,6 +141,7 @@ const ClientVulnerabilities = () => {
 				cveId={cveId}
 				onClose={() => setParam("cve", null)}
 				showAdvisory={false}
+				scope={hostScopeOf(hostId)}
 			/>
 		</FillView>
 	);

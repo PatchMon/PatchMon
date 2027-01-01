@@ -208,7 +208,9 @@ const PackagesTab = ({ todo, onViewCves, onViewCve }) => {
 		onOpen: open,
 	});
 
-	const canPatch = (p) => Boolean(todo?.canPatch) && Number(p.fixable) > 0;
+	const canPatch = (p) =>
+		Boolean(todo?.canPatch) &&
+		(p.can_patch ?? (p.fix === "fixable" && Number(p.fixable) > 0));
 	const picked = filtered.filter((p) => chosen.has(p.name) && canPatch(p));
 	const filtersActive = FILTERS.some((k) => params.get(k));
 	const filters = {
@@ -225,9 +227,9 @@ const PackagesTab = ({ todo, onViewCves, onViewCve }) => {
 	);
 
 	let state = null;
-	if (isLoading) state = <LoadingBlock />;
-	else if (error && !data)
+	if (error && rows.length === 0)
 		state = <ErrorPanel error={error} onRetry={refetch} />;
+	else if (isLoading || !data) state = <LoadingBlock />;
 	else if (rows.length === 0)
 		state = (
 			<EmptyState

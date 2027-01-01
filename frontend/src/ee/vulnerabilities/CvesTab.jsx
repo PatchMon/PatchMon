@@ -89,7 +89,7 @@ const COLUMNS = [
 		id: "cve",
 		label: "CVE",
 		sort: "cve",
-		width: 150,
+		width: 160,
 		text: (r) => r.id,
 		opens: true,
 		cell: (r) => <span className="font-mono">{r.id}</span>,
@@ -239,7 +239,7 @@ const CvesTab = ({ onOpenCve, hostName, onPatchCve, patching }) => {
 	const choice = useColumnChoice("vuln-cves", COLUMNS);
 	const query = { ...cveQueryParams(params), page_size: pageSize };
 
-	const { data, error, refetch, isFetching } = useQuery({
+	const { data, error, refetch, isPlaceholderData } = useQuery({
 		queryKey: vulnKeys.cves(query),
 		queryFn: () => vulnAPI.getCves(query),
 		placeholderData: keepPreviousData,
@@ -273,8 +273,9 @@ const CvesTab = ({ onOpenCve, hostName, onPatchCve, patching }) => {
 	);
 
 	let state = null;
-	if (error && !data) state = <ErrorPanel error={error} onRetry={refetch} />;
-	else if (!data) state = <LoadingBlock />;
+	if (error && !total) state = <ErrorPanel error={error} onRetry={refetch} />;
+	else if (!data || (isPlaceholderData && total === 0))
+		state = <LoadingBlock />;
 	else if (total === 0)
 		state = filtersActive ? (
 			<EmptyState icon={Search} title="No CVEs match your filters">
@@ -301,7 +302,7 @@ const CvesTab = ({ onOpenCve, hostName, onPatchCve, patching }) => {
 		<>
 			<div className="card flex-shrink-0 px-3 py-2.5 flex flex-col gap-2.5">
 				<div className="flex flex-col sm:flex-row sm:flex-wrap gap-2 sm:items-center">
-					<div className="flex sm:min-w-[11rem] flex-1">
+					<div className="flex sm:min-w-[20rem] flex-1">
 						<SearchBox
 							value={search}
 							onChange={setSearch}
@@ -319,52 +320,50 @@ const CvesTab = ({ onOpenCve, hostName, onPatchCve, patching }) => {
 								className="sm:max-w-[10rem]"
 							/>
 						)}
-						<FilterToggle
-							on={params.get("exploit") === "1"}
-							onClick={() => toggle("exploit")}
-						>
-							Exploit public
-						</FilterToggle>
-						<FilterToggle
-							on={params.get("kev") === "1"}
-							onClick={() => toggle("kev")}
-						>
-							Known exploited
-						</FilterToggle>
-						<FilterToggle
-							on={params.get("exposed") === "1"}
-							onClick={() => toggle("exposed")}
-						>
-							On an open port
-						</FilterToggle>
-						<ColumnsButton choice={choice} iconOnly />
+						<div className="col-span-2 flex flex-wrap items-center gap-2">
+							<FilterToggle
+								on={params.get("exploit") === "1"}
+								onClick={() => toggle("exploit")}
+							>
+								Exploit public
+							</FilterToggle>
+							<FilterToggle
+								on={params.get("kev") === "1"}
+								onClick={() => toggle("kev")}
+							>
+								Known exploited
+							</FilterToggle>
+							<FilterToggle
+								on={params.get("exposed") === "1"}
+								onClick={() => toggle("exposed")}
+							>
+								On an open port
+							</FilterToggle>
+							<ColumnsButton choice={choice} iconOnly />
+							{host && (
+								<FilterChip
+									label={`Host: ${hostName || host}`}
+									onClear={() => params.set({ host_id: null })}
+									clearLabel="Clear host filter"
+								/>
+							)}
+							{packageName && (
+								<FilterChip
+									label={`Package: ${packageName}`}
+									onClear={() => params.set({ package: null })}
+									clearLabel="Clear package filter"
+								/>
+							)}
+							<ClearFilters
+								show={filtersActive}
+								onClear={() => {
+									setSearch("");
+									params.set(Object.fromEntries(FILTERS.map((k) => [k, null])));
+								}}
+							/>
+						</div>
 					</div>
 				</div>
-				{filtersActive && (
-					<div className="flex flex-wrap items-center gap-2 text-sm">
-						{host && (
-							<FilterChip
-								label={`Host: ${hostName || host}`}
-								onClear={() => params.set({ host_id: null })}
-								clearLabel="Clear host filter"
-							/>
-						)}
-						{packageName && (
-							<FilterChip
-								label={`Package: ${packageName}`}
-								onClear={() => params.set({ package: null })}
-								clearLabel="Clear package filter"
-							/>
-						)}
-						<ClearFilters
-							show
-							onClear={() => {
-								setSearch("");
-								params.set(Object.fromEntries(FILTERS.map((k) => [k, null])));
-							}}
-						/>
-					</div>
-				)}
 			</div>
 			<div className="card min-h-0 flex-1 px-3 pt-3 pb-2 flex flex-col">
 				<FitTable
@@ -384,14 +383,14 @@ const CvesTab = ({ onOpenCve, hostName, onPatchCve, patching }) => {
 					onSort={params.onSort}
 					onOpen={(r) => onOpenCve(r.id)}
 					openKey={params.get("cve")}
-					busy={isFetching}
+					busy={isPlaceholderData}
 					actionWidth={84}
 					rowAction={(r) =>
 						onPatchCve && r.can_patch ? (
 							<button
 								type="button"
 								onClick={() => onPatchCve(r.id)}
-								disabled={patching}
+								disabled={patching || isPlaceholderData}
 								aria-label={`Patch ${r.id}`}
 								className={`btn-primary ${ROW_BUTTON}`}
 							>

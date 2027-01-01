@@ -10,6 +10,7 @@ import {
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useFitRows } from "../../hooks/useFitRows";
 import ColumnFilterMenu from "../hosts/ColumnFilterMenu";
+import LoadingBlock from "./LoadingBlock";
 import MobileSelectAll from "./MobileSelectAll";
 import TableShell from "./TableShell";
 
@@ -18,6 +19,7 @@ const HEAD = 33;
 const SELECT_WIDTH = 40;
 const ACTION_WIDTH = 108;
 const GROWING_WIDTH = 160;
+export const SETTLE_MS = 250;
 const CELL = "px-2.5 text-sm text-secondary-900 dark:text-white";
 
 export const pageNumbers = (page, pages) => {
@@ -222,18 +224,31 @@ const FitTable = ({
 }) => {
 	const onPageRef = useRef(onPage);
 	onPageRef.current = onPage;
-	const lastSize = useRef(null);
+	const hasRows = !children && total > 0;
+	const [settledSize, setSettledSize] = useState(null);
 	useEffect(() => {
-		const before = lastSize.current;
-		lastSize.current = pageSize;
-		if (!before || !pageSize || before === pageSize || page === 1) return;
-		onPageRef.current(Math.floor(((page - 1) * before) / pageSize) + 1, true);
-	}, [pageSize, page]);
+		if (!hasRows || !pageSize || busy) return undefined;
+		const timer = setTimeout(() => setSettledSize(pageSize), SETTLE_MS);
+		return () => clearTimeout(timer);
+	}, [hasRows, pageSize, busy]);
 
 	const pages = pageSize ? Math.max(1, Math.ceil(total / pageSize)) : 1;
+	const shownSize = useRef(null);
 	useEffect(() => {
-		if (!children && total > 0 && page > pages) onPageRef.current(pages, true);
-	}, [children, total, page, pages]);
+		if (!settledSize || settledSize !== pageSize || busy || !hasRows) return;
+		const before = shownSize.current;
+		shownSize.current = settledSize;
+		const same =
+			before && before !== settledSize
+				? Math.floor(((page - 1) * before) / settledSize) + 1
+				: page;
+		const next = Math.min(same, pages);
+		if (next !== page) onPageRef.current(next, true);
+	}, [settledSize, pageSize, busy, hasRows, page, pages]);
+
+	const body =
+		children ??
+		(rows.length === 0 && total > 0 ? <LoadingBlock className="h-40" /> : null);
 
 	const selectable = selection
 		? rows.filter((r) => selection.can(r)).map(rowKey)
@@ -254,7 +269,7 @@ const FitTable = ({
 	return (
 		<div className="flex min-h-0 flex-1 flex-col" aria-busy={busy || undefined}>
 			<div ref={areaRef} className="min-h-0 flex-1 md:overflow-hidden">
-				{children ?? (
+				{body ?? (
 					<>
 						<TableShell className="hidden md:block h-full">
 							<table
@@ -401,7 +416,7 @@ const FitTable = ({
 					</>
 				)}
 			</div>
-			{!children && pageSize && (
+			{!children && pageSize && total > 0 && (
 				<TablePager
 					page={Math.min(page, pages)}
 					pageSize={pageSize}

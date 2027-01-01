@@ -77,10 +77,6 @@ WHERE (sqlc.narg(host_id)::text IS NULL OR s.host_id = sqlc.narg(host_id)::text)
 ORDER BY s.started_at DESC, s.id
 LIMIT @lim OFFSET @off;
 
--- name: CountVulnScans :one
-SELECT COUNT(*) FROM vuln_scans
-WHERE (sqlc.narg(host_id)::text IS NULL OR host_id = sqlc.narg(host_id)::text);
-
 -- name: IncrementVulnScanRequest :one
 INSERT INTO vuln_scan_requests (host_id, day, count)
 VALUES (@host_id, CURRENT_DATE, 1)
@@ -201,6 +197,7 @@ SELECT hv.host_id, h.friendly_name AS hostname, hv.package_name, hv.source_packa
 FROM host_vulnerabilities hv
 JOIN hosts h ON h.id = hv.host_id
 WHERE hv.cve_id = @cve_id
+  AND (sqlc.narg(host_ids)::text[] IS NULL OR hv.host_id = ANY(sqlc.narg(host_ids)::text[]))
 ORDER BY h.friendly_name, hv.package_name, hv.host_id, hv.source_package
 LIMIT @lim OFFSET @off;
 
@@ -211,10 +208,13 @@ SELECT COUNT(*) AS total, COUNT(DISTINCT hv.host_id) AS hosts, COUNT(DISTINCT hv
            + COALESCE(octet_length(hv.fixed_version), 0) + COALESCE(octet_length(hv.candidate_version), 0)), 0)::bigint AS row_bytes
 FROM host_vulnerabilities hv
 JOIN hosts h ON h.id = hv.host_id
-WHERE hv.cve_id = @cve_id;
+WHERE hv.cve_id = @cve_id
+  AND (sqlc.narg(host_ids)::text[] IS NULL OR hv.host_id = ANY(sqlc.narg(host_ids)::text[]));
 
 -- name: ListCveFixedVersions :many
-SELECT DISTINCT fixed_version::text AS fixed_version FROM host_vulnerabilities WHERE cve_id = @cve_id AND fixed_version <> '' ORDER BY 1 LIMIT @lim;
+SELECT DISTINCT fixed_version::text AS fixed_version FROM host_vulnerabilities hv WHERE cve_id = @cve_id AND fixed_version <> ''
+  AND (sqlc.narg(host_ids)::text[] IS NULL OR hv.host_id = ANY(sqlc.narg(host_ids)::text[]))
+ORDER BY 1 LIMIT @lim;
 
 -- name: UpsertHostFinding :exec
 INSERT INTO host_security_findings (host_id, kind, ref, severity, title, detail, data, first_seen, last_seen)

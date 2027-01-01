@@ -56,6 +56,7 @@ const ActionPanel = ({
 	onReboot,
 	onOpenCve,
 	onViewCves,
+	scope,
 }) => {
 	const byPackage =
 		row.fix && !row.isKernel && !["reboot", "update_agent"].includes(row.kind);
@@ -129,7 +130,7 @@ const ActionPanel = ({
 				<PanelCves
 					key={row.id}
 					title={row.fix === "fixable" ? "CVEs fixed by this" : "CVEs"}
-					query={{ ids: row.cveIds }}
+					query={{ ids: row.cveIds, ...scope }}
 					total={Number(row.action.impact?.cves) || row.cveIds.length}
 					onOpenCve={onOpenCve}
 					onViewAll={byPackage ? () => onViewCves(row.name) : undefined}

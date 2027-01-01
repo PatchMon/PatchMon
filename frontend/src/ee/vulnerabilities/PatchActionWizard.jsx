@@ -4,16 +4,12 @@ import PatchWizard from "../../components/PatchWizard";
 import { useToast } from "../../contexts/ToastContext";
 import { patchRunsToast } from "../../utils/patchingApi";
 import { invalidateVulnData } from "./vulnApi";
-import { actionPackageNames, actionPatchHosts } from "./vulnUtils";
 
 const PatchActionWizard = ({ target, onClose }) => {
 	const queryClient = useQueryClient();
 	const navigate = useNavigate();
 	const toast = useToast();
 	if (!target) return null;
-
-	const packageNames = target.packageNames || actionPackageNames(target);
-	const presetHosts = target.presetHosts || actionPatchHosts(target);
 
 	const onSuccess = (mode, info) => {
 		onClose();
@@ -48,12 +44,12 @@ const PatchActionWizard = ({ target, onClose }) => {
 			isOpen
 			onClose={onClose}
 			mode="trigger"
-			patchType="patch_package"
-			packageNames={packageNames}
+			patchType={target.patchAll ? "patch_all" : "patch_package"}
+			packageNames={target.packageNames}
 			packagesByHost={target.packagesByHost}
-			{...(presetHosts.length > 0
-				? { lockHosts: true, presetHosts, lockPackages: true }
-				: {})}
+			presetHosts={target.presetHosts}
+			lockHosts
+			lockPackages
 			onSuccess={onSuccess}
 		/>
 	);

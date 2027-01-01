@@ -48,6 +48,7 @@ type packageAgg struct {
 	Fixable     int      `json:"fixable"`
 	NoFix       int      `json:"no_fix"`
 	Unconfirmed int      `json:"unconfirmed"`
+	CanPatch    bool     `json:"can_patch"`
 }
 
 func packageKey(r *vulnGroup) string {

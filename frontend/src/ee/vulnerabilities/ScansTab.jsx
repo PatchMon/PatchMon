@@ -268,7 +268,7 @@ const ScansTab = ({ canManage, readOnly, onScan, scanning }) => {
 		page: params.page,
 		page_size: pageSize,
 	};
-	const { data, error, refetch, isFetching } = useQuery({
+	const { data, error, refetch, isPlaceholderData } = useQuery({
 		queryKey: vulnKeys.scanPage(query),
 		queryFn: () => vulnAPI.getScans(query),
 		placeholderData: keepPreviousData,
@@ -301,8 +301,9 @@ const ScansTab = ({ canManage, readOnly, onScan, scanning }) => {
 	};
 
 	let state = null;
-	if (error && !data) state = <ErrorPanel error={error} onRetry={refetch} />;
-	else if (!data) state = <LoadingBlock />;
+	if (error && !total) state = <ErrorPanel error={error} onRetry={refetch} />;
+	else if (!data || (isPlaceholderData && total === 0))
+		state = <LoadingBlock />;
 	else if (total === 0)
 		state = filtersActive ? (
 			<EmptyState icon={Search} title="No scans match your filters" />
@@ -375,7 +376,7 @@ const ScansTab = ({ canManage, readOnly, onScan, scanning }) => {
 					onSort={params.onSort}
 					onOpen={(s) => open(s.id)}
 					openKey={openRow?.id}
-					busy={isFetching}
+					busy={isPlaceholderData}
 					renderCard={(s) => <ScanMobileCard scan={s} onOpen={open} />}
 				>
 					{state}

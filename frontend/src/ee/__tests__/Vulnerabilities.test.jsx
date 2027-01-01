@@ -259,6 +259,196 @@ describe("Vulnerabilities page", () => {
 		expect(patchWizard.props.packageNames).toEqual(["libssl3"]);
 	});
 
+	describe("with a filter by host or group", () => {
+		const scope = { host_id: undefined, group_id: "g1" };
+		const row = (id, status = "fixable") => ({
+			host_id: id,
+			hostname: id,
+			package: "openssl",
+			source: "package",
+			status,
+		});
+
+		beforeEach(() => {
+			vulnAPI.getCves.mockResolvedValue({
+				...cvesFixture,
+				items: [{ ...cvesFixture.items[0], can_patch: true }],
+			});
+			vulnAPI.getAllAffected.mockImplementation(async (_, where) =>
+				where?.group_id ? [row("h-db")] : [row("h-web"), row("h-db")],
+			);
+		});
+
+		it("patches a CVE from its row only on those hosts", async () => {
+			renderPage("/vulnerabilities?tab=cves&group_id=g1");
+			fireEvent.click(
+				(
+					await screen.findAllByRole("button", { name: "Patch CVE-2026-0001" })
+				)[0],
+			);
+			await screen.findByTestId("patch-wizard");
+			expect(vulnAPI.getAllAffected).toHaveBeenCalledWith(
+				"CVE-2026-0001",
+				scope,
+			);
+			expect(patchWizard.props.presetHosts.map((h) => h.id)).toEqual(["h-db"]);
+		});
+
+		it("shows and patches only those hosts in the panel", async () => {
+			vulnAPI.getCve.mockResolvedValue({
+				...cveDetailFixture,
+				affected: [row("h-db")],
+				total: 1,
+				fixable_hosts: 1,
+			});
+			renderPage("/vulnerabilities?tab=cves&group_id=g1&cve=CVE-2026-0001");
+			const dialog = await screen.findByRole("dialog");
+			fireEvent.click(
+				await within(dialog).findByRole("button", { name: "Patch 1 host" }),
+			);
+			await screen.findByTestId("patch-wizard");
+			expect(vulnAPI.getCve).toHaveBeenCalledWith("CVE-2026-0001", scope);
+			expect(patchWizard.props.presetHosts.map((h) => h.id)).toEqual(["h-db"]);
+		});
+
+		it("lists, counts and patches actions only for those hosts", async () => {
+			const scoped = {
+				...actionsFixture[1],
+				impact: { cves: 3 },
+				hosts: [{ id: "h-db", hostname: "db-01" }],
+			};
+			vulnAPI.getActions.mockImplementation(async (where) =>
+				where?.host_id ? [scoped] : actionsFixture,
+			);
+			renderPage("/vulnerabilities?tab=actions&host_id=h-db");
+			fireEvent.click(
+				(await screen.findAllByRole("button", { name: "Update openssl" }))[0],
+			);
+			const dialog = await screen.findByRole("dialog", {
+				name: "Update openssl",
+			});
+			expect(
+				within(dialog).getByText("CVEs fixed by this (3)"),
+			).toBeInTheDocument();
+			expect(vulnAPI.getCves).toHaveBeenCalledWith(
+				expect.objectContaining({ host_id: "h-db" }),
+			);
+			fireEvent.click(
+				within(dialog).getByRole("button", {
+					name: "Patch openssl on 1 host",
+				}),
+			);
+			await screen.findByTestId("patch-wizard");
+			expect(patchWizard.props.presetHosts.map((h) => h.id)).toEqual(["h-db"]);
+		});
+	});
+
+	it("says before the wizard opens that a host needs more than one run can hold", async () => {
+		vulnAPI.getInstalls.mockResolvedValue([
+			...Array.from({ length: 143 }, (_, i) => install("h-web", `p${i}`)),
+			install("h-db", "openssl-libs"),
+		]);
+		renderPage();
+		const open = async () =>
+			fireEvent.click(
+				(
+					await screen.findAllByRole("button", {
+						name: "Patch: Update openssl on 3 hosts",
+					})
+				)[0],
+			);
+		await open();
+		let dialog = await screen.findByRole("dialog", {
+			name: "More than 100 packages on 1 host",
+		});
+		expect(dialog).toHaveTextContent("143 packages");
+		expect(screen.queryByTestId("patch-wizard")).toBeNull();
+		fireEvent.click(
+			within(dialog).getByRole("button", {
+				name: "Patch all updates on 1 host",
+			}),
+		);
+		await screen.findByTestId("patch-wizard");
+		expect(patchWizard.props).toMatchObject({
+			patchType: "patch_all",
+			lockHosts: true,
+			presetHosts: [{ id: "h-web" }],
+		});
+		act(() => patchWizard.props.onClose());
+		await open();
+		dialog = await screen.findByRole("dialog", { name: /more than 100/i });
+		fireEvent.click(
+			within(dialog).getByRole("button", { name: "Patch the other host" }),
+		);
+		await screen.findByTestId("patch-wizard");
+		expect(patchWizard.props).toMatchObject({
+			patchType: "patch_package",
+			packageNames: ["openssl-libs"],
+			presetHosts: [{ id: "h-db" }],
+		});
+	});
+
+	it.each([
+		["cves", "getCves", "No open CVEs"],
+		["scans", "getScans", "No scans yet"],
+	])(
+		"gives no all-clear on %s while loading or after an error",
+		async (tab, method, clear) => {
+			let fail;
+			vulnAPI[method].mockImplementation((p) =>
+				p.search
+					? Promise.resolve({ items: [], total: 0 })
+					: new Promise((_, reject) => {
+							fail = reject;
+						}),
+			);
+			renderPage(`/vulnerabilities?tab=${tab}&search=nothing`);
+			await screen.findByText(/match your filters/);
+			fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+			await waitFor(() => expect(fail).toBeDefined());
+			expect(screen.queryByText(clear)).toBeNull();
+			await act(async () => fail(new Error("boom")));
+			expect(await screen.findByText("boom")).toBeInTheDocument();
+			expect(screen.queryByText(clear)).toBeNull();
+		},
+	);
+
+	it("gives no all-clear when an empty list could not be refreshed", async () => {
+		vulnAPI.getPackages.mockResolvedValueOnce([]);
+		renderPage("/vulnerabilities?tab=packages");
+		await screen.findByText("No vulnerable packages");
+		vulnAPI.getPackages.mockRejectedValue(new Error("boom"));
+		fireEvent.click(
+			screen.getByRole("button", { name: "Refresh vulnerability data" }),
+		);
+		expect(await screen.findByText("boom")).toBeInTheDocument();
+		expect(screen.queryByText("No vulnerable packages")).toBeNull();
+		vulnAPI.getPackages.mockResolvedValue([]);
+	});
+
+	it("opens the known exploited CVEs of a host from the Hosts tab", async () => {
+		vulnAPI.getHosts.mockResolvedValueOnce([
+			{ host_id: "h-web", hostname: "web-01", scanned: true, kev: 2 },
+		]);
+		renderPage("/vulnerabilities?tab=hosts");
+		fireEvent.click(
+			(
+				await screen.findAllByRole("button", {
+					name: "View known exploited CVEs on web-01",
+				})
+			)[0],
+		);
+		await waitFor(() =>
+			expect(vulnAPI.getCves).toHaveBeenCalledWith(
+				expect.objectContaining({
+					host_id: "h-web",
+					kev: "true",
+					severity: undefined,
+				}),
+			),
+		);
+	});
+
 	it("patches the chosen actions in one go", async () => {
 		const upgrade = (id, hosts, packages) => ({
 			...actionsFixture[1],
@@ -333,7 +523,7 @@ describe("Vulnerabilities page", () => {
 		const dialog = await screen.findByRole("dialog");
 		await within(dialog).findByText("Remote code execution in openssl.");
 		expect(vulnAPI.getCve).toHaveBeenCalledTimes(1);
-		expect(vulnAPI.getCve).toHaveBeenLastCalledWith("CVE-2026-0001");
+		expect(vulnAPI.getCve).toHaveBeenLastCalledWith("CVE-2026-0001", undefined);
 		vulnAPI.getCve.mockResolvedValueOnce({
 			...cveDetailFixture,
 			cve: {
@@ -853,7 +1043,15 @@ describe("the vulnerabilities of one host", () => {
 		auth.reboot = true;
 		auth.module = true;
 		patchWizard.props = null;
-		vulnAPI.getActions.mockResolvedValue(actionsFixture);
+		vulnAPI.getActions.mockResolvedValue([
+			{
+				...actionsFixture[1],
+				impact: { cves: 2 },
+				hosts: [{ id: "h-db", hostname: "db-01" }],
+				packages: ["openssl-libs"],
+			},
+			{ ...actionsFixture[0] },
+		]);
 		vulnAPI.getSummary.mockResolvedValue(summaryFixture);
 		vulnAPI.getHost.mockResolvedValue({
 			host: { host_id: "h-db", hostname: "db-01", scanned: true, risk: 61 },
@@ -878,17 +1076,13 @@ describe("the vulnerabilities of one host", () => {
 		});
 		await within(todo).findByText("Update openssl");
 		expect(todo).toHaveTextContent("Update openssl 2 CVEs");
-		expect(within(todo).queryByText("Turn on the firewall")).toBeNull();
+		expect(vulnAPI.getActions).toHaveBeenCalledWith({ host_id: "h-db" });
 		expect(
 			within(todo).getByRole("link", { name: /view all 2 actions/i }),
 		).toHaveAttribute("href", "/vulnerabilities?tab=actions&host_id=h-db");
 	});
 
 	it("patches only this host", async () => {
-		vulnAPI.getInstalls.mockResolvedValue([
-			install("h-db", "openssl-libs"),
-			install("h-web", "libssl3"),
-		]);
 		showHost();
 		fireEvent.click(
 			await screen.findByRole("button", {

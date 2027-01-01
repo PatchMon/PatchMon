@@ -234,7 +234,7 @@ type Querier interface {
 	CountCoordinationDisruptions(ctx context.Context, arg CountCoordinationDisruptionsParams) (int32, error)
 	CountCoordinationRules(ctx context.Context) (int32, error)
 	// All rows of a CVE, its hosts, and how large the texts of one row get.
-	CountCveAffected(ctx context.Context, cveID string) (CountCveAffectedRow, error)
+	CountCveAffected(ctx context.Context, arg CountCveAffectedParams) (CountCveAffectedRow, error)
 	CountCveHosts(ctx context.Context) (int64, error)
 	CountDefaultPolicyGovernedHosts(ctx context.Context) (CountDefaultPolicyGovernedHostsRow, error)
 	CountDeprecatedHostsByPackageIDs(ctx context.Context, packageIds []string) ([]CountDeprecatedHostsByPackageIDsRow, error)
@@ -300,7 +300,6 @@ type Querier interface {
 	CountVolumesByHostID(ctx context.Context, hostID string) (int32, error)
 	CountVulnLookupsThisMonth(ctx context.Context) (int64, error)
 	CountVulnScannedHosts(ctx context.Context) (int64, error)
-	CountVulnScans(ctx context.Context, hostID *string) (int64, error)
 	// Counts pending Windows Updates for a host (for dashboard/stats).
 	CountWindowsUpdatesByHostID(ctx context.Context, hostID string) (CountWindowsUpdatesByHostIDRow, error)
 	CreateAlert(ctx context.Context, arg CreateAlertParams) (Alert, error)

@@ -3,6 +3,7 @@ import RebootHostsModal from "../../components/reboot/RebootHostsModal";
 import { useAuth } from "../../contexts/AuthContext";
 import { useClientMode } from "../msp/useClientMode";
 import PatchActionWizard from "./PatchActionWizard";
+import PatchLimitDialog from "./PatchLimitDialog";
 import { usePatchTargets } from "./patchTarget";
 
 export const useVulnActions = () => {
@@ -28,7 +29,15 @@ export const useVulnActions = () => {
 			),
 		dialogs: (
 			<>
-				<PatchActionWizard target={target} onClose={() => setTarget(null)} />
+				{target?.tooMany?.length > 0 ? (
+					<PatchLimitDialog
+						target={target}
+						onClose={() => setTarget(null)}
+						onPatch={setTarget}
+					/>
+				) : (
+					<PatchActionWizard target={target} onClose={() => setTarget(null)} />
+				)}
 				<RebootHostsModal
 					isOpen={rebootHosts.length > 0}
 					onClose={() => setRebootHosts([])}

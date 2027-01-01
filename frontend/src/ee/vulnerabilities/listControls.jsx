@@ -153,6 +153,11 @@ export const HostScopeSelect = ({
 	);
 };
 
+export const hostScopeOf = (host_id, group_id) =>
+	host_id || group_id
+		? { host_id: host_id || undefined, group_id: group_id || undefined }
+		: undefined;
+
 export const useHostScope = (params) => {
 	const group = params.get("group_id");
 	const host = params.get("host_id");

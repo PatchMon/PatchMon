@@ -447,18 +447,22 @@ func (a *api) summary(w http.ResponseWriter, r *http.Request) {
 
 func (a *api) actions(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	hosts, ok := scopeHosts(w, r, a.d.DB.DB(ctx))
+	if !ok {
+		return
+	}
 	place := a.placeForActions(w, r)
 	if place == nil {
 		return
 	}
 	defer place.Done()
 	q := a.q(r)
-	sum, err := a.sumActions(ctx)
+	sum, err := a.sumActions(ctx, hosts)
 	if err != nil {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load vulnerabilities")
 		return
 	}
-	findings, err := actionFindings(ctx, a.d.DB.DB(ctx))
+	findings, err := actionFindings(ctx, a.d.DB.DB(ctx), hosts)
 	if err != nil {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load findings")
 		return
@@ -468,7 +472,7 @@ func (a *api) actions(w http.ResponseWriter, r *http.Request) {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load hosts")
 		return
 	}
-	items := sum.build(findings, states)
+	items := sum.build(findings, inScope(states, hosts))
 	if err := setKernelPackages(ctx, a.d.DB.DB(ctx), items); err != nil {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load pending updates")
 		return
@@ -489,7 +493,7 @@ func pageParams(r *http.Request, def int) (int, int) {
 }
 
 func pageOffset(page, size int) int32 {
-	return int32(min((page-1)*size, math.MaxInt32))
+	return int32(min(page-1, math.MaxInt32/size) * size)
 }
 
 func (a *api) listCVEs(w http.ResponseWriter, r *http.Request) {
@@ -497,7 +501,7 @@ func (a *api) listCVEs(w http.ResponseWriter, r *http.Request) {
 	page, size := pageParams(r, 50)
 	qs := r.URL.Query()
 	f := cveFilter{Severity: strings.ToLower(qs.Get("severity")), Status: strings.ToLower(strings.ReplaceAll(qs.Get("status"), " ", "")),
-		Search: strings.ToLower(strings.TrimSpace(qs.Get("search"))), Limit: size, Offset: (page - 1) * size, KEV: qs.Get("kev"),
+		Search: strings.ToLower(strings.TrimSpace(qs.Get("search"))), Limit: size, Offset: int(pageOffset(page, size)), KEV: qs.Get("kev"),
 		Package: qs.Get("package"), Exploit: qs.Get("exploit"), Exposed: qs.Get("exposed"), Sort: qs.Get("sort"), Order: qs.Get("order")}
 	if id := qs.Get("host_id"); id != "" {
 		f.Host = &id
@@ -540,6 +544,10 @@ func (a *api) getCVE(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	id := strings.ToUpper(chi.URLParam(r, "id"))
 	q := a.q(r)
+	hosts, ok := scopeHosts(w, r, a.d.DB.DB(ctx))
+	if !ok {
+		return
+	}
 	stored, err := q.GetVulnCveSize(ctx, id)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -577,7 +585,7 @@ func (a *api) getCVE(w http.ResponseWriter, r *http.Request) {
 		stored.TextBytes += int64(len(doc))
 	}
 	page, size := pageParams(r, 100)
-	n, err := q.CountCveAffected(ctx, id)
+	n, err := q.CountCveAffected(ctx, db.CountCveAffectedParams{CveID: id, HostIds: hosts})
 	place := handler.PlaceToRead(w, r, hostVulnSize*min(n.Total, int64(size))+textCopies*(stored.TextBytes+n.RowBytes*min(n.Total, int64(size))), err)
 	if place == nil {
 		return
@@ -588,10 +596,10 @@ func (a *api) getCVE(w http.ResponseWriter, r *http.Request) {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load CVE")
 		return
 	}
-	affected, err := q.ListCveAffected(ctx, db.ListCveAffectedParams{CveID: id, Lim: int32(size), Off: pageOffset(page, size)})
+	affected, err := q.ListCveAffected(ctx, db.ListCveAffectedParams{CveID: id, HostIds: hosts, Lim: int32(size), Off: pageOffset(page, size)})
 	var fixed []string
 	if err == nil {
-		fixed, err = q.ListCveFixedVersions(ctx, db.ListCveFixedVersionsParams{CveID: id, Lim: shownFixedVersions + 1})
+		fixed, err = q.ListCveFixedVersions(ctx, db.ListCveFixedVersionsParams{CveID: id, HostIds: hosts, Lim: shownFixedVersions + 1})
 	}
 	if err != nil {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load affected hosts")
@@ -912,7 +920,7 @@ func (a *api) listScans(w http.ResponseWriter, r *http.Request) {
 	qs := r.URL.Query()
 	page, size := pageParams(r, 50)
 	f := scanFilter{Search: strings.TrimSpace(qs.Get("search")), Status: qs.Get("status"), Trigger: qs.Get("trigger"),
-		Sort: qs.Get("sort"), Order: qs.Get("order"), Limit: size, Offset: (page - 1) * size}
+		Sort: qs.Get("sort"), Order: qs.Get("order"), Limit: size, Offset: int(pageOffset(page, size))}
 	if h := qs.Get("host_id"); h != "" {
 		f.Host = &h
 	}

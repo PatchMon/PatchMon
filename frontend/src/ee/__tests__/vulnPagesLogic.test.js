@@ -3,7 +3,7 @@ import { fillHeight } from "../../components/ui/FillView";
 import { fitColumns, pageNumbers } from "../../components/ui/FitTable";
 import { mergeColumns } from "../../hooks/useColumnChoice";
 import { rowsThatFit } from "../../hooks/useFitRows";
-import { actionRows, onHosts, viewOfKind } from "../vulnerabilities/actionRows";
+import { actionRows, viewOfKind } from "../vulnerabilities/actionRows";
 import {
 	fixLabel,
 	packageFixState,
@@ -133,17 +133,6 @@ describe("action rows", () => {
 		expect(rows[4].cves).toBeNull();
 	});
 
-	it("narrows rows to the chosen hosts", () => {
-		const rows = actionRows([
-			action("upgrade_package:x"),
-			action("upgrade_package:y", { hosts: [{ id: "b", hostname: "beta" }] }),
-		]);
-		const kept = onHosts(rows, new Set(["a"]));
-		expect(kept.map((r) => [r.name, r.hosts.map((h) => h.id)])).toEqual([
-			["x", ["a"]],
-		]);
-	});
-
 	it("understands the filters of older links", () => {
 		expect(viewOfKind("upgrade_package")).toBe("patch");
 		expect(viewOfKind("close_port")).toBe("network");
@@ -200,9 +189,18 @@ describe("what goes to the patch wizard", () => {
 			a: ["libssl3"],
 			b: ["linux-generic"],
 		});
-		const one = buildInstallTarget(installs, [rows[2]], "b");
-		expect(one.presetHosts.map((h) => h.id)).toEqual(["b"]);
-		expect(one.packageNames).toEqual(["linux-generic"]);
+	});
+
+	it("keeps a host out of the package list when one run cannot hold its packages", () => {
+		const many = (host, n) =>
+			Array.from({ length: n }, (_, i) => install(host, "openssl", `p${i}`));
+		const target = buildInstallTarget(
+			[...many("a", 101), ...many("b", 100)],
+			[],
+		);
+		expect(target.presetHosts.map((h) => h.id)).toEqual(["b"]);
+		expect(target.packageNames).toHaveLength(100);
+		expect(target.tooMany).toMatchObject([{ id: "a", packages: 101 }]);
 	});
 
 	it("leaves the quick review possible for one host", () => {

@@ -570,10 +570,10 @@ const ExposureTab = ({
 	const source = perHost && !hostsQ.error ? hostsQ : current;
 	const problem = scope.error && !scope.ids ? scope : source;
 	let state = null;
-	if (current?.isLoading || hostsQ.isLoading || scope.isLoading)
-		state = <LoadingBlock className="h-40" />;
-	else if (problem.error && !problem.data)
+	if (problem.error && (problem === scope || all.length === 0))
 		state = <ErrorPanel error={problem.error} onRetry={problem.refetch} />;
+	else if (!source.data || !findings || scope.isLoading)
+		state = <LoadingBlock className="h-40" />;
 	else if (all.length === 0)
 		state = (
 			<EmptyState

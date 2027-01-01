@@ -1414,7 +1414,7 @@ The **Vulnerabilities** page in the sidebar, next to Compliance, opens on its **
 
 - **Find an action**: use the buttons above the table (**Patch now**, **Restart needed**, **Fix not in your repos**, **No fix yet**, **Ports and firewall**, **Software to check**), search for an action, host, package or CVE, or filter by severity, host or host group. Click a column name to sort and the funnel next to it to filter. The address keeps your filters, so you can share or bookmark it.
 - **See the details**: click a line. A panel shows why it matters, the CVEs, the hosts with their installed version and their next patch window. The up and down arrow keys go through the list while the panel is open.
-- **Patch**: **Patch** opens the patch wizard for that line. Or tick several lines and choose **Patch selected**. Each host gets only the packages it needs. Patching needs the *Manage Patching* permission and keeps to your approval rules and patch windows.
+- **Patch**: **Patch** opens the patch wizard for that line. Or tick several lines and choose **Patch selected**. Each host gets only the packages it needs, and with a filter by host or group only the hosts of that filter are patched. One run can install at most 100 chosen packages: for a host that needs more, PatchMon says so first and offers to install all of its pending updates instead. Patching needs the *Manage Patching* permission and keeps to your approval rules and patch windows.
 - **Reboot**: for installed updates that are not in use yet. It needs the *Reboot Hosts* permission.
 - **Columns** chooses which columns the table shows, in which order. Your browser remembers it.
 

@@ -2,6 +2,7 @@ import api from "../../utils/api";
 import { withFixState } from "./fixState";
 
 const BASE = "/vulnerabilities";
+const NAMES_PER_REQUEST = 40;
 
 export const asItems = (data) => {
 	if (Array.isArray(data)) return data;
@@ -94,35 +95,51 @@ export const normaliseHostView = (data) => {
 
 export const vulnAPI = {
 	getSummary: () => api.get(`${BASE}/summary`).then((res) => res.data),
-	getActions: () => api.get(`${BASE}/actions`).then((res) => asItems(res.data)),
+	getActions: (scope = {}) =>
+		api
+			.get(`${BASE}/actions`, { params: clean(scope) })
+			.then((res) => asItems(res.data)),
 	getCves: (params = {}) =>
 		api.get(`${BASE}/cves`, { params: clean(params) }).then((res) => ({
 			...res.data,
 			items: asItems(res.data).map(normaliseCveRow),
 		})),
-	getCve: (id, { full = false, page, page_size } = {}) =>
+	getCve: (id, { full = false, page, page_size, ...scope } = {}) =>
 		api
 			.get(`${BASE}/cves/${encodeURIComponent(id)}`, {
-				params: clean({ full: full ? 1 : undefined, page, page_size }),
+				params: clean({
+					...scope,
+					full: full ? 1 : undefined,
+					page,
+					page_size,
+				}),
 			})
 			.then((res) => normaliseCveDetail(res.data)),
-	getAllAffected: async (id) => {
+	getAllAffected: async (id, scope = {}) => {
 		const all = [];
 		let total;
 		for (let page = 1; ; page++) {
-			const data = await vulnAPI.getCve(id, { page, page_size: 500 });
+			const data = await vulnAPI.getCve(id, {
+				...scope,
+				page,
+				page_size: 500,
+			});
 			all.push(...data.affected);
 			total = data.total ?? all.length;
 			if (data.affected.length === 0 || all.length >= total) return all;
 		}
 	},
-	getInstalls: (names) =>
-		api
-			.get(`${BASE}/installs`, {
-				params: names?.length ? { name: names } : undefined,
+	getInstalls: async (names) => {
+		const all = [];
+		for (let i = 0; i < names.length; i += NAMES_PER_REQUEST) {
+			const { data } = await api.get(`${BASE}/installs`, {
+				params: { name: names.slice(i, i + NAMES_PER_REQUEST) },
 				paramsSerializer: { indexes: null },
-			})
-			.then((res) => asItems(res.data).map(withFixState)),
+			});
+			all.push(...asItems(data).map(withFixState));
+		}
+		return all;
+	},
 	getPackages: () =>
 		api.get(`${BASE}/packages`).then((res) => asItems(res.data)),
 	getHosts: () =>
@@ -197,9 +214,16 @@ export const vulnKeys = {
 	all: [VULN_KEY],
 	summary: [VULN_KEY, "summary"],
 	actions: [VULN_KEY, "actions"],
+	scopedActions: (scope) => [VULN_KEY, "actions", scope],
 	cves: (params) => [VULN_KEY, "cves", params],
-	cve: (id, full) => [VULN_KEY, "cve", id, full ? "full" : "stored"],
-	cveMore: (id) => [VULN_KEY, "cve", id, "more"],
+	cve: (id, full, scope = {}) => [
+		VULN_KEY,
+		"cve",
+		id,
+		full ? "full" : "stored",
+		scope,
+	],
+	cveMore: (id, scope = {}) => [VULN_KEY, "cve", id, "more", scope],
 	installs: (names) => [VULN_KEY, "installs", names],
 	packages: [VULN_KEY, "packages"],
 	hosts: [VULN_KEY, "hosts"],

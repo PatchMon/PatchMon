@@ -7,7 +7,10 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/handler"
 )
 
-const installSize = 800
+const (
+	installSize     = 800
+	maxInstallNames = 100
+)
 
 // install is one vulnerable package on one host.
 type install struct {
@@ -22,15 +25,15 @@ type install struct {
 	CVEs      int     `json:"cves"`
 }
 
-// listInstalls handles GET /vulnerabilities/installs: which host has which vulnerable package, for the names asked for or for all.
+// listInstalls handles GET /vulnerabilities/installs: which host has which vulnerable package, for the names asked for.
 func (a *api) listInstalls(w http.ResponseWriter, r *http.Request) {
 	ctx, d := r.Context(), a.d.DB.DB(r.Context())
 	names := r.URL.Query()["name"]
-	if strings.Contains(strings.Join(names, ""), "\x00") {
-		handler.JSON(w, http.StatusOK, map[string]any{"items": []install{}})
+	if len(names) == 0 || len(names) > maxInstallNames || strings.Contains(strings.Join(names, ""), "\x00") {
+		handler.Error(w, http.StatusBadRequest, "Name between 1 and 100 packages")
 		return
 	}
-	const some = ` WHERE ($1::text[] IS NULL OR ` + packageKeySQL + ` = ANY($1))`
+	const some = ` WHERE ` + packageKeySQL + ` = ANY($1::text[])`
 	var rows, text int64
 	err := d.RawQueryRow(ctx, `SELECT COUNT(*), COALESCE(SUM(octet_length(package_name) + octet_length(source_package) + octet_length(installed_version) + COALESCE(octet_length(candidate_version), 0)), 0)::bigint
 		FROM (SELECT DISTINCT host_id, package_name, source_package, source, installed_version, candidate_version FROM host_vulnerabilities`+some+`) p`, names).Scan(&rows, &text)

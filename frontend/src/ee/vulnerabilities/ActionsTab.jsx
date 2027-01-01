@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query";
 import { CheckCircle, ScanSearch, Search, Wrench } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import { useGlassSegmented } from "../../components/glass/useGlassSegmented";
@@ -13,7 +14,6 @@ import {
 	actionRows,
 	hostsLabel,
 	matchesSearch,
-	onHosts,
 	viewOfKind,
 } from "./actionRows";
 import { FIX_STATES, fixLabel } from "./fixState";
@@ -21,11 +21,11 @@ import {
 	ClearFilters,
 	ColumnsButton,
 	HostScopeSelect,
+	hostScopeOf,
 	listFilter,
 	SeveritySelect,
 	severityFilter,
 	toggleKeys,
-	useHostScope,
 } from "./listControls";
 import { usePanelSteps } from "./SidePanel";
 import {
@@ -41,6 +41,7 @@ import {
 import { sortRows } from "./sortable";
 import { useListParams } from "./useListParams";
 import { useNothingChecked, useVulnCoverage } from "./useVulnCoverage";
+import { vulnAPI, vulnKeys } from "./vulnApi";
 import { planImpact } from "./vulnUtils";
 
 const ASCENDING = ["action", "type", "fix"];
@@ -177,10 +178,10 @@ const ActionMobileCard = ({ row, select, action, onOpen }) => (
 );
 
 const ActionsTab = ({
-	actions,
-	isLoading,
-	error,
-	refetch,
+	actions: fleetActions,
+	isLoading: fleetLoading,
+	error: fleetError,
+	refetch: refetchFleet,
 	todo,
 	onViewCve,
 	onViewCves,
@@ -192,20 +193,25 @@ const ActionsTab = ({
 	const pageSize = useTableRows(areaRef);
 	const coverage = useVulnCoverage();
 	const nothingChecked = useNothingChecked();
-	const scope = useHostScope(params);
+	const scope = hostScopeOf(params.get("host_id"), params.get("group_id"));
+	const scopedQ = useQuery({
+		queryKey: vulnKeys.scopedActions(scope),
+		queryFn: () => vulnAPI.getActions(scope),
+		enabled: Boolean(scope),
+	});
+	const actions = scope ? scopedQ.data : fleetActions;
+	const isLoading = scope ? scopedQ.isLoading : fleetLoading;
+	const error = scope ? scopedQ.error : fleetError;
+	const refetch = scope ? scopedQ.refetch : refetchFleet;
 	const view = viewOfKind(params.get("kind"));
 	const seg = useGlassSegmented([view]);
 
 	const rows = useMemo(() => actionRows(actions), [actions]);
-	const inScope = useMemo(
-		() => (scope.ids ? onHosts(rows, scope.ids) : rows),
-		[rows, scope.ids],
-	);
 	const counts = useMemo(() => {
 		const n = {};
-		for (const r of inScope) n[r.view] = (n[r.view] || 0) + 1;
+		for (const r of rows) n[r.view] = (n[r.view] || 0) + 1;
 		return n;
-	}, [inScope]);
+	}, [rows]);
 
 	const severity = params.get("severity");
 	const type = params.get("type");
@@ -215,7 +221,7 @@ const ActionsTab = ({
 	const sortOrder = params.sort?.order;
 	const filtered = useMemo(() => {
 		const has = (value, list) => !list || list.split(",").includes(value ?? "");
-		const kept = inScope.filter(
+		const kept = rows.filter(
 			(r) =>
 				(view === "all" || r.view === view) &&
 				has(r.severity, severity) &&
@@ -225,12 +231,12 @@ const ActionsTab = ({
 		);
 		const by = ACTION_SORTS[sortField];
 		return by ? sortRows(kept, by, sortOrder) : kept;
-	}, [inScope, view, severity, type, fix, q, sortField, sortOrder]);
+	}, [rows, view, severity, type, fix, q, sortField, sortOrder]);
 
 	const size = pageSize || 1;
 	const pages = Math.max(1, Math.ceil(filtered.length / size));
 	const shown = filtered.slice((params.page - 1) * size, params.page * size);
-	const openRow = inScope.find((r) => r.id === params.get("action"));
+	const openRow = rows.find((r) => r.id === params.get("action"));
 	const open = (id) => params.openPanel("action", id);
 
 	usePanelSteps({
@@ -272,18 +278,10 @@ const ActionsTab = ({
 		: undefined;
 
 	let state = null;
-	if (isLoading || scope.isLoading) state = <LoadingBlock />;
-	else if (error && !actions)
+	if (error && rows.length === 0)
 		state = <ErrorPanel error={error} onRetry={refetch} />;
-	else if (scope.error && !scope.ids)
-		state = (
-			<ErrorPanel
-				error={scope.error}
-				onRetry={scope.refetch}
-				title="Could not load the hosts of this group"
-			/>
-		);
-	else if (rows.length === 0)
+	else if (isLoading || !actions) state = <LoadingBlock />;
+	else if (rows.length === 0 && !scope)
 		state = (
 			<EmptyState
 				icon={nothingChecked ? ScanSearch : CheckCircle}
@@ -304,7 +302,7 @@ const ActionsTab = ({
 
 	return (
 		<>
-			{rows.length > 0 && (
+			{(rows.length > 0 || scope) && (
 				<div className="card flex-shrink-0 px-3 py-2.5 flex flex-col gap-2.5">
 					<div className="flex items-center gap-2">
 						<div
@@ -316,7 +314,7 @@ const ActionsTab = ({
 							<Chip
 								active={view === "all"}
 								onClick={() => params.set({ kind: null })}
-								count={inScope.length}
+								count={rows.length}
 							>
 								All
 							</Chip>
@@ -417,8 +415,9 @@ const ActionsTab = ({
 						open(null);
 						todo.reboot(r);
 					}}
+					scope={scope}
 					onOpenCve={onViewCve}
-					onViewCves={onViewCves}
+					onViewCves={(name) => onViewCves(name, scope)}
 				/>
 			)}
 		</>

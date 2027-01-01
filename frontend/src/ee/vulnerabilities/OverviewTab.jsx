@@ -69,15 +69,15 @@ export const WhatToDoNext = ({
 				}
 			/>
 			<div ref={areaRef} className="-mt-2 min-h-0 flex-1 lg:overflow-hidden">
-				{isLoading ? (
-					<LoadingBlock className="h-40" />
-				) : error && !rows ? (
+				{error && !rows?.length ? (
 					<ErrorPanel
 						error={error}
 						onRetry={onRetry}
 						title="Could not load the action plan"
 					/>
-				) : !rows?.length ? (
+				) : isLoading || !rows ? (
+					<LoadingBlock className="h-40" />
+				) : rows.length === 0 ? (
 					<div
 						className={`flex items-center gap-3 rounded-lg border p-4 ${
 							known

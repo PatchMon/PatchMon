@@ -390,8 +390,7 @@ const HostsTab = ({ canManage, onScan, scanning, onViewHostCves }) => {
 	const filtersActive = FILTERS.some((k) => params.get(k));
 
 	let state = null;
-	if (isLoading || scope.isLoading) state = <LoadingBlock />;
-	else if (error && !data)
+	if (error && !data?.length)
 		state = <ErrorPanel error={error} onRetry={refetch} />;
 	else if (scope.error && !scope.ids)
 		state = (
@@ -401,7 +400,8 @@ const HostsTab = ({ canManage, onScan, scanning, onViewHostCves }) => {
 				title="Could not load the hosts of this group"
 			/>
 		);
-	else if ((data || []).length === 0)
+	else if (isLoading || !data || scope.isLoading) state = <LoadingBlock />;
+	else if (data.length === 0)
 		state = (
 			<EmptyState icon={Server} title="No hosts scanned yet">
 				Hosts appear here after their first vulnerability scan.

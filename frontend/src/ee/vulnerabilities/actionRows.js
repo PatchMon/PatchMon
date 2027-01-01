@@ -141,19 +141,12 @@ export const actionRow = (action, rank) => {
 		packages: actionPackageNames(action),
 		hosts,
 		hostCount: hosts.length,
-		fleetHosts: hosts.length,
 		canPatch: canPatchAction(action),
 	};
 };
 
 export const actionRows = (actions) =>
 	sortActions(actions).map((a, i) => actionRow(a, i + 1));
-
-export const onHosts = (rows, ids) =>
-	rows.flatMap((row) => {
-		const hosts = row.hosts.filter((h) => ids.has(h.id));
-		return hosts.length ? [{ ...row, hosts, hostCount: hosts.length }] : [];
-	});
 
 export const matchesSearch = (row, q) =>
 	!q ||

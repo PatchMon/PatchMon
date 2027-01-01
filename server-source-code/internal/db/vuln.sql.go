@@ -103,7 +103,13 @@ SELECT COUNT(*) AS total, COUNT(DISTINCT hv.host_id) AS hosts, COUNT(DISTINCT hv
 FROM host_vulnerabilities hv
 JOIN hosts h ON h.id = hv.host_id
 WHERE hv.cve_id = $1
+  AND ($2::text[] IS NULL OR hv.host_id = ANY($2::text[]))
 `
+
+type CountCveAffectedParams struct {
+	CveID   string   `json:"cve_id"`
+	HostIds []string `json:"host_ids"`
+}
 
 type CountCveAffectedRow struct {
 	Total        int64 `json:"total"`
@@ -113,8 +119,8 @@ type CountCveAffectedRow struct {
 }
 
 // All rows of a CVE, its hosts, and how large the texts of one row get.
-func (q *Queries) CountCveAffected(ctx context.Context, cveID string) (CountCveAffectedRow, error) {
-	row := q.db.QueryRow(ctx, countCveAffected, cveID)
+func (q *Queries) CountCveAffected(ctx context.Context, arg CountCveAffectedParams) (CountCveAffectedRow, error) {
+	row := q.db.QueryRow(ctx, countCveAffected, arg.CveID, arg.HostIds)
 	var i CountCveAffectedRow
 	err := row.Scan(
 		&i.Total,
@@ -177,18 +183,6 @@ SELECT COUNT(*) FROM vuln_host_state
 
 func (q *Queries) CountVulnScannedHosts(ctx context.Context) (int64, error) {
 	row := q.db.QueryRow(ctx, countVulnScannedHosts)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
-const countVulnScans = `-- name: CountVulnScans :one
-SELECT COUNT(*) FROM vuln_scans
-WHERE ($1::text IS NULL OR host_id = $1::text)
-`
-
-func (q *Queries) CountVulnScans(ctx context.Context, hostID *string) (int64, error) {
-	row := q.db.QueryRow(ctx, countVulnScans, hostID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -646,14 +640,16 @@ SELECT hv.host_id, h.friendly_name AS hostname, hv.package_name, hv.source_packa
 FROM host_vulnerabilities hv
 JOIN hosts h ON h.id = hv.host_id
 WHERE hv.cve_id = $1
+  AND ($2::text[] IS NULL OR hv.host_id = ANY($2::text[]))
 ORDER BY h.friendly_name, hv.package_name, hv.host_id, hv.source_package
-LIMIT $3 OFFSET $2
+LIMIT $4 OFFSET $3
 `
 
 type ListCveAffectedParams struct {
-	CveID string `json:"cve_id"`
-	Off   int32  `json:"off"`
-	Lim   int32  `json:"lim"`
+	CveID   string   `json:"cve_id"`
+	HostIds []string `json:"host_ids"`
+	Off     int32    `json:"off"`
+	Lim     int32    `json:"lim"`
 }
 
 type ListCveAffectedRow struct {
@@ -670,7 +666,12 @@ type ListCveAffectedRow struct {
 }
 
 func (q *Queries) ListCveAffected(ctx context.Context, arg ListCveAffectedParams) ([]ListCveAffectedRow, error) {
-	rows, err := q.db.Query(ctx, listCveAffected, arg.CveID, arg.Off, arg.Lim)
+	rows, err := q.db.Query(ctx, listCveAffected,
+		arg.CveID,
+		arg.HostIds,
+		arg.Off,
+		arg.Lim,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -701,16 +702,19 @@ func (q *Queries) ListCveAffected(ctx context.Context, arg ListCveAffectedParams
 }
 
 const listCveFixedVersions = `-- name: ListCveFixedVersions :many
-SELECT DISTINCT fixed_version::text AS fixed_version FROM host_vulnerabilities WHERE cve_id = $1 AND fixed_version <> '' ORDER BY 1 LIMIT $2
+SELECT DISTINCT fixed_version::text AS fixed_version FROM host_vulnerabilities hv WHERE cve_id = $1 AND fixed_version <> ''
+  AND ($2::text[] IS NULL OR hv.host_id = ANY($2::text[]))
+ORDER BY 1 LIMIT $3
 `
 
 type ListCveFixedVersionsParams struct {
-	CveID string `json:"cve_id"`
-	Lim   int32  `json:"lim"`
+	CveID   string   `json:"cve_id"`
+	HostIds []string `json:"host_ids"`
+	Lim     int32    `json:"lim"`
 }
 
 func (q *Queries) ListCveFixedVersions(ctx context.Context, arg ListCveFixedVersionsParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, listCveFixedVersions, arg.CveID, arg.Lim)
+	rows, err := q.db.Query(ctx, listCveFixedVersions, arg.CveID, arg.HostIds, arg.Lim)
 	if err != nil {
 		return nil, err
 	}

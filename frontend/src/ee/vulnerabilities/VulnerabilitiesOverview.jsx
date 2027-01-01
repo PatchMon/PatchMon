@@ -90,7 +90,7 @@ const VulnerabilitiesOverviewContent = () => {
 		);
 	}
 
-	if (summaryQ.error && !summaryQ.data) {
+	if (summaryQ.error && !(summaryQ.data?.totals?.cves > 0)) {
 		return (
 			<>
 				{header}

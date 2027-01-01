@@ -4,14 +4,13 @@ import { useMemo, useRef, useState } from "react";
 import LicenceLimitLink from "../../components/licence/LicenceLimitLink";
 import LoadingBlock from "../../components/ui/LoadingBlock";
 import { useAuth } from "../../contexts/AuthContext";
-import { vulnActionsQuery } from "../../queries/pageQueries";
 import { isProxmox } from "../../utils/proxmox";
 import { hostVulnCoverageSentence } from "../../utils/securityCoverage";
 import { clientVulnHost, hasFailedChecks } from "../msp/client/vulnScope";
 import { useClientMode } from "../msp/useClientMode";
 import { useWorkspacesOn } from "../msp/workspaces/useWorkspacesOn";
 import ActionPanel from "./ActionPanel";
-import { actionRows, onHosts } from "./actionRows";
+import { actionRows } from "./actionRows";
 import CveDrawer from "./CveDrawer";
 import HostVulnBoard from "./HostVulnBoard";
 import { EmptyState, ErrorPanel } from "./shared";
@@ -53,21 +52,6 @@ const KernelNote = ({ os }) =>
 			{KERNEL_NOTE}
 		</p>
 	) : null;
-
-export const cvesOnHost = (row, vulns) => {
-	if (row.cves === null || !row.name || row.isKernel) return row.cves;
-	const known = row.cveIds.length >= row.cves ? new Set(row.cveIds) : null;
-	const ids = new Set(
-		vulns
-			.filter(
-				(v) =>
-					(known ? known.has(v.cve_id) : v.status === row.fix) &&
-					(v.source_package === row.name || v.package === row.name),
-			)
-			.map((v) => v.cve_id),
-	);
-	return ids.size || row.cves;
-};
 
 const NoCves = ({ view }) => {
 	const host = view?.host || {};
@@ -118,25 +102,23 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 		enabled: Boolean(hostId),
 		select: clientMode ? clientVulnHost : undefined,
 	});
-	const actionsQ = useQuery({ ...vulnActionsQuery, enabled: !clientMode });
+	const scope = { host_id: hostId };
+	const actionsQ = useQuery({
+		queryKey: vulnKeys.scopedActions(scope),
+		queryFn: () => vulnAPI.getActions(scope),
+		enabled: !clientMode,
+	});
 
 	const scan = useVulnScan();
 
 	const host = data?.host || {};
 	const name = host.hostname || hostName || hostId;
 	const vulns = useMemo(() => sortVulns(data?.vulnerabilities || []), [data]);
-	const rows = useMemo(
-		() =>
-			onHosts(actionRows(actionsQ.data), new Set([hostId])).map((r) => ({
-				...r,
-				cves: cvesOnHost(r, vulns),
-			})),
-		[actionsQ.data, hostId, vulns],
-	);
+	const rows = useMemo(() => actionRows(actionsQ.data), [actionsQ.data]);
 
 	if (isLoading) return <LoadingBlock />;
 	const missing = error?.response?.status === 404;
-	if (error && !missing && !data) {
+	if (error && !missing && vulns.length === 0) {
 		return <ErrorPanel error={error} onRetry={refetch} />;
 	}
 
@@ -275,19 +257,21 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 						todo.reboot(r);
 					}}
 					onOpenCve={setCveId}
+					scope={scope}
 				/>
 			)}
 			<CveDrawer
 				key={cveId || "none"}
 				cveId={cveId}
 				onClose={() => setCveId(null)}
+				scope={scope}
 				canManage={canManage}
 				showAdvisory={!clientMode}
 				canPatch={todo.canPatch}
 				patching={todo.patching}
 				onPatch={(id) =>
 					todo.patchCve(id, {
-						hostId,
+						scope,
 						isWanted: () => openCveId.current === id,
 						onReady: () => setCveId(null),
 					})

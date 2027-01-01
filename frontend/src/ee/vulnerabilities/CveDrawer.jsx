@@ -75,20 +75,21 @@ const CveDrawer = ({
 	onPatch,
 	patching = false,
 	showAdvisory = true,
+	scope,
 }) => {
 	const queryClient = useQueryClient();
 	const [wantFull, setWantFull] = useState(false);
 
 	const stored = useQuery({
-		queryKey: vulnKeys.cve(cveId, false),
-		queryFn: () => vulnAPI.getCve(cveId),
+		queryKey: vulnKeys.cve(cveId, false, scope),
+		queryFn: () => vulnAPI.getCve(cveId, scope),
 		enabled: Boolean(cveId),
 	});
 	const full = useQuery({
-		queryKey: vulnKeys.cve(cveId, true),
+		queryKey: vulnKeys.cve(cveId, true, scope),
 		queryFn: async () => {
-			const data = await vulnAPI.getCve(cveId, { full: true });
-			queryClient.setQueryData(vulnKeys.cve(cveId, false), data);
+			const data = await vulnAPI.getCve(cveId, { ...scope, full: true });
+			queryClient.setQueryData(vulnKeys.cve(cveId, false, scope), data);
 			return data;
 		},
 		enabled: Boolean(cveId) && wantFull && !stored.data?.cve?.full,
@@ -97,8 +98,9 @@ const CveDrawer = ({
 	});
 
 	const more = useInfiniteQuery({
-		queryKey: vulnKeys.cveMore(cveId),
-		queryFn: ({ pageParam }) => vulnAPI.getCve(cveId, { page: pageParam }),
+		queryKey: vulnKeys.cveMore(cveId, scope),
+		queryFn: ({ pageParam }) =>
+			vulnAPI.getCve(cveId, { ...scope, page: pageParam }),
 		initialPageParam: 2,
 		getNextPageParam: (last) =>
 			last.page * last.page_size < last.total ? last.page + 1 : undefined,
@@ -221,6 +223,13 @@ const CveDrawer = ({
 						<h3 className="text-sm font-medium text-secondary-900 dark:text-white mb-2">
 							Affected hosts
 						</h3>
+						{scope && (
+							<p className="mb-2 text-sm text-secondary-500 dark:text-white/70">
+								{scope.host_id
+									? "Only the host you are looking at. Other hosts can have this CVE too."
+									: "Only hosts in the group you filter by. Other hosts can have this CVE too."}
+							</p>
+						)}
 						{affected.length === 0 ? (
 							<p className="text-sm text-secondary-500 dark:text-white/70">
 								No hosts are affected any more.

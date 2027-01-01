@@ -4,7 +4,7 @@ import { vulnActionsQuery } from "../../queries/pageQueries";
 import { actionRows } from "./actionRows";
 import { invalidateVulnData, vulnAPI } from "./vulnApi";
 
-const MAX_NAMES = 40;
+export const MAX_RUN_PACKAGES = 100;
 
 const keyOfInstall = (hostId, name) => JSON.stringify([hostId, name]);
 
@@ -20,18 +20,23 @@ const collect = () => {
 			hosts.set(host.id, entry);
 		},
 		target: () => {
-			const entries = [...hosts.values()];
+			const all = [...hosts.values()];
+			const entries = all.filter((e) => e.names.size <= MAX_RUN_PACKAGES);
+			const preset = ({ host: h }) => ({
+				id: h.id,
+				hostname: h.hostname,
+				friendly_name: h.hostname,
+			});
 			const packagesByHost = Object.fromEntries(
 				entries.map((e) => [e.host.id, [...e.names].sort()]),
 			);
 			return {
-				presetHosts: entries.map(({ host: h }) => ({
-					id: h.id,
-					hostname: h.hostname,
-					friendly_name: h.hostname,
-				})),
+				presetHosts: entries.map(preset),
 				packageNames: [...new Set(Object.values(packagesByHost).flat())].sort(),
 				packagesByHost: entries.length > 1 ? packagesByHost : undefined,
+				tooMany: all
+					.filter((e) => e.names.size > MAX_RUN_PACKAGES)
+					.map((e) => ({ ...preset(e), packages: e.names.size })),
 			};
 		},
 	};
@@ -60,11 +65,11 @@ export const buildPatchTarget = (rows, installs = null) => {
 };
 
 // The kernel is updated through the packages of its action, not through the package that is running.
-export const buildInstallTarget = (installs, kernelRows, hostId = null) => {
+export const buildInstallTarget = (installs, kernelRows) => {
 	const out = collect();
 	const kernelHosts = new Set();
 	for (const i of installs) {
-		if (!isOffered(i) || (hostId && i.host_id !== hostId)) continue;
+		if (!isOffered(i)) continue;
 		if (i.source === "package")
 			out.add({ id: i.host_id, hostname: i.hostname }, [i.package]);
 		if (i.source === "kernel") kernelHosts.add(i.host_id);
@@ -78,10 +83,7 @@ export const buildInstallTarget = (installs, kernelRows, hostId = null) => {
 };
 
 const needsInstalls = (rows) =>
-	rows.some((r) => !r.isKernel && r.fleetHosts !== 1);
-
-const installsOf = (names) =>
-	vulnAPI.getInstalls(names.length <= MAX_NAMES ? names : []);
+	rows.some((r) => !r.isKernel && r.hosts.length !== 1);
 
 export const usePatchTargets = (onPatch) => {
 	const toast = useToast();
@@ -99,7 +101,7 @@ export const usePatchTargets = (onPatch) => {
 		mutation.mutate(load, {
 			onSuccess: (target) => {
 				if (options?.isWanted?.() === false) return;
-				if (target.presetHosts.length > 0) {
+				if (target.presetHosts.length + target.tooMany.length > 0) {
 					options?.onReady?.();
 					onPatch(target);
 					return;
@@ -118,31 +120,20 @@ export const usePatchTargets = (onPatch) => {
 				if (!needsInstalls(rows)) return buildPatchTarget(rows);
 				return buildPatchTarget(
 					rows,
-					await installsOf([
+					await vulnAPI.getInstalls([
 						...new Set(rows.filter((r) => !r.isKernel).map((r) => r.name)),
 					]),
 				);
 			}),
-		patchPackages: (names, hostId) =>
+		patchPackages: (names) =>
 			start(async () => {
-				const wanted = new Set(names);
-				const installs = (await installsOf(names)).filter((i) =>
-					wanted.has(i.name),
-				);
-				return buildInstallTarget(
-					installs,
-					await kernelRowsFor(installs),
-					hostId,
-				);
+				const installs = await vulnAPI.getInstalls(names);
+				return buildInstallTarget(installs, await kernelRowsFor(installs));
 			}),
-		patchCve: (id, options) =>
+		patchCve: (id, { scope, ...options } = {}) =>
 			start(async () => {
-				const installs = await vulnAPI.getAllAffected(id);
-				return buildInstallTarget(
-					installs,
-					await kernelRowsFor(installs),
-					options?.hostId,
-				);
+				const installs = await vulnAPI.getAllAffected(id, scope);
+				return buildInstallTarget(installs, await kernelRowsFor(installs));
 			}, options),
 	};
 };

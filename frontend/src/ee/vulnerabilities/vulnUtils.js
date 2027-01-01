@@ -138,13 +138,6 @@ export const actionHosts = (action) =>
 		)
 		.filter((h) => h.id);
 
-export const actionPatchHosts = (action) =>
-	actionHosts(action).map((h) => ({
-		id: h.id,
-		hostname: h.hostname,
-		friendly_name: h.hostname,
-	}));
-
 export const canPatchAction = (action) =>
 	Boolean(action?.can_patch) &&
 	actionPackageNames(action).length > 0 &&

@@ -112,11 +112,11 @@ func vulnPackages(ctx context.Context, d *database.DB, limit *int) ([]*packageAg
 			COUNT(*) FILTER (WHERE confirmed AND c.severity = 'critical')::int AS critical, COUNT(*) FILTER (WHERE confirmed AND c.severity = 'high')::int,
 			COUNT(*) FILTER (WHERE confirmed AND c.severity = 'medium')::int, COUNT(*) FILTER (WHERE confirmed AND c.severity = 'low')::int,
 			COUNT(*) FILTER (WHERE confirmed AND c.kev)::int AS kev, COUNT(*) FILTER (WHERE fixable)::int, COUNT(*) FILTER (WHERE no_fix AND NOT fixable)::int,
-			COUNT(*) FILTER (WHERE NOT confirmed)::int, COALESCE(MAX(`+severityRankSQL+`) FILTER (WHERE confirmed), 0)
+			COUNT(*) FILTER (WHERE NOT confirmed)::int, COALESCE(MAX(`+severityRankSQL+`) FILTER (WHERE confirmed), 0), bool_or(can_patch)
 		FROM (SELECT `+packageKeySQL+` AS name, cve_id, bool_or(status <> 'unconfirmed') AS confirmed, bool_or(status IN ('fixable', 'reboot_required')) AS fixable,
-			bool_or(status = 'no_fix') AS no_fix FROM host_vulnerabilities GROUP BY 1, 2) v
+			bool_or(status = 'no_fix') AS no_fix, bool_or(status = 'fixable' AND source IN ('package', 'kernel')) AS can_patch FROM host_vulnerabilities GROUP BY 1, 2) v
 		LEFT JOIN vuln_cves c ON c.id = v.cve_id GROUP BY 1 ORDER BY kev DESC, critical DESC, cves DESC, v.name COLLATE "C" LIMIT $1`,
-		[]any{limit}, []any{&p.Name, &p.CVEs, &p.Critical, &p.High, &p.Medium, &p.Low, &p.KEV, &p.Fixable, &p.NoFix, &p.Unconfirmed, &rank}, func() {
+		[]any{limit}, []any{&p.Name, &p.CVEs, &p.Critical, &p.High, &p.Medium, &p.Low, &p.KEV, &p.Fixable, &p.NoFix, &p.Unconfirmed, &rank, &p.CanPatch}, func() {
 			row := p
 			row.MaxSeverity, row.Binaries = severityByRank[rank], []string{}
 			out, by[row.Name] = append(out, &row), &row
@@ -362,8 +362,8 @@ func (a *api) placeForActions(w http.ResponseWriter, r *http.Request) *handler.R
 	return handler.PlaceToRead(w, r, hostStateSize*hosts+actionSize*groups+actionCVESize*cves+hostRefSize*refs+findingSize*findings+textCopies*(text+findingText), err)
 }
 
-// sumActions adds up the vulnerabilities of all hosts by what to do about them.
-func (a *api) sumActions(ctx context.Context) (*actionSum, error) {
+// sumActions adds up the vulnerabilities of hosts, or of every host for nil, by what to do about them.
+func (a *api) sumActions(ctx context.Context, hosts []string) (*actionSum, error) {
 	d, sum := a.d.DB.DB(ctx), newActionSum()
 	facts, known := map[string]*cveFacts{}, map[cveFacts]*cveFacts{}
 	var id string
@@ -380,8 +380,8 @@ func (a *api) sumActions(ctx context.Context) (*actionSum, error) {
 	}
 	var g vulnGroup
 	if err := eachRow(ctx, d, `SELECT cve_id, package_name, source_package, fixed_version, candidate_version, source, status, bool_or(exposed) FROM host_vulnerabilities
-		GROUP BY 1, 2, 3, 4, 5, 6, 7 ORDER BY 1, 2, 3, 4, 5, 6, 7`,
-		nil, []any{&g.CveID, &g.PackageName, &g.SourcePackage, &g.FixedVersion, &g.CandidateVersion, &g.Source, &g.Status, &g.Exposed}, func() {
+		WHERE $1::text[] IS NULL OR host_id = ANY($1) GROUP BY 1, 2, 3, 4, 5, 6, 7 ORDER BY 1, 2, 3, 4, 5, 6, 7`,
+		[]any{hosts}, []any{&g.CveID, &g.PackageName, &g.SourcePackage, &g.FixedVersion, &g.CandidateVersion, &g.Source, &g.Status, &g.Exposed}, func() {
 			if g.cve = facts[g.CveID]; g.cve == nil {
 				g.cve = unknownCVE
 			}
@@ -398,8 +398,9 @@ func (a *api) sumActions(ctx context.Context) (*actionSum, error) {
 	// Only what actionSum.group looks at.
 	err = eachRow(ctx, d, `SELECT DISTINCT hv.host_id, hv.source, hv.status,
 		CASE WHEN hv.source_package <> '' AND hv.source IN ('package', 'kernel') OR hv.source IN ('unmanaged', 'website') THEN '' ELSE hv.package_name END,
-		hv.source_package, CASE WHEN hv.source = 'kernel' THEN hv.candidate_version END, hv.status = 'no_fix' AND COALESCE(c.severity, '') IN ('critical', 'high') FROM host_vulnerabilities hv LEFT JOIN vuln_cves c ON c.id = hv.cve_id`,
-		nil, []any{&id, &g.Source, &g.Status, &g.PackageName, &g.SourcePackage, &g.CandidateVersion, &serious}, func() {
+		hv.source_package, CASE WHEN hv.source = 'kernel' THEN hv.candidate_version END, hv.status = 'no_fix' AND COALESCE(c.severity, '') IN ('critical', 'high') FROM host_vulnerabilities hv LEFT JOIN vuln_cves c ON c.id = hv.cve_id
+		WHERE $1::text[] IS NULL OR hv.host_id = ANY($1)`,
+		[]any{hosts}, []any{&id, &g.Source, &g.Status, &g.PackageName, &g.SourcePackage, &g.CandidateVersion, &serious}, func() {
 			if g.cve = low; serious {
 				g.cve = high
 			}
@@ -411,12 +412,13 @@ func (a *api) sumActions(ctx context.Context) (*actionSum, error) {
 }
 
 // actionFindings reads the findings in the order of ListFindings, without their data.
-func actionFindings(ctx context.Context, d *database.DB) ([]db.ListFindingsRow, error) {
+func actionFindings(ctx context.Context, d *database.DB, hosts []string) ([]db.ListFindingsRow, error) {
 	var out []db.ListFindingsRow
 	var f db.ListFindingsRow
 	err := eachRow(ctx, d, `SELECT f.host_id, h.friendly_name, f.kind, f.ref, f.severity, f.title, f.detail FROM host_security_findings f JOIN hosts h ON h.id = f.host_id
+		WHERE $1::text[] IS NULL OR f.host_id = ANY($1)
 		ORDER BY CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END, h.friendly_name, f.kind, f.ref, f.host_id`,
-		nil, []any{&f.HostID, &f.Hostname, &f.Kind, &f.Ref, &f.Severity, &f.Title, &f.Detail}, func() { out = append(out, f) })
+		[]any{hosts}, []any{&f.HostID, &f.Hostname, &f.Kind, &f.Ref, &f.Severity, &f.Title, &f.Detail}, func() { out = append(out, f) })
 	return out, err
 }
 

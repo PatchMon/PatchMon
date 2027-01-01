@@ -25,6 +25,7 @@ import CveDrawer from "./CveDrawer";
 import CvesTab from "./CvesTab";
 import ExposureTab from "./ExposureTab";
 import HostsTab from "./HostsTab";
+import { hostScopeOf } from "./listControls";
 import PackagesTab from "./PackagesTab";
 import ScansTab from "./ScansTab";
 import { ErrorPanel } from "./shared";
@@ -88,6 +89,8 @@ const VulnerabilitiesPage = () => {
 	const openCve = (id) => setParam("cve", id);
 	const closeCve = () => setParam("cve", null);
 	const cveId = sp.get("cve");
+	const scope = hostScopeOf(sp.get("host_id"), sp.get("group_id"));
+	const patchCve = (id, options) => todo.patchCve(id, { scope, ...options });
 	const openCveId = useRef(cveId);
 	openCveId.current = cveId;
 
@@ -149,11 +152,12 @@ const VulnerabilitiesPage = () => {
 				key={cveId || "none"}
 				cveId={cveId}
 				onClose={closeCve}
+				scope={scope}
 				canManage={canManage}
 				canPatch={todo.canPatch}
 				patching={todo.patching}
 				onPatch={(id) =>
-					todo.patchCve(id, {
+					patchCve(id, {
 						isWanted: () => openCveId.current === id,
 						onReady: () => closeCve(),
 					})
@@ -172,7 +176,7 @@ const VulnerabilitiesPage = () => {
 		);
 	}
 
-	if (summaryQ.error && !summaryQ.data) {
+	if (summaryQ.error && !totals.hosts_total) {
 		return (
 			<>
 				{header}
@@ -211,7 +215,9 @@ const VulnerabilitiesPage = () => {
 					refetch={actionsQ.refetch}
 					todo={todo}
 					onViewCve={openCve}
-					onViewCves={(name) => goTo("cves", { package: name })}
+					onViewCves={(name, where) =>
+						goTo("cves", { package: name, ...where })
+					}
 				/>
 			)}
 
@@ -219,7 +225,7 @@ const VulnerabilitiesPage = () => {
 				<CvesTab
 					onOpenCve={openCve}
 					hostName={hostName}
-					onPatchCve={todo.canPatch ? todo.patchCve : undefined}
+					onPatchCve={todo.canPatch ? patchCve : undefined}
 					patching={todo.patching}
 				/>
 			)}
@@ -238,7 +244,10 @@ const VulnerabilitiesPage = () => {
 					onScan={runScan}
 					scanning={scan.isPending}
 					onViewHostCves={(h, severity) =>
-						goTo("cves", { host_id: h.host_id, severity })
+						goTo("cves", {
+							host_id: h.host_id,
+							...(severity === "kev" ? { kev: "1" } : { severity }),
+						})
 					}
 				/>
 			)}
