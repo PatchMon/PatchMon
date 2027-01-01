@@ -540,6 +540,11 @@ type Host struct {
 	ComplianceScannerStatus      []byte             `json:"compliance_scanner_status"`
 	ComplianceScannerUpdatedAt   pgtype.Timestamp   `json:"compliance_scanner_updated_at"`
 	ComplianceDefaultProfileID   *string            `json:"compliance_default_profile_id"`
+	ComplianceIntervalSent       *int32             `json:"compliance_interval_sent"`
+	ComplianceIntervalSentAt     pgtype.Timestamptz `json:"compliance_interval_sent_at"`
+	ComplianceIntervalRecheckAt  pgtype.Timestamptz `json:"compliance_interval_recheck_at"`
+	ComplianceIntervalSendingAt  pgtype.Timestamptz `json:"compliance_interval_sending_at"`
+	ComplianceIntervalResent     *int32             `json:"compliance_interval_resent"`
 	HostDownAlertsEnabled        *bool              `json:"host_down_alerts_enabled"`
 	ExpectedPlatform             *string            `json:"expected_platform"`
 	PackageManager               *string            `json:"package_manager"`

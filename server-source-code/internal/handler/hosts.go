@@ -57,6 +57,13 @@ type HostsHandler struct {
 	loopNotes         *CoordinationLoopNotifier
 	rebootAvail       *RebootAvailability
 	rdb               *redis.Client
+	scans             *ScanIntervals
+}
+
+// WithScanIntervals makes Apply on one host also send its compliance scan interval.
+func (h *HostsHandler) WithScanIntervals(s *ScanIntervals) *HostsHandler {
+	h.scans = s
+	return h
 }
 
 // WithCoordinationLoops records when a group membership change puts hosts in a loop of after rules.
@@ -345,22 +352,16 @@ func (h *HostsHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	complianceEnabled := false
-	complianceOnDemandOnly := true
-	if req.ComplianceEnabled != nil {
-		complianceEnabled = *req.ComplianceEnabled
-		complianceOnDemandOnly = !complianceEnabled
-	}
-	s, _ := h.settings.GetFirst(r.Context())
-	if s != nil && s.DefaultComplianceMode == "enabled" {
-		complianceOnDemandOnly = false
+	start := policy.NewHostCompliance{Mode: "off", Chosen: req.ComplianceEnabled != nil}
+	if start.Chosen && *req.ComplianceEnabled {
+		start.Mode = "scheduled"
 	}
 
 	machineID := "pending-" + uuid.New().String()
 	host := newPendingHost(req.FriendlyName, machineID, apiID, apiKeyHash)
 	host.DockerEnabled = req.DockerEnabled != nil && *req.DockerEnabled
-	host.ComplianceEnabled = complianceEnabled
-	host.ComplianceOnDemandOnly = complianceOnDemandOnly
+	host.ComplianceEnabled = start.Mode == "scheduled"
+	host.ComplianceOnDemandOnly = !host.ComplianceEnabled
 	host.ExpectedPlatform = req.ExpectedPlatform
 	host.EnrolmentTokenID, _ = apiscope.CredentialOf(r.Context())
 	if host.ID == "" {
@@ -401,8 +402,14 @@ func (h *HostsHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if _, err := policy.SyncHosts(r.Context(), h.db.DB(r.Context()), []string{host.ID}); err != nil {
-		slog.Warn("create host: could not write the policy's integrations as pending config", "host_id", host.ID, "error", err)
+	override, err := policy.SettleNewHost(r.Context(), h.db.DB(r.Context()), host.ID, start)
+	if err == nil && override != nil {
+		actor, _ := r.Context().Value(middleware.UserIDKey).(string)
+		h.recordAudit(r.Context(), newAuditEntry(r, auditEventHostOverrideSet, actor, "", true, map[string]any{"host_id": host.ID,
+			"settings_before": settingsJSON(nil), "settings_after": settingsJSON(override)}))
+	}
+	if err != nil {
+		slog.Warn("create host: could not give the host its policy's integrations", "host_id", host.ID, "error", err)
 	}
 	if len(req.HostGroupIds) > 0 {
 		h.noteLoops(r, req.HostGroupIds)
@@ -1889,10 +1896,28 @@ func (h *HostsHandler) ApplyPendingConfig(w http.ResponseWriter, r *http.Request
 		Error(w, http.StatusNotFound, "Host not found")
 		return
 	}
+	interval, err := h.scans.Apply(r.Context(), host.ID, host.ApiID)
+	if err != nil {
+		slog.Warn("apply-pending-config: scan interval not sent", "host_id", hostID, "error", err)
+	}
 	outcome, installQueued, busy, err := h.applyPending(r.Context(), host, applyOpts{})
 	actor, _ := r.Context().Value(middleware.UserIDKey).(string)
-	if outcome != applyNothing {
-		h.recordAudit(r.Context(), newAuditEntry(r, auditEventPendingConfigApplied, actor, "", outcome != applyFailed, map[string]any{"host_id": host.ID, "outcome": outcome}))
+	if outcome != applyNothing || interval != applyNothing {
+		h.recordAudit(r.Context(), newAuditEntry(r, auditEventPendingConfigApplied, actor, "", outcome != applyFailed && interval != applyFailed,
+			map[string]any{"host_id": host.ID, "outcome": outcome, "compliance_scan_interval": interval}))
+	}
+	if outcome == applyNothing && interval == applyFailed {
+		Error(w, http.StatusServiceUnavailable, "The compliance scan interval could not be sent to the agent")
+		return
+	}
+	if outcome == applyNothing && interval != applyNothing {
+		message := "The compliance scan interval was sent to the agent"
+		if interval == applyQueued {
+			message = "The agent is offline; it gets the compliance scan interval when it next connects"
+		}
+		JSON(w, http.StatusOK, map[string]interface{}{"success": true, "message": message, "scannerInstallQueued": false, "delivery": interval,
+			"queued_reason": "", "compliance_scan_interval": interval})
+		return
 	}
 	switch outcome {
 	case applyNothing:

@@ -140,10 +140,17 @@ SELECT (COALESCE(MAX(priority), 0) + 10)::INTEGER FROM policies WHERE NOT is_def
 INSERT INTO policies (id, name, description, priority, is_default, settings)
 VALUES (@id, @name, @description, @priority, false, @settings);
 
+-- The old settings columns follow the default policy, for older API clients and an older server on the same database.
 -- name: UpdatePolicy :exec
+WITH follows AS (
+    UPDATE settings SET
+        default_compliance_mode = CASE @settings::jsonb -> 'integrations' ->> 'compliance_mode' WHEN 'off' THEN 'disabled' WHEN 'scheduled' THEN 'enabled' ELSE 'on-demand' END,
+        compliance_scan_interval = COALESCE((@settings::jsonb -> 'integrations' ->> 'compliance_scan_interval_minutes')::INTEGER, 1440)
+    WHERE EXISTS (SELECT 1 FROM policies d WHERE d.id = @id AND d.is_default)
+)
 UPDATE policies SET name = @name, description = @description, priority = @priority, settings = @settings,
        updated_at = CURRENT_TIMESTAMP
-WHERE id = @id;
+WHERE policies.id = @id;
 
 -- name: SetPolicyPriority :execrows
 UPDATE policies SET priority = @priority, updated_at = CURRENT_TIMESTAMP WHERE id = @id AND NOT is_default;
@@ -298,8 +305,9 @@ LEFT JOIN LATERAL (
 WHERE h.id = ANY(@host_ids::TEXT[]);
 
 -- Every assignment of a non-default policy, the one that wins on its target first; keep the ORDER BY in step with GetAssignedPolicyForHost.
--- name: ListAssignedReporting :many
-SELECT pa.target_type, pa.target_id, p.id AS policy_id, (COALESCE(p.settings -> 'reporting', '{}'))::jsonb AS reporting
+-- name: ListAssignedSections :many
+SELECT pa.target_type, pa.target_id, p.id AS policy_id,
+       jsonb_strip_nulls(jsonb_build_object('integrations', p.settings -> 'integrations', 'reporting', p.settings -> 'reporting'))::jsonb AS sections
 FROM policy_assignments pa JOIN policies p ON p.id = pa.policy_id
 WHERE NOT p.is_default
 ORDER BY pa.target_type, pa.target_id, p.priority, p.created_at, p.id;
@@ -595,3 +603,88 @@ ORDER BY h.friendly_name, o.host_id LIMIT @lim OFFSET @off;
 
 -- name: CountHostPolicyOverrides :one
 SELECT count(*)::INTEGER FROM host_policy_overrides;
+
+-- Hosts that scan on a schedule and were last told another interval than their policies give them now. Keep the ORDER BY
+-- in step with GetAssignedPolicyForHost. Assignments are looked up only when a policy other than the default sets an interval.
+-- name: ListScanIntervalsToSend :many
+WITH d AS (SELECT (settings -> 'integrations' ->> 'compliance_scan_interval_minutes')::INTEGER AS minutes FROM policies WHERE is_default)
+SELECT x.id, x.api_id, x.minutes::INTEGER AS minutes
+FROM (
+    SELECT h.id, h.api_id, h.compliance_interval_sent,
+           COALESCE((o.settings -> 'integrations' ->> 'compliance_scan_interval_minutes')::INTEGER,
+                    (w.settings -> 'integrations' ->> 'compliance_scan_interval_minutes')::INTEGER,
+                    (SELECT minutes FROM d), @fallback::INTEGER) AS minutes
+    FROM hosts h
+    LEFT JOIN host_policy_overrides o ON o.host_id = h.id
+    LEFT JOIN LATERAL (
+        SELECT p.settings
+        FROM policy_assignments pa
+        JOIN policies p ON p.id = pa.policy_id
+        WHERE NOT p.is_default
+          AND ((pa.target_type = 'host' AND pa.target_id = h.id)
+               OR (pa.target_type = 'group' AND EXISTS (
+                    SELECT 1 FROM host_group_memberships m WHERE m.host_id = h.id AND m.host_group_id = pa.target_id)))
+        ORDER BY (pa.target_type = 'host') DESC, p.priority, p.created_at, p.id
+        LIMIT 1
+    ) w ON EXISTS (SELECT 1 FROM policies s WHERE NOT s.is_default AND s.settings -> 'integrations' ? 'compliance_scan_interval_minutes')
+    WHERE h.compliance_enabled AND NOT h.compliance_on_demand_only
+      AND (h.compliance_interval_recheck_at IS NULL OR h.compliance_interval_recheck_at < NOW() - INTERVAL '1 hour')
+      AND (sqlc.narg(api_id)::TEXT IS NULL OR h.api_id = sqlc.narg(api_id)::TEXT)
+) x
+WHERE x.compliance_interval_sent IS DISTINCT FROM x.minutes
+ORDER BY x.id;
+
+-- Taken before the messages go out, so that two senders never both tell an agent. A server that stops while it sends
+-- leaves the mark, and after a minute the agent is told again. Returns the hosts this sender took.
+-- name: TakeScanIntervals :many
+UPDATE hosts h SET compliance_interval_sending_at = NOW()
+FROM (SELECT unnest(@host_ids::TEXT[]) AS id, unnest(@minutes::INTEGER[]) AS minutes) t
+WHERE h.id = t.id AND h.compliance_interval_sent IS DISTINCT FROM t.minutes
+  AND (h.compliance_interval_sending_at IS NULL OR h.compliance_interval_sending_at < NOW() - INTERVAL '1 minute')
+RETURNING h.id;
+
+-- A host whose agent started or whose connection ended since it was taken is left as not told.
+-- name: ConfirmScanIntervals :exec
+UPDATE hosts h SET compliance_interval_sent = t.minutes, compliance_interval_sent_at = NOW(), compliance_interval_sending_at = NULL,
+    compliance_interval_resent = CASE WHEN h.compliance_interval_resent = t.minutes THEN t.minutes END
+FROM (SELECT unnest(@host_ids::TEXT[]) AS id, unnest(@minutes::INTEGER[]) AS minutes) t
+WHERE h.id = t.id AND h.compliance_interval_sending_at IS NOT NULL;
+
+-- name: ReleaseScanIntervals :exec
+UPDATE hosts SET compliance_interval_sending_at = NULL WHERE id = ANY(@host_ids::TEXT[]);
+
+-- A message sent shortly before a connection ended may never have been read. The same interval is sent a second time
+-- only once, or an agent that keeps reconnecting would restart its scan timer each time and never scan.
+-- name: ForgetUnreadScanInterval :exec
+UPDATE hosts SET compliance_interval_resent = compliance_interval_sent, compliance_interval_sent = NULL, compliance_interval_sent_at = NULL
+WHERE api_id = @api_id AND compliance_interval_sent_at > NOW() - make_interval(secs => @seconds::FLOAT8)
+  AND compliance_interval_resent IS DISTINCT FROM compliance_interval_sent;
+
+-- name: StopScanIntervalSend :exec
+UPDATE hosts SET compliance_interval_sending_at = NULL WHERE api_id = @api_id AND compliance_interval_sending_at IS NOT NULL;
+
+-- name: RecheckScanInterval :exec
+UPDATE hosts SET compliance_interval_recheck_at = NOW() WHERE id = @host_id;
+
+-- name: ScanIntervalAgentStarted :exec
+UPDATE hosts SET compliance_interval_sent = NULL, compliance_interval_sent_at = NULL, compliance_interval_recheck_at = NULL,
+    compliance_interval_sending_at = NULL, compliance_interval_resent = NULL
+WHERE id = @host_id AND compliance_interval_recheck_at IS NOT NULL;
+
+-- The policy a host in only these groups would get; keep the ORDER BY in step with GetAssignedPolicyForHost.
+-- name: GetGroupsWinningPolicySettings :one
+SELECT p.id, p.name, p.settings
+FROM policy_assignments pa
+JOIN policies p ON p.id = pa.policy_id
+WHERE pa.target_type = 'group' AND pa.target_id = ANY(@host_group_ids::TEXT[]) AND NOT p.is_default
+ORDER BY p.priority, p.created_at, p.id
+LIMIT 1;
+
+-- name: GetHostScanInterval :one
+SELECT (compliance_enabled AND NOT compliance_on_demand_only)::BOOLEAN AS scheduled, compliance_interval_sent AS minutes,
+       (compliance_interval_sent_at IS NOT NULL)::BOOLEAN AS told
+FROM hosts WHERE id = @host_id;
+
+-- Makes the next send reach an agent that was never told its interval. One that was told keeps its scan timer.
+-- name: ForgetUntoldScanInterval :exec
+UPDATE hosts SET compliance_interval_sent = NULL WHERE id = @host_id AND compliance_interval_sent_at IS NULL;

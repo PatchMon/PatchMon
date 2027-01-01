@@ -192,11 +192,11 @@ func TestEnrolmentIntoAGroupThatDropsFourEyesIsRefused(t *testing.T) {
 	ctx := hostctx.WithDB(context.Background(), f.d)
 	guard := NewPolicyGuard(store.NewPermissionsStore(f.d))
 	req := httptest.NewRequest(http.MethodPost, "/", nil).WithContext(context.WithValue(ctx, middleware.UserRoleKey, "pol_admin"))
-	if err := guard.GroupRefusal(req, "lax-g"); err == nil || !strings.Contains(err.Error(), "can_manage_approval_rules") {
+	if err := guard.ForToken(req).Moves(ctx, f.d.Queries, "", "lax-g"); err == nil || !strings.Contains(err.Error(), "can_manage_approval_rules") {
 		t.Fatalf("a token pointing at lax-g needs the permission: %v", err)
 	}
 	req = httptest.NewRequest(http.MethodPost, "/", nil).WithContext(context.WithValue(ctx, middleware.UserRoleKey, "superadmin"))
-	if err := guard.GroupRefusal(req, "lax-g"); err != nil {
+	if err := guard.ForToken(req).Moves(ctx, f.d.Queries, "", "lax-g"); err != nil {
 		t.Fatalf("superadmin: %v", err)
 	}
 }

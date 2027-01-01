@@ -20,6 +20,10 @@ export const policyKeys = {
 
 export const policiesAPI = {
 	list: () => api.get("/policies").then((res) => res.data?.policies ?? []),
+	newHost: (groupIds) =>
+		api
+			.get("/policies/new-host", { params: { group_ids: groupIds.join(",") } })
+			.then((res) => res.data),
 	get: (id) => api.get(`/policies/${enc(id)}`).then((res) => res.data),
 	create: (body) => api.post("/policies", body).then((res) => res.data),
 	update: (id, body) =>

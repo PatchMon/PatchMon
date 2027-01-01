@@ -138,6 +138,7 @@ func TestTokensForAGroupWithItsOwnReportingNeedManageHosts(t *testing.T) {
 	}
 	code, body := create("quiet")
 	wantReportingRefusal(t, "create", code, body)
+	f.exec(`UPDATE auto_enrollment_tokens SET default_host_group_id = 'plain' WHERE id = $1`, id)
 	rec := f.do(h.Update, http.MethodPatch, "/", `{"default_host_group_id":"quiet"}`, "tokenId", id)
 	wantReportingRefusal(t, "change", rec.Code, rec.Body.String())
 	if code, body := create("plain"); code != http.StatusCreated {
@@ -176,26 +177,28 @@ func TestTheAuditHoldsTheSettingsOfCreatedAndDeletedPolicies(t *testing.T) {
 	}
 }
 
-func TestGroupChangesThatAlterHostDownAlertsAreAudited(t *testing.T) {
+func TestGroupChangesThatAlterAHostsSettingsAreAudited(t *testing.T) {
 	f := newPoliciesFixture(t)
 	f.host("h1")
 	f.host("h2")
 	f.group("quiet")
 	f.group("plain")
-	p := f.create(`{"name":"Quiet","settings":` + quietSettings + `}`)
+	p := f.create(`{"name":"Quiet","settings":{"version":1,"reporting":{"host_down_alerts":false},"integrations":{"vuln_scanning_enabled":true}}}`)
 	f.assign(p.ID, "group", "quiet")
 	guard := NewPolicyGuard(store.NewPermissionsStore(f.d)).WithAudit(store.NewAuditLogsStore(f.d))
 	hh := NewHostsHandler(store.NewHostsStore(f.d), store.NewHostGroupsStore(f.d), store.NewSettingsStore(f.d), nil, nil, nil, nil, f.d, nil).WithPolicyGuard(guard)
 	gh := NewHostGroupsHandler(store.NewHostGroupsStore(f.d), store.NewHostsStore(f.d)).WithPolicyGuard(guard)
-	const global, off = `{"host_down_alerts":null,"host_down_threshold_seconds":null}`, `{"host_down_alerts":false,"host_down_threshold_seconds":null}`
+	const none = `{"docker_enabled":null,"compliance_mode":"on_demand","compliance_scan_interval_minutes":1440,"openscap_enabled":null,"docker_bench_enabled":null,"vuln_scanning_enabled":`
+	const global, off = `{"integrations":` + none + `false},"reporting":{"host_down_alerts":null,"host_down_threshold_seconds":null}}`,
+		`{"integrations":` + none + `true},"reporting":{"host_down_alerts":false,"host_down_threshold_seconds":null}}`
 	step := func(what string, fn http.HandlerFunc, method, body, want string, params ...string) {
 		t.Helper()
 		f.exec(`DELETE FROM audit_logs`)
 		if rec := f.do(fn, method, "/hosts/groups", body, params...); rec.Code != http.StatusOK {
 			t.Fatalf("%s: %d %s", what, rec.Code, rec.Body.String())
 		}
-		rows := f.count(`SELECT count(*) FROM audit_logs WHERE event = $1`, auditEventHostDownAlertsChanged)
-		if want == "" && rows != 0 || want != "" && (rows != 1 || f.audited(auditEventHostDownAlertsChanged, "changes", want) != 1) {
+		rows := f.count(`SELECT count(*) FROM audit_logs WHERE event = $1`, auditEventGroupSettingsChanged)
+		if want == "" && rows != 0 || want != "" && (rows != 1 || f.audited(auditEventGroupSettingsChanged, "changes", want) != 1) {
 			t.Errorf("%s: %d rows, want %q", what, rows, want)
 		}
 	}
@@ -295,4 +298,91 @@ func TestTheHostDownSwitchIsReadWithoutTheRestOfTheAlertSettings(t *testing.T) {
 	want(`{"enabled":false}`)
 	f.exec(`DELETE FROM alert_config WHERE alert_type = 'host_down'`)
 	want(`{"enabled":false}`)
+}
+
+func TestATokenMovesOnlyBetweenGroupsThatGiveTheSame(t *testing.T) {
+	f := newPoliciesFixture(t)
+	f.roles()
+	for _, g := range []string{"quiet", "quiet2", "scans", "plain"} {
+		f.group(g)
+	}
+	quiet := f.create(`{"name":"Quiet","settings":` + quietSettings + `}`)
+	scans := f.create(`{"name":"Scans","settings":{"version":1,"integrations":{"compliance_mode":"off"}}}`)
+	f.assign(quiet.ID, "group", "quiet")
+	f.assign(quiet.ID, "group", "quiet2")
+	f.assign(scans.ID, "group", "scans")
+	hosts := store.NewHostsStore(f.d)
+	h := NewAutoEnrollmentHandler(store.NewAutoEnrollmentStore(f.d), store.NewHostGroupsStore(f.d), hosts, store.NewSettingsStore(f.d), &fakePresence{seen: map[string]bool{}}, slog.New(slog.DiscardHandler), &config.Config{}).
+		WithPolicyGuard(NewPolicyGuard(store.NewPermissionsStore(f.d)).WithAudit(store.NewAuditLogsStore(f.d)))
+	e := &enrolFixture{t: t, d: f.d, hosts: hosts, h: h}
+	id, _, _ := e.token(100, 0)
+	const reporting, integrations = "reporting_permission_required", "integrations_permission_required"
+	for _, tc := range []struct{ name, group, active, body, refused string }{
+		{"away from a group with reporting, to none", "quiet", "true", `{"default_host_group_id":""}`, reporting},
+		{"away from it, to another group", "quiet", "true", `{"default_host_group_id":"plain"}`, reporting},
+		{"away from a group with integrations", "scans", "true", `{"default_host_group_id":""}`, integrations},
+		{"from one to the other", "quiet", "true", `{"default_host_group_id":"scans"}`, integrations},
+		{"to a group with reporting", "plain", "true", `{"default_host_group_id":"quiet"}`, reporting},
+		{"between groups that give the same", "quiet", "true", `{"default_host_group_id":"quiet2"}`, ""},
+		{"between groups that give nothing", "plain", "true", `{"default_host_group_id":""}`, ""},
+		{"the same group sent again", "quiet", "true", `{"default_host_group_id":"quiet","token_name":"n"}`, ""},
+		{"another field", "quiet", "true", `{"max_hosts_per_day":5}`, ""},
+		{"switched on", "quiet", "false", `{"is_active":true}`, reporting},
+		{"switched on and moved away", "quiet", "false", `{"is_active":true,"default_host_group_id":""}`, reporting},
+		{"switched on and moved to a group that gives the same", "quiet", "false", `{"is_active":true,"default_host_group_id":"quiet2"}`, reporting},
+		{"switched on in a group that gives nothing", "plain", "false", `{"is_active":true}`, ""},
+		{"switched off and moved away", "quiet", "true", `{"is_active":false,"default_host_group_id":""}`, reporting},
+		{"an expired token gets more time", "quiet", "expired", `{"expires_at":"2099-01-01T00:00:00Z"}`, reporting},
+		{"an expired token loses its end", "scans", "expired", `{"expires_at":"2099-01-01T00:00:00Z","token_name":"n"}`, integrations},
+		{"an expired token moves away", "quiet", "expired", `{"default_host_group_id":""}`, reporting},
+		{"an expired token elsewhere gets more time", "plain", "expired", `{"expires_at":"2099-01-01T00:00:00Z"}`, ""},
+		{"an expired token is renamed", "quiet", "expired", `{"token_name":"n"}`, ""},
+		{"a valid token gets more time", "quiet", "true", `{"expires_at":"2099-01-01T00:00:00Z"}`, ""},
+		{"switched off", "quiet", "true", `{"is_active":false}`, ""},
+		{"moved while off", "quiet", "false", `{"default_host_group_id":"scans"}`, integrations},
+		{"moved to none while off", "quiet", "false", `{"default_host_group_id":""}`, reporting},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f.exec(`UPDATE auto_enrollment_tokens SET default_host_group_id = $2, is_active = $3::text <> 'false',
+				expires_at = CASE WHEN $3::text = 'expired' THEN (NOW() AT TIME ZONE 'UTC') - interval '1 hour' END WHERE id = $1`, id, tc.group, tc.active)
+			const row = `SELECT COALESCE(default_host_group_id, '') || is_active FROM auto_enrollment_tokens WHERE id = $1`
+			before := f.text(row, id)
+			f.as("settings-only")
+			rec := f.do(h.Update, http.MethodPatch, "/", tc.body, "tokenId", id)
+			if tc.refused == "" {
+				if rec.Code != http.StatusOK {
+					t.Errorf("%d %s", rec.Code, rec.Body.String())
+				}
+				return
+			}
+			if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), tc.refused) || f.text(row, id) != before {
+				t.Errorf("%d %s, token %s, before %s", rec.Code, rec.Body.String(), f.text(row, id), before)
+			}
+			f.as("superadmin")
+			if rec := f.do(h.Update, http.MethodPatch, "/", tc.body, "tokenId", id); rec.Code != http.StatusOK {
+				t.Errorf("with can_manage_hosts: %d %s", rec.Code, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestATokenIsCheckedAgainstThePoliciesOfTheMomentItIsSaved(t *testing.T) {
+	f := newPoliciesFixture(t)
+	f.roles()
+	f.group("g")
+	p := f.create(`{"name":"P","settings":{"version":1}}`)
+	f.assign(p.ID, "group", "g")
+	h := NewAutoEnrollmentHandler(store.NewAutoEnrollmentStore(f.d), store.NewHostGroupsStore(f.d), store.NewHostsStore(f.d), store.NewSettingsStore(f.d), &fakePresence{seen: map[string]bool{}}, slog.New(slog.DiscardHandler), &config.Config{}).
+		WithPolicyGuard(NewPolicyGuard(store.NewPermissionsStore(f.d)))
+	f.as("settings-only")
+	var code int
+	var body string
+	f.whileWaiting(`UPDATE policies SET settings = '`+quietSettings+`' WHERE id = '`+p.ID+`'`, func() {
+		rec := f.do(h.Create, http.MethodPost, "/", `{"token_name":"t","default_host_group_id":"g"}`)
+		code, body = rec.Code, rec.Body.String()
+	})
+	wantReportingRefusal(t, "create", code, body)
+	if n := f.count(`SELECT count(*) FROM auto_enrollment_tokens`); n != 0 {
+		t.Errorf("%d tokens were saved", n)
+	}
 }

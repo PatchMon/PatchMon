@@ -33,6 +33,7 @@ import {
 	WINDOWS_SCANNER_LABEL,
 } from "../utils/complianceProfiles";
 import { isLicenseLimitError, LICENCE_SETTINGS_PATH } from "../utils/license";
+import { policiesAPI } from "../utils/policiesApi";
 import { invalidateHostScope } from "../utils/queryScopes";
 import { windowsInstallCommand } from "../utils/windowsScript";
 import LoadError from "./LoadError";
@@ -41,6 +42,12 @@ import ServerUrlCorsWarning from "./ServerUrlCorsWarning";
 import ModalPortal from "./ui/ModalPortal";
 import Toggle from "./ui/Toggle";
 import { useDialogFocus } from "./ui/useDialogFocus";
+
+const COMPLIANCE_START = {
+	off: "Off",
+	on_demand: "On demand",
+	scheduled: "Scheduled",
+};
 
 const STEPS = [
 	{ key: 1, label: "Choose OS" },
@@ -142,7 +149,7 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 		friendly_name: "",
 		hostGroupIds: [],
 		docker_enabled: false,
-		compliance_enabled: false,
+		compliance_enabled: undefined,
 	});
 	const [isSubmitting, setIsSubmitting] = useState(false);
 	const [error, setError] = useState("");
@@ -350,6 +357,17 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 		queryClient,
 	]);
 
+	const { data: newHost } = useQuery({
+		queryKey: ["policies", "new-host", formData.hostGroupIds],
+		queryFn: () => policiesAPI.newHost(formData.hostGroupIds),
+		enabled: isOpen && step === 2,
+	});
+	const policyMode = newHost?.compliance_mode;
+	const groupDecides = newHost?.from_group_policy === true;
+	const complianceChoice = groupDecides
+		? undefined
+		: formData.compliance_enabled;
+
 	const handleStep2Next = async (e) => {
 		e.preventDefault();
 		setIsSubmitting(true);
@@ -358,6 +376,7 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 		try {
 			const response = await adminHostsAPI.create({
 				...formData,
+				compliance_enabled: complianceChoice,
 				expected_platform: platform === "proxmox" ? "linux" : platform,
 			});
 			const data = response.data;
@@ -416,7 +435,7 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 			friendly_name: "",
 			hostGroupIds: [],
 			docker_enabled: false,
-			compliance_enabled: false,
+			compliance_enabled: undefined,
 		});
 		setCreatedHost(null);
 		setPlaintextApiKey(null);
@@ -699,7 +718,22 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 												)}
 											</span>
 										}
-										checked={formData.compliance_enabled}
+										checked={
+											complianceChoice ??
+											["on_demand", "scheduled"].includes(policyMode)
+										}
+										description={
+											groupDecides
+												? `${COMPLIANCE_START[policyMode]}. The policy of the group you picked decides this.`
+												: complianceChoice === undefined
+													? newHost
+														? `From its policy: ${COMPLIANCE_START[policyMode] ?? "Off"}`
+														: "From its policy"
+													: complianceChoice
+														? "Scheduled"
+														: "Off"
+										}
+										disabled={groupDecides}
 										onChange={(v) =>
 											setFormData({ ...formData, compliance_enabled: v })
 										}

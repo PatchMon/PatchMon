@@ -3171,9 +3171,9 @@ Every change that can alter what applies to a host is also checked against the h
 
 - move a host from manual to automatic runs, and you do not have `can_manage_patching` (`patching_permission_required`);
 - leave a host with automatic runs that reboot it, with a schedule or reboot setting it did not have before, and you do not have `can_reboot_hosts` (`reboot_permission_required`). Renaming such a policy, or a change that stops the reboots, is allowed;
-- change whether a host raises host agent down alerts, or after how long, and you do not have `can_manage_hosts` (`reporting_permission_required`). This also covers assigning, unassigning, editing, reordering or deleting policies when the group has no hosts yet, because hosts that join later would be affected.
+- change whether a host raises host agent down alerts, or after how long, and you do not have `can_manage_hosts` (`reporting_permission_required`). This, and the same rule for integrations, also covers assigning, unassigning, editing, reordering or deleting policies when the group has no hosts yet, because hosts that join later would be affected.
 
-The same check applies when you create an auto-enrolment token, or change its default group: if that group's policy starts runs on its own you need `can_manage_patching`, and if those runs also reboot you need `can_reboot_hosts` as well. If the policy gives the group's hosts other host agent down alert settings than the Default policy, you need `can_manage_hosts`. A host that later enrols with the token joins the group without a further check, since no user is involved at that point.
+The same check applies when you create an auto-enrolment token, or change its default group: if that group's policy starts runs on its own you need `can_manage_patching`, and if those runs also reboot you need `can_reboot_hosts` as well. If the policy gives the group's hosts other integration or host agent down alert settings than the Default policy, you need `can_manage_hosts`. Moving a token from one group to another, or to none, needs `can_manage_hosts` when new hosts would get other integration or alert settings than before, also while the token is switched off. Switching a token on, or giving an expired one more time, is checked like creating it. A host that later enrols with the token joins the group without a further check, since no user is involved at that point.
 
 **Integrations come from policies.** A host's effective Docker, compliance mode, OpenSCAP and Docker Bench settings are what the host should have. Whenever a change alters them for a host (a policy created, edited, deleted or reordered, an assignment added or removed, an override set or cleared, rings changed, a host created, a host's groups changed, a group deleted, or the host's `policy.yaml` changing), PatchMon queues the new values as the host's pending configuration, only for hosts whose effective values changed and only for values the host does not already have. Any of those changes that alters a host's integrations needs `can_manage_hosts`, whichever route makes it; without it the change is refused with 403 and `integrations_permission_required`. A setting left unset by every policy leaves the host as it is. A value the host's `policy.yaml` forbids is always queued as off, never on, and is never sent on, whatever is pending.
 
@@ -3300,7 +3300,7 @@ Both are inherited like any other setting. Where no override and no policy sets 
 
 The threshold is for the periodic check only: a connection that ends raises the alert at once. To ignore short disconnects, set **Alert delay** on the same row.
 
-When you upgrade, each host whose own setting was **Disabled** keeps it in its host override, so the same hosts raise alerts as before. A policy does not change these hosts while their override sets `host_down_alerts`; set it to **Inherit** in **Host Policies > Host overrides** to let the host follow its policy. A host that was set to **Enabled** gets no override, because **Enabled** did the same as the global setting (and was the default for every host in 1.4.x): it follows its policy. If you later give such a host a policy with the alerts off and still want its alerts, turn them on in its override. The API route `PATCH /hosts/{id}/host-down-alerts` still works with `can_manage_hosts` alone, writes the override, and is recorded in the audit log like any other override change. When a change of a host's groups changes its host agent down alerts, that is recorded too (`host_down_alerts_changed_by_groups`), with the values before and after for the first 50 hosts.
+When you upgrade, each host whose own setting was **Disabled** keeps it in its host override, so the same hosts raise alerts as before. A policy does not change these hosts while their override sets `host_down_alerts`; set it to **Inherit** in **Host Policies > Host overrides** to let the host follow its policy. A host that was set to **Enabled** gets no override, because **Enabled** did the same as the global setting (and was the default for every host in 1.4.x): it follows its policy. If you later give such a host a policy with the alerts off and still want its alerts, turn them on in its override. The API route `PATCH /hosts/{id}/host-down-alerts` still works with `can_manage_hosts` alone, writes the override, and is recorded in the audit log like any other override change. When a change of a host's groups changes its integrations or its host agent down alerts, that is recorded too (`host_settings_changed_by_groups`), with the values before and after for the first 50 hosts.
 
 **Run options.** A policy's `run_options` tidy up after its runs. All of them are off unless the policy turns them on. `autoremove` removes packages that were installed only as dependencies and that nothing needs any more, `purge` also deletes those packages' configuration files, `clean_cache` empties the downloaded package cache, and `apt_lock_wait_seconds` (0 to 3600) makes apt wait that long for another package tool to finish instead of failing at once. They apply only to runs a policy starts, not to runs you start yourself. Cleanup runs only after a successful patch run, never after a failed one; if a cleanup step fails, the run output says so and the run still counts as successful.
 
@@ -4312,7 +4312,7 @@ The compliance integration on the agent runs two independent scanners on Linux: 
 
 Scheduled scans and **All Profiles** scans always run CIS Level 1 Server (CIS Level 1 on a Mac). To scan against another profile, choose it under **Profile** on the host's **Compliance** tab and click **Run scan now**. If the content for a release has no CIS profile, the agent runs another profile. Check the agent log for "Requested profile not in content".
 
-**Supported operating systems** (as surfaced by the Compliance Settings panel):
+**Supported operating systems** (as listed when you click **OpenSCAP content** on the **Hosts** tab of the Compliance page):
 
 | OS | Profiles shipped in SSG |
 |---|---|
@@ -4365,7 +4365,7 @@ Docker Bench is not available on macOS. The toggle is hidden for Macs and a Dock
 
 #### 3. NIST mSCP: macOS benchmarks
 
-**What it is.** On macOS the agent evaluates the host against the NIST macOS Security Compliance Project (mSCP) baselines instead of OpenSCAP. The mSCP rules are built into the macOS agent, one bundle per macOS version (13 Ventura to 27), so there is no scanner to install and no SSG content: **Install Scanner** and **Upgrade SSG** are refused for Macs, and new content arrives with agent updates. Compliance Settings notes this under **OpenSCAP Content**, and each Mac shows its **mSCP content** release on Host Detail.
+**What it is.** On macOS the agent evaluates the host against the NIST macOS Security Compliance Project (mSCP) baselines instead of OpenSCAP. The mSCP rules are built into the macOS agent, one bundle per macOS version (13 Ventura to 27), so there is no scanner to install and no SSG content: **Install Scanner** and **Upgrade SSG** are refused for Macs, and new content arrives with agent updates. the **OpenSCAP content** window of the Compliance page says so, and each Mac shows its **mSCP content** release on Host Detail.
 
 **Profiles.** `cis_lvl1` (**CIS Level 1 (via NIST mSCP mapping)**, the default), `cis_lvl2` (**CIS Level 2 (via NIST mSCP mapping)**), `800-53r5_low`, `800-53r5_moderate`, `800-53r5_high`, `800-171`, `cmmc_lvl1`, `cmmc_lvl2` and `disa_stig`. The CIS profiles come from mSCP's mapping of its rules to the CIS Benchmarks; they are not a CIS-certified assessment. Each rule's description lists its CIS, NIST 800-53r5 and DISA STIG references.
 
@@ -4418,9 +4418,9 @@ Mode and scanner changes wait as pending configuration until someone clicks **Ap
 
 - **Disabled**: nothing runs on this host. The scanner integration is marked off and the Compliance UI shows "Disabled" in the Mode column.
 - **On-demand**: the scheduled-scan path is disabled but manual **Run Scan** buttons still work. Use this when you only want to scan on investigation.
-- **Enabled**: the agent runs scheduled scans at the fleet-wide interval set in **Compliance → Settings → Scan Interval** (default 24 hours, configurable from 1 hour to 7 days).
+- **Enabled**: the agent runs scheduled scans at the interval set in its [host policy](#host-policies), **Compliance scan interval** under **Integrations** (default 24 hours, from 1 hour to 7 days).
 
-The fleet-wide **default compliance mode** (Compliance → Settings → Default Compliance Mode) applies to hosts that enrol themselves with an auto-enrolment token. A host added with **Add Host** follows the wizard's **Compliance** toggle instead: off means Disabled, on means scheduled.
+A host that enrols itself with an auto-enrolment token starts with the mode of the policy that applies to it: the policy of the token's host group, or the Default policy. A host added with **Add Host** does the same with the groups you pick: the wizard's **Compliance** switch shows what their policy gives. If you touch the switch, your choice counts instead of the Default policy and is kept in the host's override: on means Scheduled, off means Off. When the policy of a group you picked sets the mode, that policy decides and the switch is locked.
 
 ---
 
@@ -4440,13 +4440,13 @@ Both endpoints accept agent API-key authentication.
 #### What this means operationally
 
 - **No external network calls for OpenSCAP at scan time.** The server is the only place an agent gets SSG content from. Agents never contact `github.com` for it under any circumstance, so air-gapped fleets need nothing beyond the server access they already had for heartbeats. Docker Bench is different: it pulls its image from Docker Hub.
-- **One SSG version across the fleet.** Every agent gets the same content bundle. The Compliance Settings page shows the active version and the list of content files under **OpenSCAP Content**.
+- **One SSG version across the fleet.** Every agent gets the same content bundle. The **Hosts** tab of the Compliance page shows the active version as **OpenSCAP content**; click it for the list of content files.
 - **Version-pinned scanning.** Because the image ships with the content, upgrading the server is the way to get new SSG rules. Hosts pick the new version up automatically on the daily content check, and you can push it to a single host sooner with the API call described under "Upgrading SSG content on a host".
-- **A server with no content fails loudly.** If the content directory is empty, for example because a volume was mounted over it, the server logs a warning at startup, Compliance Settings reports the content as unavailable, and agents are told so explicitly rather than quietly falling back to some other source.
+- **A server with no content fails loudly.** If the content directory is empty, for example because a volume was mounted over it, the server logs a warning at startup, the Compliance page shows **OpenSCAP content: none on the server**, and agents are told so explicitly rather than quietly falling back to some other source.
 
 #### Where to see the active version
 
-**Compliance → Settings → OpenSCAP Content** shows:
+Click **OpenSCAP content** on the **Hosts** tab of the Compliance page to see:
 
 - The SSG version string (e.g. `0.1.77`).
 - The number of content files bundled.
@@ -4459,7 +4459,7 @@ Both endpoints accept agent API-key authentication.
 
 There are three ways in:
 
-1. **Compliance** (top-level sidebar): the fleet-wide view. Four tabs: Hosts (per-host table with scan controls, the tab it opens on), Scan Results (drill into rules), History (chronological scan list), Settings (default mode, interval, SSG content). **Refresh** at the top right reloads the figures, the running scans and the open tab; settings you have not saved yet stay as you typed them. The compliance overview charts are on the **Dashboard → Compliance** tab.
+1. **Compliance** (top-level sidebar): the fleet-wide view. Three tabs: Hosts (per-host table with scan controls, the tab it opens on), Scan Results (drill into rules) and History (chronological scan list). The mode and the scan interval are set in [host policies](#host-policies). **Refresh** at the top right reloads the figures, the running scans and the open tab. The compliance overview charts are on the **Dashboard → Compliance** tab.
 2. **Hosts → select a host → Compliance tab**: per-host drill-down with the same scan controls, latest scan summary, and rule breakdown by status, severity and section.
 3. **Dashboard → Compliance cards**: the main PatchMon dashboard includes a compliance summary card that deep-links into the Compliance page with the relevant filter applied.
 
@@ -4615,15 +4615,18 @@ Scheduled scans are the "set and forget" path. Every host with `compliance_mode=
 
 #### Fleet-wide defaults
 
-Set from **Compliance → Settings**:
+Set in **Host Policies**, in the **Integrations** section of the Default policy, of any other policy, or of one host's override:
 
-- **Default Compliance Mode**: applies to hosts that enrol themselves with an auto-enrolment token. A host added with **Add Host** follows the wizard's **Compliance** toggle instead: off means Disabled, on means scheduled.
-    - `Disabled`: such hosts enrol with compliance off. You must turn it on per host.
-    - `On-Demand`: scanning is available but not scheduled.
-    - `Enabled`: ready for scheduled scanning.
-- **Scan Interval**: how often `enabled` hosts scan. Presets: 6h, 12h, 24h (default), 48h, 3d, 7d. Also accepts a raw minutes value between 60 and 10080 (7 days).
+- **Compliance scanning**: **Off**, **On demand** (scans only when you start one) or **Scheduled**.
+- **Compliance scan interval**: how often a host in **Scheduled** mode scans, in minutes, from 60 to 10080 (7 days). Where no policy sets it, hosts scan every 1440 minutes (a day).
 
-Saving sends the new interval straight away to connected agents whose mode is `Enabled`. Hosts that are offline, on demand or added later do not receive it and keep the interval in their own `config.yml` (`scan_interval` under `integrations.compliance`, 1440 minutes by default). Set it there, or change and save the interval again while they are connected.
+Changing either needs `can_manage_policies` and `can_manage_hosts`. A new mode waits for **Apply**. A new interval needs no **Apply**. Agents that scan on a schedule get it by themselves in the background: up to ten within a minute or so, more than that spread over up to an hour so that they do not all scan together, and agents that are offline after they connect again. An agent starts counting again when it receives an interval, so its next scan comes one full interval later. That is why a change that leaves a host's interval as it was sends nothing, and an agent is told again only when it may have lost the interval: once if its connection ended shortly after the message, and when it was reinstalled or its compliance scanning was just set to **Scheduled**.
+
+The host's **Policy** tab says when its agent does not have the policy's interval yet, and which one it was last told. **Send now** there, or **Apply** on the host, sends it at once (`can_manage_hosts`).
+
+**After an upgrade.** These settings used to be on the **Settings** tab of the Compliance page. The Default policy takes them over: Disabled becomes **Off**, On-Demand becomes **On demand**, Enabled becomes **Scheduled**, and the interval stays the same. A value the Default policy already had is kept. The upgrade sends nothing to agents, so an interval set by hand in an agent's `config.yml` (`scan_interval` under `integrations.compliance`) stays until the policy's interval changes; **Apply** on the host sends the policy's interval before that. No host scans differently: a host that no policy gave a mode, and whose mode differs from the Default policy's, keeps its own in its host override. Set it to **Inherit** there to let the host follow its policy.
+
+The old fields `default_compliance_mode` and `compliance_scan_interval` of `PATCH /settings` still work and now change the Default policy, so a new mode also applies, after **Apply**, to existing hosts that follow it. Changing them needs `can_manage_hosts` as well as `can_manage_settings`.
 
 #### Per-host mode overrides
 
@@ -4718,7 +4721,7 @@ To push it to one host sooner:
 
 Re-running **Install Scanner** from Host Detail also re-syncs content from the server as part of the install.
 
-The Compliance Settings page always shows the server's own SSG version under **OpenSCAP Content → Bundled on server: SSG *x.y.z***. That is what the server offers to hosts, not what any one host has installed.
+The **Hosts** tab of the Compliance page always shows the server's own SSG version: **OpenSCAP content: SSG *x.y.z***. That is what the server offers to hosts, not what any one host has installed.
 
 ---
 

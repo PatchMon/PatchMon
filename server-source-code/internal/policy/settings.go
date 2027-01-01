@@ -19,14 +19,18 @@ const SettingsVersion = 1
 
 // Limits enforced by Validate.
 const (
-	MaxDelayMinutes       = 525600
-	MaxWindowMinutes      = 1440
-	MaxRebootWaitMinutes  = 1440
-	MaxAptLockWaitSeconds = 3600
-	DefaultMaxConcurrent  = 5
-	MaxMaxConcurrent      = 50
-	MaxStaggerSeconds     = 3600
-	MaxOffsetDays         = 27
+	MaxDelayMinutes        = 525600
+	MaxWindowMinutes       = 1440
+	MaxRebootWaitMinutes   = 1440
+	MaxAptLockWaitSeconds  = 3600
+	DefaultMaxConcurrent   = 5
+	MaxMaxConcurrent       = 50
+	MaxStaggerSeconds      = 3600
+	MaxOffsetDays          = 27
+	MinScanIntervalMinutes = 60
+	MaxScanIntervalMinutes = 10080
+	// DefaultScanIntervalMinutes is what an agent uses until it is told otherwise.
+	DefaultScanIntervalMinutes = 1440
 	// MaxHostDownThresholdSeconds is one day.
 	MaxHostDownThresholdSeconds = 86400
 
@@ -249,11 +253,13 @@ type RunOptionsDoc struct {
 
 // IntegrationsDoc is the integrations section of a settings document.
 type IntegrationsDoc struct {
-	DockerEnabled       *bool   `json:"docker_enabled,omitempty"`
-	ComplianceMode      *string `json:"compliance_mode,omitempty"`
-	OpenSCAPEnabled     *bool   `json:"openscap_enabled,omitempty"`
-	DockerBenchEnabled  *bool   `json:"docker_bench_enabled,omitempty"`
-	VulnScanningEnabled *bool   `json:"vuln_scanning_enabled,omitempty"`
+	DockerEnabled  *bool   `json:"docker_enabled,omitempty"`
+	ComplianceMode *string `json:"compliance_mode,omitempty"`
+	// ComplianceScanIntervalMinutes is how often a host in scheduled mode scans.
+	ComplianceScanIntervalMinutes *int32 `json:"compliance_scan_interval_minutes,omitempty"`
+	OpenSCAPEnabled               *bool  `json:"openscap_enabled,omitempty"`
+	DockerBenchEnabled            *bool  `json:"docker_bench_enabled,omitempty"`
+	VulnScanningEnabled           *bool  `json:"vuln_scanning_enabled,omitempty"`
 }
 
 // FieldError is one invalid field, keyed by its path in the document (e.g. "schedule.trigger").
@@ -442,6 +448,7 @@ func (s Settings) Validate() []FieldError {
 	}
 	if i := s.Integrations; i != nil {
 		oneOf("integrations.compliance_mode", i.ComplianceMode, "off", "on_demand", "scheduled")
+		between("integrations.compliance_scan_interval_minutes", i.ComplianceScanIntervalMinutes, MinScanIntervalMinutes, MaxScanIntervalMinutes)
 	}
 	if r := s.Reporting; r != nil {
 		between("reporting.host_down_threshold_seconds", r.HostDownThresholdSeconds, 1, MaxHostDownThresholdSeconds)

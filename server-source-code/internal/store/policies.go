@@ -209,3 +209,11 @@ func (s *PoliciesStore) AcknowledgeUpgradeNotes(ctx context.Context, ids []strin
 	}
 	return s.db.DB(ctx).Queries.AcknowledgePolicyUpgradeNotes(ctx, ids)
 }
+
+// HostScanInterval returns what the host's agent was last told about its compliance scan interval.
+func (s *PoliciesStore) HostScanInterval(ctx context.Context, hostID string) (db.GetHostScanIntervalRow, error) {
+	return s.db.DB(ctx).Queries.GetHostScanInterval(ctx, hostID)
+}
+
+// Queries returns the queries of the request's context, for the policy package's readers.
+func (s *PoliciesStore) Queries(ctx context.Context) *db.Queries { return s.db.DB(ctx).Queries }

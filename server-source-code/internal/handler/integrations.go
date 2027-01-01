@@ -30,6 +30,13 @@ type IntegrationsHandler struct {
 	jobHistory        *store.JobHistoryStore
 	queueClient       *asynq.Client
 	queueInspector    *asynq.Inspector
+	scans             *ScanIntervals
+}
+
+// WithScanIntervals notes agent starts for the compliance scan interval.
+func (h *IntegrationsHandler) WithScanIntervals(s *ScanIntervals) *IntegrationsHandler {
+	h.scans = s
+	return h
 }
 
 // NewIntegrationsHandler creates a new integrations handler.
@@ -587,6 +594,9 @@ func (h *IntegrationsHandler) AgentGetIntegrationStatus(w http.ResponseWriter, r
 	if host == nil {
 		return
 	}
+
+	// Agents ask for this once, when their process starts.
+	h.scans.Started(r.Context(), host.ID)
 
 	complianceMode := "disabled"
 	if host.ComplianceEnabled {

@@ -44,43 +44,6 @@ func (h HostReporting) Changed(o HostReporting) []string {
 	return slices.Compact(out)
 }
 
-// AssignedReporting is what the policy assignments say about reporting, whether or not their groups have hosts.
-type AssignedReporting struct {
-	// sections holds each assignment's own section, members what a host in only that group gets.
-	sections, members HostReporting
-}
-
-// Same reports whether no assignment gives, changes or removes a reporting section, and no group's result differs.
-func (a AssignedReporting) Same(o AssignedReporting) bool {
-	return a.sections.Same(o.sections) && a.members.Same(o.members)
-}
-
-// GroupDiffers reports whether a host that joins only groupID gets other settings than the default policy's.
-func (a AssignedReporting) GroupDiffers(groupID string) bool {
-	return !sameReporting(a.members.For(groupID), a.members.rest)
-}
-
-// AssignedReportingNow reads the assignments through q, so a caller inside a transaction sees its own changes.
-func AssignedReportingNow(ctx context.Context, q *db.Queries) (AssignedReporting, error) {
-	a := AssignedReporting{sections: HostReporting{hosts: map[string]ReportingSettings{}}, members: HostReporting{hosts: map[string]ReportingSettings{}}}
-	var err error
-	if a.members.rest, err = defaultReporting(ctx, q); err != nil {
-		return a, err
-	}
-	rows, err := q.ListAssignedReporting(ctx)
-	if err != nil {
-		return a, err
-	}
-	for _, r := range rows {
-		own := reportingSection(r.Reporting, "policy_id", r.PolicyID)
-		a.sections.hosts[r.TargetType+" "+r.TargetID+" "+r.PolicyID] = own
-		if _, decided := a.members.hosts[r.TargetID]; r.TargetType == "group" && !decided {
-			a.members.hosts[r.TargetID] = own.over(a.members.rest)
-		}
-	}
-	return a, nil
-}
-
 func (s ReportingSettings) over(below ReportingSettings) ReportingSettings {
 	if s.HostDownAlerts == nil {
 		s.HostDownAlerts = below.HostDownAlerts

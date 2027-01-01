@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/logref"
+	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 	redisclient "github.com/redis/go-redis/v9"
 )
@@ -301,7 +302,7 @@ func (r *Registry) forwardScoped(pod, apiID, scope string, messageType int, data
 	if r.rdb == nil {
 		return ErrNotConnected
 	}
-	if err := r.publishToPod(pod, apiID, messageType, data, &scope); err != nil {
+	if err := r.publishToPod(pod, apiID, messageType, data, &scope, ""); err != nil {
 		return ErrNotConnected
 	}
 	return nil
@@ -333,6 +334,36 @@ func (r *Registry) SendJSONScopedWithTimeout(apiID, scope string, v any, timeout
 		return r.SendJSONScoped(apiID, scope, v)
 	}
 	return e.writeWithin(timeout, func() error { return e.ws.WriteJSON(v) })
+}
+
+// ErrNotConfirmed is returned when the server that holds the connection did not say it wrote the message.
+var ErrNotConfirmed = errors.New("the server holding the agent's connection did not confirm the send")
+
+// SendJSONConfirmed writes v to the agent and returns nil only once it is on the agent's socket, also when another
+// server holds the connection.
+func (r *Registry) SendJSONConfirmed(ctx context.Context, apiID, scope string, v any, timeout time.Duration) error {
+	e, pod, ok := r.scopedEntry(apiID, scope)
+	if !ok {
+		return ErrNotConnected
+	}
+	if e != nil {
+		return e.writeWithin(timeout, func() error { return e.ws.WriteJSON(v) })
+	}
+	if r.rdb == nil {
+		return ErrNotConnected
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	ack := "agent:ack:" + uuid.NewString()
+	if err := r.publishToPod(pod, apiID, websocket.TextMessage, b, &scope, ack); err != nil {
+		return ErrNotConnected
+	}
+	if err := r.rdb.BLPop(ctx, max(timeout, time.Second), ack).Err(); err != nil {
+		return ErrNotConfirmed
+	}
+	return nil
 }
 
 func (r *Registry) SendMessageScoped(apiID, scope string, messageType int, data []byte) error {
@@ -671,6 +702,8 @@ func (r *Registry) handlePubSubMessage(channel string, payload []byte) {
 		MessageType int     `json:"message_type"`
 		DataB64     string  `json:"data"`
 		Scope       *string `json:"scope"`
+		// Ack is the list the sender waits on for a written message.
+		Ack string `json:"ack"`
 	}
 	if err := json.Unmarshal(payload, &fwd); err != nil {
 		slog.Error("agentregistry: invalid forward payload", "error", err)
@@ -691,6 +724,15 @@ func (r *Registry) handlePubSubMessage(channel string, payload []byte) {
 		defer e.writeMu.Unlock()
 		if err := e.ws.WriteMessage(fwd.MessageType, data); err != nil {
 			slog.Error("agentregistry: forward to local send failed", "error", err)
+			return
+		}
+		if strings.HasPrefix(fwd.Ack, "agent:ack:") {
+			pipe := r.rdb.Pipeline()
+			pipe.LPush(r.distCtx, fwd.Ack, "1")
+			pipe.Expire(r.distCtx, fwd.Ack, time.Minute)
+			if _, err := pipe.Exec(r.distCtx); err != nil {
+				slog.Warn("agentregistry: forwarded message not confirmed", "error", err)
+			}
 		}
 		return
 	}
@@ -755,11 +797,11 @@ func (r *Registry) publishForward(apiID string, messageType int, data []byte) er
 	r.mu.RLock()
 	pod := r.podMap[apiID]
 	r.mu.RUnlock()
-	return r.publishToPod(pod, apiID, messageType, data, nil)
+	return r.publishToPod(pod, apiID, messageType, data, nil, "")
 }
 
 // A nil scope keeps the envelope as peers without scoped sends expect it.
-func (r *Registry) publishToPod(pod, apiID string, messageType int, data []byte, scope *string) error {
+func (r *Registry) publishToPod(pod, apiID string, messageType int, data []byte, scope *string, ack string) error {
 	r.mu.RLock()
 	self := r.podID
 	r.mu.RUnlock()
@@ -773,6 +815,9 @@ func (r *Registry) publishToPod(pod, apiID string, messageType int, data []byte,
 	fwd := map[string]any{"api_id": apiID, "message_type": messageType, "data": b64}
 	if scope != nil {
 		fwd["scope"] = *scope
+	}
+	if ack != "" {
+		fwd["ack"] = ack
 	}
 	b, _ := json.Marshal(fwd)
 	ch := fmt.Sprintf("agent:pod:%s", pod)

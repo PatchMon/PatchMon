@@ -185,6 +185,8 @@ type Querier interface {
 	CompleteHostRebootsAfterBoot(ctx context.Context, arg CompleteHostRebootsAfterBootParams) ([]CompleteHostRebootsAfterBootRow, error)
 	CompleteRollout(ctx context.Context, arg CompleteRolloutParams) (int64, error)
 	ConfirmFleetMember(ctx context.Context, arg ConfirmFleetMemberParams) (MspFleetMember, error)
+	// A host whose agent started or whose connection ended since it was taken is left as not told.
+	ConfirmScanIntervals(ctx context.Context, arg ConfirmScanIntervalsParams) error
 	// The node is asked again at once: what else it says about the guest still counts.
 	ConfirmSnapshotThawed(ctx context.Context, arg ConfirmSnapshotThawedParams) (int64, error)
 	ConfirmUserEmail(ctx context.Context, arg ConfirmUserEmailParams) (int64, error)
@@ -487,6 +489,11 @@ type Querier interface {
 	ForgetCredentialOfRunningScans(ctx context.Context, hostID string) error
 	ForgetFleetClusterMove(ctx context.Context, id string) error
 	ForgetFleetHomeToken(ctx context.Context, id string) error
+	// A message sent shortly before a connection ended may never have been read. The same interval is sent a second time
+	// only once, or an agent that keeps reconnecting would restart its scan timer each time and never scan.
+	ForgetUnreadScanInterval(ctx context.Context, arg ForgetUnreadScanIntervalParams) error
+	// Makes the next send reach an agent that was never told its interval. One that was told keeps its scan timer.
+	ForgetUntoldScanInterval(ctx context.Context, hostID string) error
 	GetAcceptedVersionsByUserID(ctx context.Context, userID string) ([]string, error)
 	GetAccountLinkEnrolment(ctx context.Context, userID string) (AccountLinkEnrolment, error)
 	GetAccountLinkEnrolmentWait(ctx context.Context, arg GetAccountLinkEnrolmentWaitParams) (AccountLinkEnrolmentWait, error)
@@ -564,6 +571,8 @@ type Querier interface {
 	GetFleetMemberRows(ctx context.Context, id string) ([]byte, error)
 	// The policy a host would get from joining only this group; keep the ORDER BY in step with ListPolicyScheduleLayers.
 	GetGroupWinningPolicySettings(ctx context.Context, hostGroupID string) (GetGroupWinningPolicySettingsRow, error)
+	// The policy a host in only these groups would get; keep the ORDER BY in step with GetAssignedPolicyForHost.
+	GetGroupsWinningPolicySettings(ctx context.Context, hostGroupIds []string) (GetGroupsWinningPolicySettingsRow, error)
 	GetGuestJob(ctx context.Context, id string) (GuestJob, error)
 	GetGuestSnapshot(ctx context.Context, id string) (GuestSnapshot, error)
 	// The patch run that keeps reboots and settings back: an active one, or a cancelled, disconnected or stalled one whose
@@ -658,6 +667,7 @@ type Querier interface {
 	// The policy's active rollout and the host's place in it, if any. The host waits while it still gets a run, which
 	// includes a run that was never made or ran out of its window: the next sweep queues those again.
 	GetHostRollout(ctx context.Context, arg GetHostRolloutParams) (GetHostRolloutRow, error)
+	GetHostScanInterval(ctx context.Context, hostID string) (GetHostScanIntervalRow, error)
 	// Windows Update (WUA) specific queries
 	// These operate on host_packages rows where category='Windows Update' and wua_guid IS NOT NULL
 	// Returns all Windows Update entries for a host, most recently checked first.
@@ -951,7 +961,7 @@ type Querier interface {
 	ListAllCalendarFeeds(ctx context.Context) ([]ListAllCalendarFeedsRow, error)
 	ListAllHostIDs(ctx context.Context) ([]string, error)
 	// Every assignment of a non-default policy, the one that wins on its target first; keep the ORDER BY in step with GetAssignedPolicyForHost.
-	ListAssignedReporting(ctx context.Context) ([]ListAssignedReportingRow, error)
+	ListAssignedSections(ctx context.Context) ([]ListAssignedSectionsRow, error)
 	ListAttentionFailedRuns(ctx context.Context, arg ListAttentionFailedRunsParams) ([]ListAttentionFailedRunsRow, error)
 	ListAttentionOfflineHosts(ctx context.Context, arg ListAttentionOfflineHostsParams) ([]ListAttentionOfflineHostsRow, error)
 	ListAttentionPendingApprovalRuns(ctx context.Context, arg ListAttentionPendingApprovalRunsParams) ([]ListAttentionPendingApprovalRunsRow, error)
@@ -1169,6 +1179,9 @@ type Querier interface {
 	ListRunInstalledWUA(ctx context.Context, patchRunID string) ([]ListRunInstalledWUARow, error)
 	ListRunningComplianceScansOfHost(ctx context.Context, hostID string) ([]ListRunningComplianceScansOfHostRow, error)
 	ListRunsWithOpenSteps(ctx context.Context) ([]string, error)
+	// Hosts that scan on a schedule and were last told another interval than their policies give them now. Keep the ORDER BY
+	// in step with GetAssignedPolicyForHost. Assignments are looked up only when a policy other than the default sets an interval.
+	ListScanIntervalsToSend(ctx context.Context, arg ListScanIntervalsToSendParams) ([]ListScanIntervalsToSendRow, error)
 	ListScheduledReports(ctx context.Context) ([]ScheduledReport, error)
 	ListScheduledReportsDue(ctx context.Context, nextRunAt pgtype.Timestamp) ([]ScheduledReport, error)
 	ListSelectedHostUpdates(ctx context.Context, arg ListSelectedHostUpdatesParams) ([]ListSelectedHostUpdatesRow, error)
@@ -1328,6 +1341,7 @@ type Querier interface {
 	PruneVulnRiskHistory(ctx context.Context) error
 	PruneVulnScanRequests(ctx context.Context) error
 	PruneVulnScans(ctx context.Context) error
+	RecheckScanInterval(ctx context.Context, hostID string) error
 	RecordAccountLinkServerError(ctx context.Context, arg RecordAccountLinkServerErrorParams) error
 	RecordAccountLinkServerOK(ctx context.Context, arg RecordAccountLinkServerOKParams) error
 	RecordHostSeat(ctx context.Context, arg RecordHostSeatParams) error
@@ -1348,6 +1362,7 @@ type Querier interface {
 	ReleasePolicyFireHost(ctx context.Context, arg ReleasePolicyFireHostParams) error
 	ReleasePolicySchedulerLease(ctx context.Context, arg ReleasePolicySchedulerLeaseParams) error
 	ReleaseRolloutHost(ctx context.Context, arg ReleaseRolloutHostParams) error
+	ReleaseScanIntervals(ctx context.Context, hostIds []string) error
 	ReleaseUnusedRunSnapshot(ctx context.Context, arg ReleaseUnusedRunSnapshotParams) (int64, error)
 	RemoveFleetClient(ctx context.Context, arg RemoveFleetClientParams) error
 	RemoveMSPClientGroupsExcept(ctx context.Context, arg RemoveMSPClientGroupsExceptParams) error
@@ -1411,6 +1426,7 @@ type Querier interface {
 	SaveHypervisorLink(ctx context.Context, arg SaveHypervisorLinkParams) error
 	SaveMSPClientUser(ctx context.Context, arg SaveMSPClientUserParams) error
 	SaveVulnFeedState(ctx context.Context, arg SaveVulnFeedStateParams) error
+	ScanIntervalAgentStarted(ctx context.Context, hostID string) error
 	SeatHeldByDeletedMachine(ctx context.Context, machineKey string) (bool, error)
 	SetAccountLinkCluster(ctx context.Context, clusterID string) error
 	SetAccountLinkEnrolmentExpiry(ctx context.Context, arg SetAccountLinkEnrolmentExpiryParams) (int64, error)
@@ -1490,10 +1506,14 @@ type Querier interface {
 	StartPatchRunStep(ctx context.Context, arg StartPatchRunStepParams) (int64, error)
 	StartPostPhase(ctx context.Context, id string) (int64, error)
 	StartRollout(ctx context.Context, arg StartRolloutParams) (int64, error)
+	StopScanIntervalSend(ctx context.Context, apiID string) error
 	StoreLicenseDocument(ctx context.Context, arg StoreLicenseDocumentParams) (int64, error)
 	StoreRefreshedDocument(ctx context.Context, arg StoreRefreshedDocumentParams) (int64, error)
 	// Before a resume resets them, the lost runs of hosts whose agent disconnected are ended, so a late report is refused.
 	SupersedeDisconnectedRolloutRuns(ctx context.Context, arg SupersedeDisconnectedRolloutRunsParams) (int64, error)
+	// Taken before the messages go out, so that two senders never both tell an agent. A server that stops while it sends
+	// leaves the mark, and after a minute the agent is told again. Returns the hosts this sender took.
+	TakeScanIntervals(ctx context.Context, arg TakeScanIntervalsParams) ([]string, error)
 	TakeVulnManualRequest(ctx context.Context, hostID string) (bool, error)
 	ToggleHostRepository(ctx context.Context, arg ToggleHostRepositoryParams) error
 	// What a report prints of the hosts with the most pending updates, of all hosts or of host_ids.
@@ -1608,6 +1628,7 @@ type Querier interface {
 	// output on the terminal stage; REPLACE (not append) so the final record is never
 	// a duplicate of the streamed progress. Only an open dry run can become validated.
 	UpdatePatchRunValidated(ctx context.Context, arg UpdatePatchRunValidatedParams) (int64, error)
+	// The old settings columns follow the default policy, for older API clients and an older server on the same database.
 	UpdatePolicy(ctx context.Context, arg UpdatePolicyParams) error
 	UpdateRepository(ctx context.Context, arg UpdateRepositoryParams) error
 	UpdateScheduledReport(ctx context.Context, arg UpdateScheduledReportParams) (ScheduledReport, error)
