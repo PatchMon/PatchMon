@@ -38,8 +38,9 @@ import {
 	complianceActiveScansQuery,
 	complianceDashboardQuery,
 	hostFilterOptionsQuery,
+	publicSettingsQuery,
 } from "../queries/pageQueries";
-import { adminHostsAPI, settingsAPI } from "../utils/api";
+import { adminHostsAPI } from "../utils/api";
 import { complianceAPI } from "../utils/complianceApi";
 import {
 	MSCP_REPORT_ONLY_NOTE,
@@ -193,8 +194,7 @@ const Compliance = () => {
 	// update_interval drives the host picker's reporting dot, the same ×2
 	// boundary the Hosts table and HostStatusPills use.
 	const { data: complianceSettings } = useQuery({
-		queryKey: ["settings", "public"],
-		queryFn: () => settingsAPI.getPublic().then((res) => res.data),
+		...publicSettingsQuery,
 		staleTime: 5 * 60 * 1000,
 	});
 	const updateIntervalMinutes = (() => {

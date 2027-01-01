@@ -66,7 +66,6 @@ import HostPolicyTab from "../components/host/HostPolicyTab";
 import HostRebootCard from "../components/host/HostRebootCard";
 import HostRunsCard from "../components/host/HostRunsCard";
 import HostStatusSentence from "../components/host/HostStatusSentence";
-import HypervisorCard from "../components/host/HypervisorCard";
 import InstallWarningBanner from "../components/host/InstallWarningBanner";
 import ReadOnlyHostBanner from "../components/host/ReadOnlyHostBanner";
 import ReportRejectedBanner from "../components/host/ReportRejectedBanner";
@@ -95,7 +94,10 @@ import { useHostDetailTab } from "../hooks/useHostDetailTab";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import { useReadinessNotice } from "../hooks/useReadinessNotice";
 import { useTick } from "../hooks/useTick";
-import { hostFilterOptionsQuery } from "../queries/pageQueries";
+import {
+	hostFilterOptionsQuery,
+	publicSettingsQuery,
+} from "../queries/pageQueries";
 import {
 	adminHostsAPI,
 	alertsAPI,
@@ -438,29 +440,7 @@ const HostDetail = () => {
 		}
 	}, [openGuestsOnMobile]);
 
-	// Fetch global settings to check if auto-update master toggle is enabled
-	// Try public endpoint first (works for all users), fallback to full settings if user has permissions
-	const { data: settings } = useQuery({
-		queryKey: ["settings", "public"],
-		queryFn: async () => {
-			try {
-				// Try public endpoint first (available to all authenticated users)
-				return await settingsAPI.getPublic().then((res) => res.data);
-			} catch (error) {
-				// If public endpoint fails, try full settings (requires can_manage_settings)
-				if (error.response?.status === 403 || error.response?.status === 401) {
-					try {
-						return await settingsAPI.get().then((res) => res.data);
-					} catch (_e) {
-						// If both fail, return minimal default
-						return { auto_update: false, alerts_enabled: true };
-					}
-				}
-				// For other errors, return minimal default
-				return { auto_update: false, alerts_enabled: true };
-			}
-		},
-	});
+	const { data: settings } = useQuery(publicSettingsQuery);
 
 	// WebSocket connection status using polling (secure - uses httpOnly cookies)
 	const [wsStatus, setWsStatus] = useState(null);
@@ -1807,6 +1787,11 @@ const HostDetail = () => {
 			});
 	};
 
+	const openGuests = () => {
+		handleTabChange("guests");
+		mobileGuestsRef.current?.scrollIntoView?.({ block: "start" });
+	};
+
 	const networkSection = (
 		<HostNetworkSection
 			host={host}
@@ -1830,7 +1815,7 @@ const HostDetail = () => {
 	const notesFillRow = complianceOn !== showAlertsCard;
 
 	const overview = (
-		<div className="grid grid-cols-1 lg:grid-cols-6 gap-4 pb-4">
+		<div className="grid grid-cols-1 lg:grid-cols-6 gap-4 pb-4 lg:pb-0">
 			<div className="min-w-0 grid grid-cols-1 lg:col-span-6 lg:grid-cols-2 xl:grid-cols-3 gap-4">
 				<HostInfoCard
 					host={host}
@@ -1857,6 +1842,11 @@ const HostDetail = () => {
 				/>
 				<HostIntegrationsCard
 					query={integrationsQuery}
+					hostId={hostId}
+					host={host}
+					nodeKnown={!nodeSummaryPending}
+					isHypervisor={isHypervisor}
+					onOpenGuests={openGuests}
 					onOpenPolicy={openPolicy}
 				/>
 			</div>
@@ -1912,11 +1902,14 @@ const HostDetail = () => {
 				/>
 			)}
 			{showAlertsCard && (
-				<HostAlertsCard hostId={hostId} className="lg:col-span-3" />
+				<HostAlertsCard
+					hostId={hostId}
+					className="lg:col-span-3"
+					shown={complianceOn ? 2 : 3}
+				/>
 			)}
 			<HostNotesCard
 				className={notesFillRow ? "lg:col-span-6" : "lg:col-span-3"}
-				low={notesFillRow}
 				notes={notes}
 				onChange={setNotes}
 				onSave={() => updateNotesMutation.mutate({ hostId: host.id, notes })}
@@ -1924,16 +1917,6 @@ const HostDetail = () => {
 				canManage={mayManageHost}
 				message={notesMessage}
 			/>
-			{!nodeSummaryPending && (
-				<div className="min-w-0 lg:col-span-6 empty:hidden">
-					<HypervisorCard
-						framed
-						hostId={hostId}
-						host={host}
-						isHypervisor={isHypervisor}
-					/>
-				</div>
-			)}
 		</div>
 	);
 
@@ -2085,7 +2068,7 @@ const HostDetail = () => {
 
 			<ReadOnlyHostBanner host={host} />
 
-			<div className={`motion-stagger mb-6 ${statPillGridClass(4)}`}>
+			<div className={`motion-stagger mb-4 ${statPillGridClass(4)}`}>
 				<StatPill
 					icon={Package}
 					iconClass="text-primary-600"

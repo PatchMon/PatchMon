@@ -85,10 +85,33 @@ func TestTheHostGroupLimitOfACredential(t *testing.T) {
 	_, settings := r.signedIn(account{name: "settings", role: "settings"})
 	a, b := r.group("a"), r.group("b")
 
-	for _, sent := range []any{nil, []string{}} {
-		tok, code, body := boss.issueToken("api", map[string]any{"allowed_host_group_ids": sent})
-		if code != http.StatusCreated || !strings.Contains(body, `"allowed_host_group_ids":[]`) || r.value(`SELECT allowed_host_group_ids::text FROM auto_enrollment_tokens WHERE id = $1`, tok.id) != "" {
-			t.Errorf("create with %v: %d %s", sent, code, body)
+	tokens := func() string { return r.value(`SELECT COUNT(*)::text FROM auto_enrollment_tokens`) }
+	for _, c := range []struct {
+		kind  string
+		more  map[string]any
+		code  int
+		group string
+	}{
+		{"api", map[string]any{"allowed_host_group_ids": nil, "all_hosts": true}, 201, ""},
+		{"api", map[string]any{"allowed_host_group_ids": nil}, 400, ""},
+		{"api", map[string]any{"allowed_host_group_ids": nil, "all_hosts": false}, 400, ""},
+		{"api", map[string]any{"allowed_host_group_ids": []string{}}, 400, ""},
+		{"api", map[string]any{"allowed_host_group_ids": []string{}, "all_hosts": true}, 400, ""},
+		{"api", map[string]any{"allowed_host_group_ids": []string{a}, "all_hosts": true}, 400, ""},
+		{"api", map[string]any{"allowed_host_group_ids": []string{a}, "all_hosts": false}, 201, "{" + a + "}"},
+		{"gethomepage", nil, 201, ""},
+		{"gethomepage", map[string]any{"allowed_host_group_ids": []string{}}, 201, ""},
+		{"direct-host", nil, 201, ""},
+	} {
+		before := tokens()
+		tok, code, body := boss.issueToken(c.kind, c.more)
+		if code != c.code || (code == 400) != (tokens() == before) || code == 201 && r.value(`SELECT allowed_host_group_ids::text FROM auto_enrollment_tokens WHERE id = $1`, tok.id) != c.group {
+			t.Errorf("create %s with %v: %d %s", c.kind, c.more, code, body)
+		}
+		if c.kind != "api" {
+			if rec := boss.do(http.MethodPatch, "/api/v1/auto-enrollment/tokens/"+tok.id, map[string]any{"token_name": "renamed", "allowed_host_group_ids": []string{}}); rec.Code != 200 {
+				t.Errorf("edit %s: %d %s", c.kind, rec.Code, rec.Body)
+			}
 		}
 	}
 	for says, more := range map[string]map[string]any{
@@ -106,8 +129,8 @@ func TestTheHostGroupLimitOfACredential(t *testing.T) {
 	r.exec(`DELETE FROM host_groups WHERE id = $1`, a)
 	only := func(ids ...string) string { return "{" + strings.Join(ids, ",") + "}" }
 	changes := func() string {
-		return r.value(`SELECT COUNT(*)::text FROM audit_logs WHERE event IN ('api_credential_created', 'api_credential_changed') AND user_id IS NOT NULL AND jsonb_typeof(details::jsonb -> 'changes' -> 'allowed_host_group_ids' -> 'new') = 'array'
-			OR event = 'api_credential_changed' AND details::jsonb -> 'changes' -> 'allowed_host_group_ids' ->> 'new' = 'all hosts'`)
+		return r.value(`SELECT COUNT(*)::text FROM audit_logs WHERE details::jsonb ->> 'credential_id' = $1 AND (event IN ('api_credential_created', 'api_credential_changed') AND user_id IS NOT NULL AND jsonb_typeof(details::jsonb -> 'changes' -> 'allowed_host_group_ids' -> 'new') = 'array'
+			OR event = 'api_credential_changed' AND details::jsonb -> 'changes' -> 'allowed_host_group_ids' ->> 'new' = 'all hosts')`, tok.id)
 	}
 	if n := changes(); n != "1" {
 		t.Errorf("%s audit entries after the create, want 1", n)
@@ -125,11 +148,15 @@ func TestTheHostGroupLimitOfACredential(t *testing.T) {
 		{"a deleted group sent back", boss, map[string]any{"allowed_host_group_ids": []string{a}}, 200, only(a), "1"},
 		{"an unknown group", boss, map[string]any{"allowed_host_group_ids": []string{a, "nope"}}, 400, only(a), "1"},
 		{"wider without the permissions", settings, map[string]any{"allowed_host_group_ids": []string{a, b}}, 403, only(a), "1"},
-		{"every host without the permissions", settings, map[string]any{"allowed_host_group_ids": []string{}}, 403, only(a), "1"},
+		{"every host without the permissions", settings, map[string]any{"all_hosts": true}, 403, only(a), "1"},
 		{"wider", boss, map[string]any{"allowed_host_group_ids": []string{a, b}}, 200, only(a, b), "2"},
 		{"narrower without the permissions", settings, map[string]any{"allowed_host_group_ids": []string{b}}, 200, only(b), "3"},
 		{"a deleted group it no longer has", boss, map[string]any{"allowed_host_group_ids": []string{a}}, 400, only(b), "3"},
-		{"every host", boss, map[string]any{"allowed_host_group_ids": []string{}}, 200, "", "4"},
+		{"an empty list", boss, map[string]any{"allowed_host_group_ids": []string{}, "token_name": "no"}, 400, only(b), "3"},
+		{"groups and every host", boss, map[string]any{"allowed_host_group_ids": []string{b}, "all_hosts": true}, 400, only(b), "3"},
+		{"not every host", boss, map[string]any{"all_hosts": false, "token_name": "kept"}, 200, only(b), "3"},
+		{"every host", boss, map[string]any{"all_hosts": true}, 200, "", "4"},
+		{"another field of one without groups", boss, map[string]any{"token_name": "renamed"}, 200, "", "4"},
 	} {
 		rec := c.who.do(http.MethodPatch, "/api/v1/auto-enrollment/tokens/"+tok.id, c.body)
 		got := r.value(`SELECT allowed_host_group_ids::text FROM auto_enrollment_tokens WHERE id = $1`, tok.id)

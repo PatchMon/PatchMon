@@ -1,13 +1,10 @@
-import {
-	installUsage,
-	portalBaseURL,
-	startSignup,
-} from "../../utils/licenceSignup";
+import { usePortalSignup } from "../../hooks/usePortalSignup";
 import { licenseErrorMessage } from "../../utils/license";
 import { LicencePageError } from "./LicencePageState";
 
 const RegisterAction = ({ account, label }) => {
-	const { canManageLicence, settings, status, statusQuery } = account;
+	const { canManageLicence, status, statusQuery } = account;
+	const portal = usePortalSignup();
 	if (!canManageLicence) {
 		return (
 			<p className="text-sm text-secondary-700 dark:text-secondary-200">
@@ -27,12 +24,6 @@ const RegisterAction = ({ account, label }) => {
 			/>
 		);
 	}
-	const signup = () =>
-		startSignup(
-			portalBaseURL(settings),
-			status.install.install_id,
-			installUsage(status),
-		);
 	return [
 		{ label, className: "btn-primary" },
 		{ label: "See prices", className: "btn-outline" },
@@ -40,11 +31,11 @@ const RegisterAction = ({ account, label }) => {
 		<button
 			key={button.label}
 			type="button"
-			onClick={signup}
-			disabled={!status?.install?.install_id}
+			onClick={() => portal.signup(status, button.label)}
+			disabled={!status?.install?.install_id || portal.busy}
 			className={`${button.className} min-h-[44px] w-fit disabled:opacity-50 disabled:cursor-not-allowed`}
 		>
-			{button.label}
+			{portal.text(button.label)}
 		</button>
 	));
 };

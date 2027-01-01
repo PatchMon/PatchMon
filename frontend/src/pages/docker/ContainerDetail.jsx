@@ -11,7 +11,7 @@ import { Link, useParams } from "react-router-dom";
 import UpdateStatusBadge from "../../components/docker/UpdateStatusBadge";
 import LoadError from "../../components/LoadError";
 import PageHeader from "../../components/layout/PageHeader";
-import api, { formatRelativeTime } from "../../utils/api";
+import api, { formatDate, formatRelativeTime } from "../../utils/api";
 import { getSourceDisplayName, shortImageId } from "../../utils/docker";
 import { failedToLoad } from "../../utils/loadErrors";
 
@@ -234,7 +234,7 @@ const ContainerDetail = () => {
 									<dd className="mt-1 text-sm text-secondary-900 dark:text-white">
 										{formatRelativeTime(container.started_at)}
 										<span className="block text-xs text-secondary-500 dark:text-white">
-											{new Date(container.started_at).toLocaleString()}
+											{formatDate(container.started_at)}
 										</span>
 									</dd>
 								</div>

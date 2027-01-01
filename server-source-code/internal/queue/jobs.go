@@ -949,14 +949,14 @@ func (h *RunPatchHandler) clientRefused(ctx context.Context, runID string) (bool
 	return true, nil
 }
 
-// credentialClosed cancels a run whose API credential was disabled or deleted, and reports whether it did.
-func (h *RunPatchHandler) credentialClosed(ctx context.Context, runID string) (bool, error) {
-	cancelled, err := h.patchRuns.CancelOfClosedCredential(ctx, runID)
+// credentialGone cancels a run that its API credential may not start any more, and reports whether it did.
+func (h *RunPatchHandler) credentialGone(ctx context.Context, runID string) (bool, error) {
+	cancelled, err := h.patchRuns.CancelWithoutCredential(ctx, runID)
 	if err != nil {
 		return false, fmt.Errorf("check the run's API credential: %w", err)
 	}
 	if cancelled {
-		h.log.Info("run_patch: the run's API credential was disabled or deleted", "patch_run_id", runID)
+		h.log.Info("run_patch: the run's API credential may not start it any more", "patch_run_id", runID)
 	}
 	return cancelled, nil
 }
@@ -1036,7 +1036,7 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 		return err
 	}
 
-	if cancelled, err := h.credentialClosed(ctx, p.PatchRunID); err != nil || cancelled {
+	if cancelled, err := h.credentialGone(ctx, p.PatchRunID); err != nil || cancelled {
 		return err
 	}
 

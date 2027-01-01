@@ -552,6 +552,9 @@ const relativeAgo = (value, now) => {
 	return `${roughSpan(ms)} ago`;
 };
 
+export const startedByCredential = (run) =>
+	`Started by API credential ${run.api_credential_name}${run.triggered_by_username ? ` of ${run.triggered_by_username}` : ""}`;
+
 export const approvalReview = (run, viewer, now = Date.now()) => {
 	if (!run) return [];
 	const host = runHostName(run);
@@ -563,6 +566,7 @@ export const approvalReview = (run, viewer, now = Date.now()) => {
 		: "The schedule";
 	const ago = relativeAgo(run.created_at, now);
 	lines.push(`${who} asked to patch ${host}${ago ? ` ${ago}` : ""}.`);
+	if (run.api_credential_name) lines.push(`${startedByCredential(run)}.`);
 	const names = requestedNames(run);
 	const checked =
 		run.status === "validated" || run.status === "dry_run_completed";

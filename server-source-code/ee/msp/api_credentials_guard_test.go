@@ -309,7 +309,7 @@ func TestOnlyARoleWithTheScopesMakesACredentialWider(t *testing.T) {
 		`{"allowed_ip_ranges":[]}`:                              true,
 		`{"allowed_ip_ranges":["10.0.0.0/8"]}`:                  true,
 		`{"allowed_ip_ranges":["10.9.1.1","192.0.2.1"]}`:        true,
-		`{"allowed_host_group_ids":[]}`:                         true,
+		`{"all_hosts":true}`:                                    true,
 		`{"allowed_ip_ranges":["0.0.0.0/00"]}`:                  true,
 		`{"allowed_ip_ranges":["0.0.0.0/0"]}`:                   true,
 		`{"allowed_ip_ranges":["::ffff:0:0/96"]}`:               true,
@@ -337,11 +337,11 @@ func TestOnlyARoleWithTheScopesMakesACredentialWider(t *testing.T) {
 		if rec := w.do(boss, http.MethodPatch, "/api/v1/auto-enrollment/tokens/"+c.id, `{"allowed_ip_ranges":`+list+`}`); rec.Code != http.StatusBadRequest || state() != kept {
 			t.Errorf("edit to %s: %d %s", list, rec.Code, rec.Body)
 		}
-		if rec := w.do(boss, http.MethodPost, "/api/v1/auto-enrollment/tokens", `{"token_name":"x","metadata":{"integration_type":"api"},"allowed_ip_ranges":`+list+`}`); rec.Code != http.StatusBadRequest {
+		if rec := w.do(boss, http.MethodPost, "/api/v1/auto-enrollment/tokens", `{"token_name":"x","all_hosts":true,"metadata":{"integration_type":"api"},"allowed_ip_ranges":`+list+`}`); rec.Code != http.StatusBadRequest {
 			t.Errorf("create with %s: %d %s", list, rec.Code, rec.Body)
 		}
 	}
-	rec := w.do(boss, http.MethodPost, "/api/v1/auto-enrollment/tokens", `{"token_name":"made","metadata":{"integration_type":"api"},"scopes":{"host":["get"]}}`)
+	rec := w.do(boss, http.MethodPost, "/api/v1/auto-enrollment/tokens", `{"token_name":"made","all_hosts":true,"metadata":{"integration_type":"api"},"scopes":{"host":["get"]}}`)
 	var made struct {
 		Token struct {
 			ID     string `json:"id"`
@@ -395,6 +395,32 @@ func TestALimitedCredentialDoesNotLearnOfOtherGroups(t *testing.T) {
 	}
 	if code, _, body := c.get("/docker/images"); code != http.StatusOK || strings.Contains(body, "2031") {
 		t.Errorf("times from other hosts: %d %s", code, body)
+	}
+}
+
+func TestACredentialDeletesAGroupOnlyWhenItMayGiveLaterHostsTheDefaultPolicy(t *testing.T) {
+	w := newAPIWorld(t)
+	group, pol, now := uuid.NewString(), uuid.NewString(), time.Now().UTC()
+	w.exec(`UPDATE policies SET settings = '{"version":1,"schedule":{"trigger":"on_available"},"reboot":{"reboot_policy":"always"}}' WHERE is_default`)
+	w.insert("host_groups", map[string]any{"id": group, "name": "by-hand", "created_at": now, "updated_at": now})
+	w.insert("policies", map[string]any{"id": pol, "name": "by hand", "priority": -100, "settings": `{"version":1,"schedule":{"trigger":"manual"}}`})
+	w.insert("policy_assignments", map[string]any{"id": uuid.NewString(), "policy_id": pol, "target_type": "group", "target_id": group})
+	pointing := w.credential("pointing", w.staffID, map[string][]string{"host": {"get"}})
+	w.exec(`UPDATE auto_enrollment_tokens SET default_host_group_id = $2 WHERE id = $1`, pointing.id, group)
+	for _, c := range []struct {
+		name   string
+		scopes map[string][]string
+		code   int
+		says   string
+	}{
+		{"groups", map[string][]string{"host_group": {"manage"}}, http.StatusForbidden, "needs the scope patching:run"},
+		{"patching", map[string][]string{"host_group": {"manage"}, "patching": {"run"}}, http.StatusForbidden, "needs the scope reboot:run"},
+		{"rebooting", map[string][]string{"host_group": {"manage"}, "patching": {"run"}, "reboot": {"run"}}, http.StatusOK, ""},
+	} {
+		rec := w.credential(c.name, w.staffID, c.scopes).do(http.MethodDelete, "/host_groups/"+group, nil)
+		if rec.Code != c.code || !strings.Contains(rec.Body.String(), c.says) {
+			t.Errorf("%s: %d %s, want %d %s", c.name, rec.Code, rec.Body, c.code, c.says)
+		}
 	}
 }
 

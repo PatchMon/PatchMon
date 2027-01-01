@@ -51,7 +51,9 @@ var scrubbers = []struct {
 	{regexp.MustCompile(`[0-9a-f]{64}`), "HEX"},
 	{regexp.MustCompile(`[A-Za-z0-9_-]{43}`), "RANDOM"},
 	{regexp.MustCompile(`tfa:used:ID:\d+`), "tfa:used:ID:STEP"},
-	{regexp.MustCompile(`"(remaining_seconds|retry_after)":\d+`), `"$1":N`},
+	{regexp.MustCompile(`"(remaining_seconds|retry_after|uptime_seconds|used_memory_bytes)":\d+`), `"$1":N`},
+	{regexp.MustCompile(`"database":\{"response_ms":[\d.]+,"size_bytes":\d+\}`), `"database":FIGURES`},
+	{regexp.MustCompile(`"response_ms":[\d.]+`), `"response_ms":N`},
 }
 
 func scrub(v string) string {

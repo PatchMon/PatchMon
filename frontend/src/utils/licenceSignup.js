@@ -36,7 +36,14 @@ export const installUsage = (status) => ({
 	macs: status?.seats?.macos_agents,
 });
 
-export const signupURL = (portalBase, installId, returnURL, state, usage) => {
+export const signupURL = (
+	portalBase,
+	installId,
+	returnURL,
+	state,
+	usage,
+	{ offline = false } = {},
+) => {
 	const params = new URLSearchParams({
 		product: "patchmon",
 		intent: "selfhosted",
@@ -50,7 +57,15 @@ export const signupURL = (portalBase, installId, returnURL, state, usage) => {
 			params.set(key, String(Math.min(Math.max(value, 0), MAX_USAGE_PARAM)));
 		}
 	}
+	if (offline) params.set("delivery", "offline");
 	return `${portalBase}/customer-signup?${params.toString()}`;
+};
+
+export const clearSignup = () => {
+	try {
+		sessionStorage.removeItem(SIGNUP_STATE_KEY);
+		sessionStorage.removeItem(WIZARD_SIGNUP_KEY);
+	} catch {}
 };
 
 export const takeSignupFromWizard = () => {
@@ -67,7 +82,7 @@ export const startSignup = (
 	portalBase,
 	installId,
 	usage,
-	{ fromWizard = false } = {},
+	{ fromWizard = false, offline = false } = {},
 ) => {
 	const state = newSignupState();
 	try {
@@ -76,6 +91,8 @@ export const startSignup = (
 		else sessionStorage.removeItem(WIZARD_SIGNUP_KEY);
 	} catch {}
 	window.location.assign(
-		signupURL(portalBase, installId, window.location.origin, state, usage),
+		signupURL(portalBase, installId, window.location.origin, state, usage, {
+			offline,
+		}),
 	);
 };

@@ -2,6 +2,7 @@ import { ExternalLink, RefreshCw, XCircle } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { formatDate, formatRelativeTime } from "../../utils/api";
+import { formatPlannedTime } from "../../utils/plannedTime";
 import {
 	formatRebootDelay,
 	rebootSourceLabel,
@@ -169,7 +170,7 @@ export const RebootDetails = ({ item, expanded, onToggle }) => {
 					<Meta label="Delay:">{formatRebootDelay(r.delay_seconds)}</Meta>
 				)}
 				{r.scheduled_at && (
-					<Meta label="Scheduled:">{formatDate(r.scheduled_at)}</Meta>
+					<Meta label="Scheduled:">{formatPlannedTime(r.scheduled_at)}</Meta>
 				)}
 				{r.patch_run_id && (
 					<Link

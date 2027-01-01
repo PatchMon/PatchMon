@@ -145,7 +145,7 @@ function ConfirmDialog({ options, onSettle }) {
 				role="dialog"
 				aria-modal="true"
 				aria-labelledby={titleId}
-				className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-md w-full mx-4 relative z-10"
+				className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-md w-full mx-4 relative z-10 max-h-[calc(100dvh-2rem)] overflow-y-auto"
 			>
 				<div className="px-6 py-4 border-b border-secondary-200 dark:border-secondary-600">
 					<div className="flex items-center justify-between gap-3">

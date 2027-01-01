@@ -86,7 +86,7 @@ func (f roleFacts) state(handshakePID uint32) LoginState {
 	case f.usable && f.tempAllowed:
 		return LoginState{State: stateReady}
 	case f.tempAllowed && (f.exists && f.grantable || !f.exists && f.canCreate):
-		return LoginState{State: stateNotSetUp, Message: "The database is set up for client logins when you add the first client user."}
+		return LoginState{State: stateNotSetUp, Message: "The database is set up for client logins when you add the first client user, or when the first scheduled report for a client runs."}
 	}
 	return f.needsAdmin()
 }

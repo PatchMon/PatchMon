@@ -190,7 +190,11 @@ const HostsGroupSection = ({
 											<button
 												type="button"
 												onClick={() => onSort(sortKey)}
-												className="th-sort"
+												className={
+													column.id === "last_patch_status"
+														? "th-sort w-20 whitespace-normal text-left"
+														: "th-sort"
+												}
 											>
 												{column.label}
 												{fullName}

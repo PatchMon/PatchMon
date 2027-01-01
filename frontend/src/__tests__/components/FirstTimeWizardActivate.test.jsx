@@ -10,6 +10,7 @@ const auth = vi.hoisted(() => ({
 	completeFirstTimeWizard: vi.fn(),
 }));
 vi.mock("../../contexts/AuthContext", () => ({ useAuth: () => auth }));
+vi.mock("../../contexts/ConfirmContext", () => ({ useConfirm: () => vi.fn() }));
 vi.mock("../../contexts/SettingsContext", () => ({
 	useSettings: () => ({ settings: {} }),
 }));

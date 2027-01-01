@@ -132,6 +132,7 @@ import { failedToLoad, failedUnknown, isUnknown } from "../utils/loadErrors";
 import { patchingAPI } from "../utils/patchingApi";
 import { invalidateHostScope } from "../utils/queryScopes";
 import { securityUpdatesCoverage } from "../utils/securityCoverage";
+import { trendTick, trendTitle } from "../utils/trendLabels";
 
 // Register Chart.js components
 ChartJS.register(
@@ -174,6 +175,7 @@ const DASHBOARD_REFRESH_KEYS = [
 	["alert-stats"],
 	["hostCounts"],
 	["serverHealth"],
+	["serverStatus"],
 	["license", "status"],
 	FAVOURITE_HOSTS_KEY,
 ];
@@ -1854,76 +1856,7 @@ const Dashboard = ({ onEditModeChange }) => {
 				borderColor: isDark ? "#4B5563" : "#E5E7EB",
 				borderWidth: 1,
 				callbacks: {
-					title: (context) => {
-						const label = context[0].label;
-
-						// Handle "Now" label
-						if (label === "Now") {
-							return "Now";
-						}
-
-						// Handle empty or invalid labels
-						if (!label || typeof label !== "string") {
-							return "Unknown Date";
-						}
-
-						// Check if it's a full ISO timestamp (for "Last 24 hours")
-						// Format: "2025-01-15T14:30:00.000Z" or "2025-01-15T14:30:00.000"
-						if (label.includes("T") && label.includes(":")) {
-							try {
-								const date = new Date(label);
-								// Check if date is valid
-								if (Number.isNaN(date.getTime())) {
-									return label; // Return original label if date is invalid
-								}
-								// Format full ISO timestamp with date and time
-								return date.toLocaleDateString("en-US", {
-									month: "short",
-									day: "numeric",
-									hour: "numeric",
-									minute: "2-digit",
-									hour12: true,
-								});
-							} catch (_error) {
-								return label; // Return original label if parsing fails
-							}
-						}
-
-						// Format hourly labels (e.g., "2025-10-07T14" -> "Oct 7, 2:00 PM")
-						if (label.includes("T") && !label.includes(":")) {
-							try {
-								const date = new Date(`${label}:00:00`);
-								// Check if date is valid
-								if (Number.isNaN(date.getTime())) {
-									return label; // Return original label if date is invalid
-								}
-								return date.toLocaleDateString("en-US", {
-									month: "short",
-									day: "numeric",
-									hour: "numeric",
-									minute: "2-digit",
-									hour12: true,
-								});
-							} catch (_error) {
-								return label; // Return original label if parsing fails
-							}
-						}
-
-						// Format daily labels (e.g., "2025-10-07" -> "Oct 7")
-						try {
-							const date = new Date(label);
-							// Check if date is valid
-							if (Number.isNaN(date.getTime())) {
-								return label; // Return original label if date is invalid
-							}
-							return date.toLocaleDateString("en-US", {
-								month: "short",
-								day: "numeric",
-							});
-						} catch (_error) {
-							return label; // Return original label if parsing fails
-						}
-					},
+					title: (context) => trendTitle(context[0].label),
 					label: (context) => {
 						const value = context.parsed.y;
 						if (value === null || value === undefined) {
@@ -1947,79 +1880,8 @@ const Dashboard = ({ onEditModeChange }) => {
 					font: {
 						size: 11,
 					},
-					callback: function (value, _index, _ticks) {
-						const label = this.getLabelForValue(value);
-
-						// Handle "Now" label
-						if (label === "Now") {
-							return "Now";
-						}
-
-						// Handle empty or invalid labels
-						if (!label || typeof label !== "string") {
-							return "Unknown";
-						}
-
-						// Check if it's a full ISO timestamp (for "Last 24 hours")
-						// Format: "2025-01-15T14:30:00.000Z" or "2025-01-15T14:30:00.000"
-						if (label.includes("T") && label.includes(":")) {
-							try {
-								const date = new Date(label);
-								// Check if date is valid
-								if (Number.isNaN(date.getTime())) {
-									return label; // Return original label if date is invalid
-								}
-								// Extract hour from full ISO timestamp
-								const hourNum = date.getHours();
-								return hourNum === 0
-									? "12 AM"
-									: hourNum < 12
-										? `${hourNum} AM`
-										: hourNum === 12
-											? "12 PM"
-											: `${hourNum - 12} PM`;
-							} catch (_error) {
-								return label; // Return original label if parsing fails
-							}
-						}
-
-						// Format hourly labels (e.g., "2025-10-07T14" -> "2 PM")
-						if (label.includes("T") && !label.includes(":")) {
-							try {
-								const hour = label.split("T")[1];
-								const hourNum = parseInt(hour, 10);
-
-								// Validate hour number
-								if (Number.isNaN(hourNum) || hourNum < 0 || hourNum > 23) {
-									return hour; // Return original hour if invalid
-								}
-
-								return hourNum === 0
-									? "12 AM"
-									: hourNum < 12
-										? `${hourNum} AM`
-										: hourNum === 12
-											? "12 PM"
-											: `${hourNum - 12} PM`;
-							} catch (_error) {
-								return label; // Return original label if parsing fails
-							}
-						}
-
-						// Format daily labels (e.g., "2025-10-07" -> "Oct 7")
-						try {
-							const date = new Date(label);
-							// Check if date is valid
-							if (Number.isNaN(date.getTime())) {
-								return label; // Return original label if date is invalid
-							}
-							return date.toLocaleDateString("en-US", {
-								month: "short",
-								day: "numeric",
-							});
-						} catch (_error) {
-							return label; // Return original label if parsing fails
-						}
+					callback: function (value) {
+						return trendTick(this.getLabelForValue(value));
 					},
 				},
 				grid: {

@@ -9,6 +9,7 @@ import {
 import { useRef } from "react";
 import { Link } from "react-router-dom";
 import { alertDetailKey } from "../../hooks/useAlertMutations";
+import { publicSettingsQuery } from "../../queries/pageQueries";
 import {
 	alertAge,
 	historyNote,
@@ -23,7 +24,6 @@ import {
 	dashboardAPI,
 	formatDate,
 	formatRelativeTime,
-	settingsAPI,
 } from "../../utils/api";
 import { failedUnknown } from "../../utils/loadErrors";
 import HostStatusPills from "../HostStatusPills";
@@ -69,8 +69,7 @@ const AlertHostCard = ({ hostId }) => {
 		retry: false,
 	});
 	const { data: settings } = useQuery({
-		queryKey: ["settings", "public"],
-		queryFn: () => settingsAPI.getPublic().then((res) => res.data),
+		...publicSettingsQuery,
 		staleTime: 5 * 60 * 1000,
 	});
 	const { data: hostDownConfig } = useQuery({

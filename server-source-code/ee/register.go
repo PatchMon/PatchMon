@@ -26,6 +26,7 @@ func Register(lic *license.Service) {
 	license.RegisterLimit(license.LimitInfo{Key: "pmvas_scans_day", Label: "CVE scans per host per day", Module: "pmvas", External: true})
 	license.RegisterLimit(license.LimitInfo{Key: "pmvas_lookups_month", Label: "CVE lookups per month", Module: "pmvas", Pooled: true})
 	license.RegisterLimit(license.LimitInfo{Key: "pmvas_live", Label: "CVE live updates", Module: "pmvas", Flag: true, Running: vuln.LiveUpdatesRunning})
+	license.RegisterCVEService(vuln.ServiceURL)
 	vuln.Register(lic)
 	msp.Register(lic)
 	clientscope.Install(msp.NewScopeHook(lic))

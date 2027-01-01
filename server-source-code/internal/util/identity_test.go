@@ -5,22 +5,6 @@ import (
 	"testing"
 )
 
-func TestHasVersionPrefix(t *testing.T) {
-	for v, want := range map[string]bool{
-		"2.1.5":               true,
-		"2.1.5-rc.1":          true,
-		"2.1.3-main-93c589a4": true,
-		"v2.1.5":              false,
-		"":                    false,
-		"2.1":                 false,
-		"unknown":             false,
-	} {
-		if got := HasVersionPrefix(v); got != want {
-			t.Errorf("HasVersionPrefix(%q) = %v, want %v", v, got, want)
-		}
-	}
-}
-
 func TestValidConfigVersion(t *testing.T) {
 	for v, want := range map[string]bool{
 		"2.1.5":                            true,
@@ -30,6 +14,8 @@ func TestValidConfigVersion(t *testing.T) {
 		"2.0.3+build.7":                    true,
 		"":                                 false,
 		"unknown":                          false,
+		"v2.1.5":                           false,
+		"2.1":                              false,
 		"2.1.5 <script>":                   false,
 		"2.1.5\n":                          false,
 		"2.1.5-" + strings.Repeat("a", 60): false,

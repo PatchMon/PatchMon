@@ -140,7 +140,7 @@ const HostPatchActions = ({
 			disabled={securityDisabled}
 			aria-describedby={securityReason ? reasonsId : undefined}
 			title={compact ? securityReason || undefined : undefined}
-			className={`${compact ? "btn-outline text-sm" : "btn-primary"} flex items-center justify-center gap-2 min-h-[44px] md:min-h-0 disabled:opacity-50 disabled:cursor-not-allowed`}
+			className={`${compact ? "btn-outline text-sm md:py-1" : "btn-primary"} flex items-center justify-center gap-2 min-h-[44px] md:min-h-0 disabled:opacity-50 disabled:cursor-not-allowed`}
 		>
 			{loading ? (
 				<RefreshCw className="h-4 w-4 animate-spin" />

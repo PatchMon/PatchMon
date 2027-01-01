@@ -4,8 +4,11 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import InventoryCard from "../../components/dashboard/InventoryCard";
 import ServerStatusCard from "../../components/dashboard/ServerStatusCard";
-import { serverHealthQuery } from "../../queries/pageQueries";
-import { dashboardAPI, licenseAPI } from "../../utils/api";
+import {
+	serverHealthQuery,
+	serverStatusQuery,
+} from "../../queries/pageQueries";
+import { dashboardAPI, licenseAPI, serverStatusAPI } from "../../utils/api";
 
 const auth = vi.hoisted(() => ({ permissions: {} }));
 vi.mock("../../contexts/AuthContext", () => ({
@@ -24,6 +27,7 @@ const show = (card) =>
 	);
 
 const row = (label) => screen.getByText(label).parentElement;
+const block = (label) => row(label).parentElement;
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -86,10 +90,23 @@ describe("ServerStatusCard", () => {
 			"fetch",
 			vi.fn(async () => new Response(body, { status })),
 		);
+	const HEALTHY = '{"status":"ok","database":"ok","redis":"ok"}';
+	const FIGURES = {
+		available: true,
+		version: "2.2.1",
+		uptime_seconds: 3 * 86400 + 50,
+		update: { state: "current", latest_version: "2.2.1" },
+		database: { response_ms: 0.4, size_bytes: 3650722201 },
+		redis: { response_ms: 2.2, used_memory_bytes: 14680064 },
+	};
 	let getStatus;
+	let getFigures;
 
 	beforeEach(() => {
 		auth.permissions = {};
+		getFigures = vi.spyOn(serverStatusAPI, "get");
+		getFigures.mockReset();
+		getFigures.mockResolvedValue({ data: FIGURES });
 		getStatus = vi.spyOn(licenseAPI, "getStatus");
 		getStatus.mockReset();
 	});
@@ -148,7 +165,86 @@ describe("ServerStatusCard", () => {
 		},
 	);
 
+	it("shows the figures to who manages the settings", async () => {
+		answer(200, HEALTHY);
+		auth.permissions = { can_manage_settings: true };
+		show(<ServerStatusCard />);
+		await screen.findByText("PatchMon server");
+		await waitFor(() => expect(row("Redis")).toHaveTextContent("Healthy"));
+		expect(block("PatchMon server")).toHaveTextContent(
+			"Version 2.2.1, running for 3 days",
+		);
+		expect(screen.getByRole("link", { name: "Up to date" })).toHaveAttribute(
+			"href",
+			"/settings/server-version",
+		);
+		expect(block("Database")).toHaveTextContent(
+			"Answers in under 1 ms, 3.4 GB in size",
+		);
+		expect(block("Redis")).toHaveTextContent(
+			"Answers in 2 ms, 14 MB of memory used",
+		);
+	});
+
+	it.each([
+		[
+			{ state: "available", latest_version: "2.2.2" },
+			"Update available: 2.2.2",
+		],
+		[{ state: "not_checked", latest_version: null }, "Not checked"],
+		[undefined, "Not checked"],
+	])("says what the version check found: %j", async (update, text) => {
+		answer(200, HEALTHY);
+		auth.permissions = { can_manage_settings: true };
+		getFigures.mockResolvedValue({ data: { ...FIGURES, update } });
+		show(<ServerStatusCard />);
+		expect(await screen.findByRole("link", { name: text })).toBeVisible();
+	});
+
+	it("leaves out what the server could not read", async () => {
+		answer(200, HEALTHY);
+		auth.permissions = { can_manage_settings: true };
+		getFigures.mockResolvedValue({
+			data: {
+				...FIGURES,
+				database: { response_ms: 3, size_bytes: null },
+				redis: { response_ms: null, used_memory_bytes: null },
+			},
+		});
+		show(<ServerStatusCard />);
+		await screen.findByText("Answers in 3 ms");
+		expect(block("Redis").textContent).toMatch(/^Redis(Healthy|Checking)$/);
+	});
+
+	it("does not ask for the figures without that permission", async () => {
+		answer(200, HEALTHY);
+		show(<ServerStatusCard />);
+		await waitFor(() => expect(row("Redis")).toHaveTextContent("Healthy"));
+		expect(getFigures).not.toHaveBeenCalled();
+		expect(screen.queryByText("PatchMon server")).toBeNull();
+	});
+
+	it("shows only the health where the server is shared", async () => {
+		answer(200, HEALTHY);
+		auth.permissions = { can_manage_settings: true };
+		getFigures.mockResolvedValue({ data: { available: false } });
+		show(<ServerStatusCard />);
+		await waitFor(() => expect(getFigures).toHaveBeenCalled());
+		await waitFor(() => expect(row("Redis")).toHaveTextContent("Healthy"));
+		expect(screen.queryByText("PatchMon server")).toBeNull();
+		expect(screen.queryByText(/Answers in/)).toBeNull();
+		expect(
+			serverStatusQuery.refetchInterval({
+				state: { data: { available: false } },
+			}),
+		).toBe(false);
+	});
+
 	it("asks at most once a minute and not in a hidden tab", () => {
+		expect(
+			serverStatusQuery.refetchInterval({ state: {} }),
+		).toBeGreaterThanOrEqual(60000);
+		expect(serverStatusQuery.refetchIntervalInBackground).toBe(false);
 		expect(serverHealthQuery.refetchInterval).toBeGreaterThanOrEqual(60000);
 		expect(serverHealthQuery.refetchIntervalInBackground).toBe(false);
 	});

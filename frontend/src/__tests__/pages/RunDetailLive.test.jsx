@@ -236,6 +236,55 @@ describe("RunDetail live to completed", () => {
 		);
 	});
 
+	it("does not name the policy's delay for a run that was started at once", async () => {
+		getRunById.mockResolvedValue({
+			...baseRun,
+			status: "completed",
+			policy_name: "Weekly",
+			policy_snapshot: {
+				patch_delay_type: "delayed",
+				delay_minutes: 6,
+				started_at_once: true,
+			},
+			shell_output: "Done",
+		});
+		renderPage();
+		expect(await screen.findByText(/^Started immediately/)).toBeVisible();
+		expect(screen.queryByText(/Delayed by/)).toBeNull();
+	});
+
+	it("says that a dry run starts immediately under a policy with a delay", async () => {
+		getRunById.mockResolvedValue({
+			...baseRun,
+			dry_run: true,
+			status: "validated",
+			validation_run_id: null,
+			policy_name: "Weekly",
+			policy_snapshot: { patch_delay_type: "delayed", delay_minutes: 6 },
+			shell_output: "Done",
+		});
+		renderPage();
+		expect(
+			await screen.findByText("A dry run starts immediately"),
+		).toBeVisible();
+		expect(screen.queryByText(/Delayed by/)).toBeNull();
+	});
+
+	it("gives the reason of a cancelled run once", async () => {
+		const reason = 'Stopped by API credential "Automation"';
+		getRunById.mockResolvedValue({
+			...baseRun,
+			status: "cancelled",
+			stopping: false,
+			error_message: reason,
+			failure: { cause: "cancelled", evidence: reason },
+		});
+		renderPage();
+		expect(await screen.findAllByText(reason)).toHaveLength(1);
+		expect(screen.getByText("Run cancelled")).toBeVisible();
+		expect(screen.queryByText("Likely cause")).toBeNull();
+	});
+
 	it("opens no live view for a run that was stopped and has ended", async () => {
 		getRunById.mockResolvedValue({
 			...baseRun,

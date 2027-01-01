@@ -52,19 +52,14 @@ UPDATE host_reboots
 SET status = 'cancelled', completed_at = NOW(), updated_at = NOW()
 WHERE id = $1 AND status = 'queued';
 
--- name: CancelRebootOfClosedCredential :one
+-- name: GetWaitingRebootOfCredential :one
 -- A reboot after a patch run follows that run.
-WITH closed AS (
-    SELECT r.id, CASE WHEN t.id IS NULL THEN 'deleted' ELSE 'disabled' END AS what
-    FROM host_reboots r LEFT JOIN auto_enrollment_tokens t ON t.id = r.api_credential_id
-    WHERE r.id = sqlc.arg('id') AND r.api_credential_id IS NOT NULL AND r.source = 'manual' AND r.status = 'queued' AND t.is_active IS NOT TRUE
-    FOR UPDATE OF r
-)
-UPDATE host_reboots r SET status = 'cancelled', completed_at = NOW(), updated_at = NOW(),
-    error_message = 'The API key "' || COALESCE(r.api_credential_name, '') || '" was ' || closed.what || ' before this reboot, so the host was not rebooted'
-FROM closed
-WHERE r.id = closed.id
-RETURNING r.host_id, r.api_credential_id, r.api_credential_name, r.error_message;
+SELECT host_id, api_credential_id, api_credential_name FROM host_reboots
+WHERE id = $1 AND api_credential_id IS NOT NULL AND source = 'manual' AND status = 'queued';
+
+-- name: CancelWaitingRebootOfCredential :execrows
+UPDATE host_reboots SET status = 'cancelled', error_message = sqlc.arg('reason')::text, completed_at = NOW(), updated_at = NOW()
+WHERE id = sqlc.arg('id') AND source = 'manual' AND status = 'queued';
 
 -- name: CancelQueuedRebootsAskedForBy :exec
 UPDATE host_reboots

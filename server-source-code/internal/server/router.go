@@ -32,6 +32,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/patchstream"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
+	redisconn "github.com/PatchMon/PatchMon/server-source-code/internal/redis"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/sshproxy"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/swagger"
@@ -419,6 +420,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	calendarHandler := handler.NewCalendarHandler(calendarStore, usersStore, permissionsStore, settingsStore, auditLogsStore, lic, cfg, log).WithRebuild(calendarRebuild)
 
 	r.Get("/health", healthHandler(db, rdb))
+	serverStatusHandler := handler.NewServerStatusHandler(cfg, db, rdb, settingsStore)
 
 	var mcp *mcpserver.Server
 	if cfg.MCPEnabled {
@@ -651,6 +653,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 				r.Use(middleware.RequirePermission("can_manage_license", permissionsStore))
 				r.Get("/status", licenseHandler.Status)
 				r.Get("/request-file", licenseHandler.RequestFile)
+				r.With(middleware.RateLimitPerContext(redisResolver, "license-reach", 120, time.Hour)).Get("/reach", licenseHandler.Reach)
 				r.With(middleware.RateLimitPerContext(redisResolver, "license-activate", 10, time.Hour)).Post("/activate", licenseHandler.Activate)
 				r.With(middleware.RateLimitPerContext(redisResolver, "license-claim", 10, time.Hour)).Post("/claim", licenseHandler.RedeemClaim)
 				r.With(middleware.RateLimitPerContext(redisResolver, "license-claim-inspect", 20, time.Hour)).Post("/claim/inspect", licenseHandler.InspectClaim)
@@ -724,6 +727,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Post("/metrics/send-now", metricsHandler.SendNow)
 			r.Get("/version/current", settingsHandler.VersionCurrent(cfg.Version))
 			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Get("/version/check-updates", settingsHandler.VersionCheckUpdates(cfg.Version))
+			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Get("/server/status", serverStatusHandler.Get)
 			r.Get("/ai/status", settingsHandler.AIStatus)
 			r.Get("/ai/providers", aiHandler.GetProviders)
 			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Get("/ai/settings", aiHandler.GetSettings)
@@ -1048,7 +1052,7 @@ func healthHandler(db *database.DB, rdb *redisclient.Client) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		dbOK := db.Health(ctx) == nil
-		redisOK := rdb != nil && rdb.Ping(ctx).Err() == nil
+		redisOK := rdb != nil && redisAnswers(ctx, rdb)
 
 		allHealthy := dbOK && redisOK
 
@@ -1075,6 +1079,14 @@ func healthHandler(db *database.DB, rdb *redisclient.Client) http.HandlerFunc {
 			_, _ = w.Write([]byte("unhealthy"))
 		}
 	}
+}
+
+const healthRedisTimeout = 5 * time.Second
+
+func redisAnswers(ctx context.Context, rdb *redisclient.Client) bool {
+	ctx, cancel, rdb := redisconn.Within(ctx, rdb, healthRedisTimeout)
+	defer cancel()
+	return rdb.Ping(ctx).Err() == nil
 }
 
 func boolStatus(ok bool) string {

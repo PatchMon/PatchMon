@@ -8,25 +8,25 @@ import {
 	Check,
 	Clock,
 	Copy,
-	Download,
 	Layers,
 	RefreshCw,
 	Server,
 	Trash2,
-	Upload,
 	X,
 } from "lucide-react";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import CountUp from "../../components/glass/CountUp";
 import PageHeader, {
 	HeaderIconButton,
 } from "../../components/layout/PageHeader";
+import ConnectionHelp from "../../components/licence/ConnectionHelp";
 import LicenceLimitLink from "../../components/licence/LicenceLimitLink";
 import {
 	LicencePageError,
 	LicencePageLoading,
 } from "../../components/licence/LicencePageState";
+import OfflineLicenceSteps from "../../components/licence/OfflineLicenceSteps";
 import PlanComparison, {
 	currentPlan,
 	LOOKUPS_POOL,
@@ -36,6 +36,7 @@ import PlanComparison, {
 import PortalButton from "../../components/licence/PortalButton";
 import PurchaseWait from "../../components/licence/PurchaseWait";
 import RefusedRenewalNotice from "../../components/licence/RefusedRenewalNotice";
+import ReturnedClaimNotice from "../../components/licence/ReturnedClaimNotice";
 import ModalPortal from "../../components/ui/ModalPortal";
 import SegmentedControl from "../../components/ui/SegmentedControl";
 import StatPill, { statPillGridClass } from "../../components/ui/StatPill";
@@ -50,8 +51,11 @@ import FleetMembershipCard from "../../ee/msp/fleet/FleetMembershipCard";
 import { managedText, providedByText } from "../../ee/msp/fleet/providedText";
 import { useInWorkspace } from "../../ee/msp/workspaces/useInWorkspace";
 import WorkspaceLicence from "../../ee/msp/workspaces/WorkspaceLicence";
+import { useClaimInstall } from "../../hooks/useClaimInstall";
 import { useLicenceAccount } from "../../hooks/useLicenceAccount";
+import { usePortalSignup } from "../../hooks/usePortalSignup";
 import { usePurchaseWait } from "../../hooks/usePurchaseWait";
+import { useReturnedClaim } from "../../hooks/useReturnedClaim";
 import { licenseEntitlementsQuery } from "../../queries/pageQueries";
 import { licenseAPI } from "../../utils/api";
 import {
@@ -67,14 +71,23 @@ import {
 } from "../../utils/edition";
 import { clearLicenceClaim } from "../../utils/licenceClaimHandoff";
 import {
-	installUsage,
+	checkLicenceReach,
+	cveAlsoText,
+	isReachBlocked,
+	isUnreachableError,
+	ONLY_WAY,
+	reachText,
+	serviceAddress,
+} from "../../utils/licenceReach";
+import {
 	licenceManageURL,
 	portalBaseURL,
 	SIGNUP_STATE_KEY,
-	startSignup,
 	takeSignupFromWizard,
 } from "../../utils/licenceSignup";
 
+export { MAX_LICENCE_FILE_BYTES } from "../../components/licence/OfflineLicenceSteps";
+export { claimConfirmOptions } from "../../hooks/useClaimInstall";
 export {
 	installUsage,
 	newSignupState,
@@ -88,7 +101,6 @@ import {
 	daysText,
 	flagNotices,
 	flagText,
-	formatLicenceDate,
 	isInactiveState,
 	isUsableState,
 	licenceDates,
@@ -116,8 +128,6 @@ import {
 } from "../../utils/license";
 import { supportAccess } from "../../utils/supportAccess";
 
-export const MAX_LICENCE_FILE_BYTES = 16 * 1024;
-
 const clearSignupState = () => {
 	try {
 		sessionStorage.removeItem(SIGNUP_STATE_KEY);
@@ -130,103 +140,6 @@ export const claimFromHash = (hash) => {
 	return code ? { code, state: params.get("state") } : null;
 };
 
-export const claimConfirmOptions = (info, status) => {
-	const plan =
-		info?.plan_label ||
-		(info?.plan_key === "custom" ? "Custom" : info?.plan_key);
-	const licensee = info?.licensee;
-	const current = status?.licence;
-	const held = current && status?.source && status.source !== "none";
-	const currentText = held
-		? [current.label || current.plan, current.customer]
-				.filter(Boolean)
-				.join(", ")
-		: "";
-	return {
-		title:
-			plan && licensee
-				? `Install the ${plan} licence for ${licensee}?`
-				: "Install the licence from the PatchMon portal?",
-		subtitle: null,
-		message: [
-			info?.licence_id_hint && `Licence ending ${info.licence_id_hint}.`,
-			info?.plan_key !== "community" &&
-				formatLicenceDate(info?.term_end) &&
-				`Term ends ${formatLicenceDate(info.term_end)}.`,
-			"Only continue if you started this from the PatchMon portal just now.",
-		]
-			.filter(Boolean)
-			.join(" "),
-		warning: held
-			? currentText
-				? `This replaces your current licence (${currentText}).`
-				: "This replaces your current licence."
-			: undefined,
-		confirmLabel: "Install",
-		cancelLabel: "Cancel",
-		variant: "primary",
-	};
-};
-
-const useClaimInstall = (status, onChanged) => {
-	const toast = useToast();
-	const confirm = useConfirm();
-	const [inspecting, setInspecting] = useState(false);
-	const mounted = useRef(true);
-	useEffect(() => {
-		mounted.current = true;
-		return () => {
-			mounted.current = false;
-		};
-	}, []);
-	const redeem = useMutation({
-		mutationFn: ({ code, entered }) => licenseAPI.redeemClaim(code, entered),
-		onSuccess: () => {
-			toast.success("Licence installed");
-			onChanged();
-		},
-		onError: (error) =>
-			toast.error(licenseErrorMessage(error, "Could not install the licence")),
-	});
-	const redeemAsync = redeem.mutateAsync;
-
-	const confirmAndInstall = useCallback(
-		async (code, entered) => {
-			setInspecting(true);
-			let info;
-			try {
-				info = (await licenseAPI.inspectClaim(code, entered)).data;
-			} catch (error) {
-				if (mounted.current) {
-					toast.error(
-						licenseErrorMessage(error, "Could not check the licence"),
-					);
-				}
-				return false;
-			} finally {
-				if (mounted.current) setInspecting(false);
-			}
-			if (!mounted.current) return false;
-			if (!(await confirm(claimConfirmOptions(info, status)))) return false;
-			try {
-				await redeemAsync({ code, entered });
-				return true;
-			} catch {
-				return false;
-			}
-		},
-		[toast, confirm, status, redeemAsync],
-	);
-
-	return {
-		redeem: redeem.mutate,
-		confirmAndInstall,
-		inspecting,
-		installing: redeem.isPending,
-		busy: inspecting || redeem.isPending,
-	};
-};
-
 const readSignupState = () => {
 	try {
 		return sessionStorage.getItem(SIGNUP_STATE_KEY);
@@ -234,7 +147,6 @@ const readSignupState = () => {
 		return null;
 	}
 };
-const REQUEST_FILE_NAME = "patchmon-licence-request.json";
 
 const copyToClipboard = async (text) => {
 	if (navigator.clipboard && window.isSecureContext) {
@@ -257,34 +169,6 @@ const copyToClipboard = async (text) => {
 	}
 	document.body.removeChild(ta);
 	return ok;
-};
-
-const readFileText = (file) =>
-	typeof file.text === "function"
-		? file.text()
-		: new Promise((resolve, reject) => {
-				const reader = new FileReader();
-				reader.onload = () => resolve(String(reader.result ?? ""));
-				reader.onerror = () => reject(reader.error);
-				reader.readAsText(file);
-			});
-
-const blobErrorMessage = async (error, fallback) => {
-	const data = error?.response?.data;
-	if (data instanceof Blob) {
-		try {
-			const parsed = JSON.parse(await data.text());
-			return licenseErrorMessage({ response: { data: parsed } }, fallback);
-		} catch {
-			return fallback;
-		}
-	}
-	return licenseErrorMessage(error, fallback);
-};
-
-const fileNameFrom = (disposition) => {
-	const match = /filename="?([^";]+)"?/i.exec(disposition || "");
-	return match?.[1] || REQUEST_FILE_NAME;
 };
 
 const ButtonSpinner = ({ active }) =>
@@ -625,6 +509,7 @@ const StatusBar = ({
 	onApply,
 	canApply,
 	onBuy,
+	portal,
 	portalBase,
 	lapsed,
 	trialCanBuy,
@@ -739,21 +624,21 @@ const StatusBar = ({
 					{lapsed === "trial" && !manager && (
 						<button
 							type="button"
-							onClick={onBuy}
-							disabled={!installId}
+							onClick={onBuy("Register free")}
+							disabled={!installId || portal.busy}
 							className="btn-outline min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
 						>
-							Register free
+							{portal.text("Register free")}
 						</button>
 					)}
 					{(!licensed || trialCanBuy) && !manager && (
 						<button
 							type="button"
-							onClick={onBuy}
-							disabled={!installId}
+							onClick={onBuy("Buy PRO")}
+							disabled={!installId || portal.busy}
 							className="btn-primary min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
 						>
-							Buy PRO
+							{portal.text("Buy PRO")}
 						</button>
 					)}
 				</div>
@@ -838,6 +723,7 @@ const StatusBar = ({
 
 const ApplyLicenceDialog = ({
 	status,
+	portalHref,
 	onChanged,
 	onClose,
 	onRelease,
@@ -847,9 +733,7 @@ const ApplyLicenceDialog = ({
 	const actions = status.actions ?? {};
 	const onlineOff = status.online?.enabled === false;
 	const [tab, setTab] = useState(
-		!actions.activate && (actions.upload || actions.request_file)
-			? "offline"
-			: "key",
+		!actions.activate && status.offline_files ? "offline" : "key",
 	);
 	const panelRef = useRef(null);
 	const titleId = useId();
@@ -860,12 +744,36 @@ const ApplyLicenceDialog = ({
 	};
 	const [key, setKey] = useState("");
 	const [claimCode, setClaimCode] = useState("");
-	const [downloading, setDownloading] = useState(false);
-	const fileRef = useRef(null);
+	const [reach, setReach] = useState(null);
 	const keyId = useId();
 	const claimId = useId();
 
 	const claim = useClaimInstall(status, done);
+
+	useEffect(() => {
+		if (!onlineOff) return undefined;
+		let open = true;
+		checkLicenceReach().then((state) => {
+			if (open) setReach(state);
+		});
+		return () => {
+			open = false;
+		};
+	}, [onlineOff]);
+
+	const submits = useRef(0);
+	const startSubmit = () => {
+		submits.current += 1;
+		setReach(null);
+	};
+
+	const showProblem = async (error, message) => {
+		toast.error(message);
+		if (!isUnreachableError(error)) return;
+		const submit = submits.current;
+		const state = await checkLicenceReach();
+		if (submit === submits.current) setReach(state);
+	};
 
 	const activate = useMutation({
 		mutationFn: (licenceKey) => licenseAPI.activate(licenceKey),
@@ -875,18 +783,9 @@ const ApplyLicenceDialog = ({
 			done();
 		},
 		onError: (error) =>
-			toast.error(licenseErrorMessage(error, "Could not activate the licence")),
-	});
-
-	const upload = useMutation({
-		mutationFn: (text) => licenseAPI.upload(text),
-		onSuccess: () => {
-			toast.success("Licence file installed");
-			done();
-		},
-		onError: (error) =>
-			toast.error(
-				licenseErrorMessage(error, "Could not install the licence file"),
+			showProblem(
+				error,
+				licenseErrorMessage(error, "Could not activate the licence"),
 			),
 	});
 
@@ -894,44 +793,8 @@ const ApplyLicenceDialog = ({
 		event.preventDefault();
 		const trimmed = key.trim();
 		if (!trimmed) return;
+		startSubmit();
 		activate.mutate(trimmed);
-	};
-
-	const handleFile = async (event) => {
-		const file = event.target.files?.[0];
-		event.target.value = "";
-		if (!file) return;
-		if (file.size > MAX_LICENCE_FILE_BYTES) {
-			toast.error("That file is too large to be a licence (over 16 KiB).");
-			return;
-		}
-		try {
-			const text = await readFileText(file);
-			upload.mutate(text);
-		} catch {
-			toast.error("Could not read that file");
-		}
-	};
-
-	const handleDownload = async () => {
-		setDownloading(true);
-		try {
-			const res = await licenseAPI.downloadRequestFile();
-			const url = URL.createObjectURL(res.data);
-			const a = document.createElement("a");
-			a.href = url;
-			a.download = fileNameFrom(res.headers?.["content-disposition"]);
-			document.body.appendChild(a);
-			a.click();
-			document.body.removeChild(a);
-			URL.revokeObjectURL(url);
-		} catch (error) {
-			toast.error(
-				await blobErrorMessage(error, "Could not download the request file"),
-			);
-		} finally {
-			setDownloading(false);
-		}
 	};
 
 	const tabs = [
@@ -939,7 +802,17 @@ const ApplyLicenceDialog = ({
 		{ id: "offline", label: "Offline file" },
 		{ id: "claim", label: "Claim code" },
 	];
-	const onlineUnavailable = (
+	const reachHelp = reachText(reach, status) && (
+		<Notice>
+			<ConnectionHelp state={reach} status={status} withOffline />
+			{status.offline_files && isReachBlocked(reach) && (
+				<p className="mt-2">
+					If this server has to stay offline, use the Offline file tab.
+				</p>
+			)}
+		</Notice>
+	);
+	const onlineUnavailable = reachHelp || (
 		<p className="text-sm text-secondary-600 dark:text-secondary-300">
 			{onlineOff
 				? "Online activation is turned off on this server."
@@ -1020,6 +893,7 @@ const ApplyLicenceDialog = ({
 										This server will contact the PatchMon licence service once a
 										day to renew.
 									</p>
+									{reachHelp}
 								</form>
 							))}
 
@@ -1033,9 +907,12 @@ const ApplyLicenceDialog = ({
 									e.preventDefault();
 									const trimmed = claimCode.trim();
 									if (!trimmed || claim.busy) return;
-									claim.confirmAndInstall(trimmed, true).then((done) => {
-										if (done) setClaimCode("");
-									});
+									startSubmit();
+									claim
+										.install({ code: trimmed, entered: true })
+										.then(({ result, error, message }) => {
+											if (result === "failed") showProblem(error, message);
+										});
 								}}
 								className="flex flex-col gap-2"
 							>
@@ -1069,77 +946,25 @@ const ApplyLicenceDialog = ({
 									The PatchMon portal shows this code when it cannot send you
 									back to this server.
 								</p>
+								{reachHelp}
 							</form>
 						)}
 
-						{tab === "offline" && (
-							<div className="flex flex-col gap-3">
-								<ol className="flex flex-col gap-3 text-sm text-secondary-700 dark:text-secondary-200 sm:flex-row sm:flex-wrap sm:items-center">
-									{actions.request_file && (
-										<li className="flex items-center gap-2">
-											<span>1.</span>
-											<button
-												type="button"
-												onClick={handleDownload}
-												disabled={downloading}
-												className="btn-outline flex items-center gap-2 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
-											>
-												{downloading ? (
-													<RefreshCw className="h-4 w-4 animate-spin" />
-												) : (
-													<Download className="h-4 w-4" />
-												)}
-												Download licence request
-											</button>
-										</li>
-									)}
-									{actions.request_file && (
-										<li className="flex items-center gap-2">
-											<span>2.</span>
-											<span>Send it to us</span>
-										</li>
-									)}
-									{actions.upload && (
-										<li className="flex items-center gap-2">
-											<span>{actions.request_file ? "3." : "1."}</span>
-											<button
-												type="button"
-												onClick={() => fileRef.current?.click()}
-												disabled={upload.isPending}
-												className="btn-primary flex items-center gap-2 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
-											>
-												{upload.isPending ? (
-													<RefreshCw className="h-4 w-4 animate-spin" />
-												) : (
-													<Upload className="h-4 w-4" />
-												)}
-												{upload.isPending
-													? "Uploading..."
-													: "Upload licence file"}
-											</button>
-											<input
-												ref={fileRef}
-												type="file"
-												accept=".pmlic,application/json,text/plain"
-												onChange={handleFile}
-												className="hidden"
-												data-testid="licence-file-input"
-											/>
-										</li>
-									)}
-								</ol>
-								{!actions.request_file && !actions.upload ? (
-									<p className="text-sm text-secondary-600 dark:text-secondary-300">
-										Offline licences are not available here.
-									</p>
-								) : (
-									<p className="text-xs text-secondary-500 dark:text-secondary-400">
-										An offline licence never contacts us. It lasts up to 12
-										months.
-									</p>
-								)}
-							</div>
-						)}
+						{tab === "offline" &&
+							(status.offline_files &&
+							(actions.request_file || actions.upload) ? (
+								<OfflineLicenceSteps
+									status={status}
+									portalHref={portalHref}
+									registered={Boolean(status.licence)}
+									onInstalled={done}
+								/>
+							) : (
+								<p className="text-sm text-secondary-600 [overflow-wrap:anywhere] dark:text-secondary-300">
+									{ONLY_WAY} For the licence, allow outbound connections from
+									this server to {serviceAddress(status)}. {cveAlsoText(status)}
+								</p>
+							))}
 						{status.actions?.release && onRelease && (
 							<div className="flex justify-end border-t border-secondary-200 pt-3 dark:border-secondary-600">
 								<button
@@ -1353,7 +1178,7 @@ const OwnLicence = () => {
 	const queryClient = useQueryClient();
 	const toast = useToast();
 	const confirm = useConfirm();
-	const { hasPermission } = useAuth();
+	const { user, hasPermission } = useAuth();
 	const { settings: publicSettings } = useSettings();
 	const canManageLicence = hasPermission("can_manage_license");
 	const account = useLicenceAccount();
@@ -1413,9 +1238,17 @@ const OwnLicence = () => {
 		mutationFn: (localOnly) => licenseAPI.release(localOnly),
 	});
 
-	const urlClaimInstall = useClaimInstall(status, invalidate);
-	const redeemClaimMutate = urlClaimInstall.redeem;
-	const confirmAndInstallClaim = urlClaimInstall.confirmAndInstall;
+	const portal = usePortalSignup();
+	const finishReturn = ({ fromWizard }) => {
+		if (fromWizard) navigate("/", { replace: true });
+	};
+	const returned = useReturnedClaim(status, user?.id, {
+		onChanged: invalidate,
+		onInstalled: finishReturn,
+	});
+	const installReturned = returned.attempt;
+	const installOnCloud = returned.install;
+	const runByPlatform = account.cloud || status?.managed === true;
 
 	const statusLoaded = status !== undefined;
 	useEffect(() => {
@@ -1432,25 +1265,29 @@ const OwnLicence = () => {
 		const stored = readSignupState();
 		clearSignupState();
 		const fromWizard = takeSignupFromWizard();
-		const afterInstall = () => {
-			if (fromWizard) navigate("/", { replace: true });
+		const claim = {
+			code: urlClaim.code,
+			trusted: Boolean(urlClaim.state) && urlClaim.state === stored,
+			fromWizard,
 		};
-		if (urlClaim.state && stored && urlClaim.state === stored) {
-			redeemClaimMutate(
-				{ code: urlClaim.code, entered: false },
-				{ onSuccess: afterInstall },
-			);
+		if (runByPlatform) {
+			installOnCloud(claim).then(({ result, message }) => {
+				if (result === "failed") toast.error(message);
+				if (result === "installed" && fromWizard) {
+					navigate("/", { replace: true });
+				}
+			});
 			return;
 		}
-		confirmAndInstallClaim(urlClaim.code, false).then((done) => {
-			if (done) afterInstall();
-		});
+		installReturned(claim);
 	}, [
 		urlClaim,
 		canManageLicence,
 		statusLoaded,
-		confirmAndInstallClaim,
-		redeemClaimMutate,
+		runByPlatform,
+		installOnCloud,
+		installReturned,
+		toast,
 		navigate,
 	]);
 
@@ -1495,6 +1332,15 @@ const OwnLicence = () => {
 	if (!canManageLicence) {
 		return (
 			<PortalLinks enabled={account.usesPortal}>
+				{urlClaim && entitlements && !account.cloud && (
+					<div className="mb-6">
+						<Notice>
+							Your role can't install a licence, so nothing was changed. Ask
+							someone who can manage the licence to open this server in the
+							PatchMon portal and choose Connect my server.
+						</Notice>
+					</div>
+				)}
 				<CloudPlan
 					account={account}
 					wait={wait}
@@ -1562,18 +1408,24 @@ const OwnLicence = () => {
 	}
 
 	const canApply = actions.activate || actions.upload || actions.request_file;
-	const buy = () =>
-		startSignup(portalBase, status.install?.install_id, installUsage(status));
+	const buy = (label) => () => portal.signup(status, label);
+	const portalHref = licenceManageURL(portalBase, {
+		installId: status.install?.install_id,
+	});
+	const licenceChanged = () => {
+		returned.dismiss();
+		invalidate();
+	};
 	const plan = currentPlan(status);
 	const offers =
 		!isInactiveState(status.state) && !account.refused && !account.manager;
 	const securityHosts =
 		status.limits?.find((l) => l?.key === "pmvas")?.limit ?? COMMUNITY_HOSTS;
 	const signupAction = (label, primary) => ({
-		label,
+		label: portal.text(label),
 		primary,
-		onClick: buy,
-		disabled: !status.install?.install_id,
+		onClick: buy(label),
+		disabled: !status.install?.install_id || portal.busy,
 	});
 	const otherPools = (status.pools ?? []).filter(
 		(p) => p?.key !== LOOKUPS_POOL || !plan || plan === "community",
@@ -1603,6 +1455,13 @@ const OwnLicence = () => {
 		<div className="flex flex-col gap-6">
 			<PageHeader actions={refreshButton} />
 
+			<ReturnedClaimNotice
+				claim={returned}
+				status={viewStatus}
+				portalHref={portalHref}
+				onChanged={licenceChanged}
+			/>
+
 			<RefusedRenewalNotice account={account} />
 
 			<PurchaseWait wait={wait} />
@@ -1615,6 +1474,7 @@ const OwnLicence = () => {
 				onApply={() => setApplying(true)}
 				canApply={canApply}
 				onBuy={buy}
+				portal={portal}
 				portalBase={portalBase}
 				lapsed={account.lapsed}
 				trialCanBuy={account.trialCanBuy}
@@ -1626,11 +1486,11 @@ const OwnLicence = () => {
 				<SecurityCard title={COMMUNITY_OFFER_TITLE} text={COMMUNITY_OFFER_TEXT}>
 					<button
 						type="button"
-						onClick={buy}
-						disabled={!status.install?.install_id}
+						onClick={buy("Register free")}
+						disabled={!status.install?.install_id || portal.busy}
 						className="btn-primary min-h-[44px] w-fit disabled:opacity-50 disabled:cursor-not-allowed"
 					>
-						Register free
+						{portal.text("Register free")}
 					</button>
 				</SecurityCard>
 			)}
@@ -1666,7 +1526,8 @@ const OwnLicence = () => {
 			{applying && canApply && (
 				<ApplyLicenceDialog
 					status={viewStatus}
-					onChanged={invalidate}
+					portalHref={portalHref}
+					onChanged={licenceChanged}
 					onClose={() => setApplying(false)}
 					onRelease={() => {
 						setApplying(false);

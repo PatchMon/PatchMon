@@ -1,25 +1,9 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Clock, Send } from "lucide-react";
-import { useToast } from "../../contexts/ToastContext";
-import { effectivePolicyQueryKey } from "../../utils/hostPolicy";
-import { pendingConfigAPI } from "../../utils/pendingConfig";
+import { useSendScanInterval } from "../../hooks/useSendScanInterval";
 import { formatMinutes } from "../../utils/policySettings";
 
 const ScanIntervalNotice = ({ hostId, state, minutes, canManageHosts }) => {
-	const queryClient = useQueryClient();
-	const toast = useToast();
-	const send = useMutation({
-		mutationFn: () => pendingConfigAPI.applyHost(hostId),
-		onSuccess: (data) => toast.success(data?.message || "Sent to the agent"),
-		onError: (error) =>
-			toast.error(
-				error.response?.data?.error || "Could not send the scan interval",
-			),
-		onSettled: () =>
-			queryClient.invalidateQueries({
-				queryKey: effectivePolicyQueryKey(hostId),
-			}),
-	});
+	const send = useSendScanInterval(hostId);
 	const wanted = formatMinutes(minutes ?? 1440);
 	return (
 		<div className="rounded-lg border p-3 flex gap-2 border-secondary-200 dark:border-secondary-600 bg-secondary-50 dark:bg-secondary-700 text-secondary-800 dark:text-secondary-100">

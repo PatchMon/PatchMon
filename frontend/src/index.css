@@ -1033,7 +1033,6 @@ html:not(.dark) .patchmon-mesh-bg {
 [data-ui-style="glass"] .glass-nav a {
 	position: relative;
 	z-index: 1;
-	border-radius: 0.75rem;
 }
 
 [data-ui-style="glass"] .glass-nav [data-nav-active="true"] {

@@ -36,6 +36,7 @@ import { useDialogFocus } from "../../components/ui/useDialogFocus";
 import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useToast } from "../../contexts/ToastContext";
+import ReportClientsNote from "../../ee/msp/manage/ReportClientsNote";
 import { EVENT_TYPE_OPTIONS, formatAlertType } from "../../utils/alertLabels";
 import {
 	failureRouteBody,
@@ -1178,6 +1179,14 @@ const ReportModal = ({
 	});
 	const toast = useToast();
 
+	const definition = {
+		version: 1,
+		sections: form.sections,
+		host_group_ids: form.host_group_ids,
+		limits: { top_hosts: Math.round(Number(form.top_hosts)) || 20 },
+	};
+	const opened = useRef(JSON.stringify(definition));
+
 	const unknownHosts = !editingReport && isUnknown(groupsQuery);
 
 	const panelRef = useRef(null);
@@ -1219,12 +1228,9 @@ const ReportModal = ({
 			name: form.name.trim(),
 			cron_expr: cronExpr,
 			enabled: form.enabled,
-			definition: {
-				version: 1,
-				sections: form.sections,
-				host_group_ids: form.host_group_ids,
-				limits: { top_hosts: Number(form.top_hosts) || 20 },
-			},
+			...(editingReport && JSON.stringify(definition) === opened.current
+				? {}
+				: { definition }),
 			destination_ids: form.destination_ids,
 		});
 	};
@@ -1447,6 +1453,13 @@ const ReportModal = ({
 							</div>
 						</div>
 					)}
+
+					<ReportClientsNote
+						groupIds={form.host_group_ids}
+						hostGroups={hostGroups}
+						groupsLoaded={groupsQuery.isSuccess}
+						saved={defRow}
+					/>
 
 					<div className="grid grid-cols-2 gap-4">
 						<div>

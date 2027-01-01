@@ -24,41 +24,6 @@ func (q *Queries) ActivateScheduledPatchRun(ctx context.Context, id string) (int
 	return result.RowsAffected(), nil
 }
 
-const cancelPatchRunOfClosedCredential = `-- name: CancelPatchRunOfClosedCredential :one
-WITH closed AS (
-    SELECT r.id, CASE WHEN t.id IS NULL THEN 'deleted' ELSE 'disabled' END AS what
-    FROM patch_runs r LEFT JOIN auto_enrollment_tokens t ON t.id = r.api_credential_id
-    WHERE r.id = $1 AND r.api_credential_id IS NOT NULL AND r.approved_by_user_id IS NULL AND t.is_active IS NOT TRUE
-      AND (r.status IN ('queued', 'scheduled', 'pending_validation') OR (r.status = 'running' AND r.phase = 'pre'))
-    FOR UPDATE OF r
-)
-UPDATE patch_runs r SET status = 'cancelled', completed_at = NOW(), updated_at = NOW(),
-    error_message = 'The API key "' || COALESCE(r.api_credential_name, '') || '" was ' || closed.what || ' before this run started, so the run did not start'
-FROM closed
-WHERE r.id = closed.id
-RETURNING r.host_id, r.api_credential_id, r.api_credential_name, r.error_message
-`
-
-type CancelPatchRunOfClosedCredentialRow struct {
-	HostID            string  `json:"host_id"`
-	ApiCredentialID   *string `json:"api_credential_id"`
-	ApiCredentialName *string `json:"api_credential_name"`
-	ErrorMessage      *string `json:"error_message"`
-}
-
-// A run that somebody approved is that person's. One with phase 'pre' has not been sent to the host yet.
-func (q *Queries) CancelPatchRunOfClosedCredential(ctx context.Context, id string) (CancelPatchRunOfClosedCredentialRow, error) {
-	row := q.db.QueryRow(ctx, cancelPatchRunOfClosedCredential, id)
-	var i CancelPatchRunOfClosedCredentialRow
-	err := row.Scan(
-		&i.HostID,
-		&i.ApiCredentialID,
-		&i.ApiCredentialName,
-		&i.ErrorMessage,
-	)
-	return i, err
-}
-
 const cancelUnapprovedPolicyRun = `-- name: CancelUnapprovedPolicyRun :execrows
 UPDATE patch_runs SET status = 'cancelled', error_message = $1, completed_at = NOW(), updated_at = NOW()
 WHERE id = $2 AND status IN ('queued', 'scheduled') AND NOT dry_run
@@ -72,6 +37,25 @@ type CancelUnapprovedPolicyRunParams struct {
 
 func (q *Queries) CancelUnapprovedPolicyRun(ctx context.Context, arg CancelUnapprovedPolicyRunParams) (int64, error) {
 	result, err := q.db.Exec(ctx, cancelUnapprovedPolicyRun, arg.ErrorMessage, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const cancelWaitingRunOfCredential = `-- name: CancelWaitingRunOfCredential :execrows
+UPDATE patch_runs SET status = 'cancelled', error_message = $1::text, completed_at = NOW(), updated_at = NOW()
+WHERE id = $2 AND approved_by_user_id IS NULL
+  AND (status IN ('queued', 'scheduled', 'pending_validation') OR (status = 'running' AND phase = 'pre'))
+`
+
+type CancelWaitingRunOfCredentialParams struct {
+	Reason string `json:"reason"`
+	ID     string `json:"id"`
+}
+
+func (q *Queries) CancelWaitingRunOfCredential(ctx context.Context, arg CancelWaitingRunOfCredentialParams) (int64, error) {
+	result, err := q.db.Exec(ctx, cancelWaitingRunOfCredential, arg.Reason, arg.ID)
 	if err != nil {
 		return 0, err
 	}
@@ -637,6 +621,49 @@ func (q *Queries) GetApprovedExecutionRunID(ctx context.Context, validationRunID
 	return id, err
 }
 
+const getCredentialStanding = `-- name: GetCredentialStanding :one
+SELECT t.is_active, t.expires_at, t.scopes,
+    u.id AS owner_id, u.is_active AS owner_active, u.role AS owner_role, to_jsonb(p) AS owner_permissions,
+    (t.allowed_host_group_ids IS NULL OR EXISTS (SELECT 1 FROM host_group_memberships m
+        WHERE m.host_id = $1 AND m.host_group_id = ANY(t.allowed_host_group_ids)))::boolean AS reaches_host
+FROM auto_enrollment_tokens t
+LEFT JOIN users u ON u.id = t.created_by_user_id
+LEFT JOIN role_permissions p ON p.role = u.role
+WHERE t.id = $2
+`
+
+type GetCredentialStandingParams struct {
+	HostID string `json:"host_id"`
+	ID     string `json:"id"`
+}
+
+type GetCredentialStandingRow struct {
+	IsActive         bool             `json:"is_active"`
+	ExpiresAt        pgtype.Timestamp `json:"expires_at"`
+	Scopes           []byte           `json:"scopes"`
+	OwnerID          *string          `json:"owner_id"`
+	OwnerActive      *bool            `json:"owner_active"`
+	OwnerRole        *string          `json:"owner_role"`
+	OwnerPermissions []byte           `json:"owner_permissions"`
+	ReachesHost      bool             `json:"reaches_host"`
+}
+
+func (q *Queries) GetCredentialStanding(ctx context.Context, arg GetCredentialStandingParams) (GetCredentialStandingRow, error) {
+	row := q.db.QueryRow(ctx, getCredentialStanding, arg.HostID, arg.ID)
+	var i GetCredentialStandingRow
+	err := row.Scan(
+		&i.IsActive,
+		&i.ExpiresAt,
+		&i.Scopes,
+		&i.OwnerID,
+		&i.OwnerActive,
+		&i.OwnerRole,
+		&i.OwnerPermissions,
+		&i.ReachesHost,
+	)
+	return i, err
+}
+
 const getDirectPatchPolicyAssignment = `-- name: GetDirectPatchPolicyAssignment :one
 SELECT pp.id, pp.name, pp.description, pp.patch_delay_type, pp.delay_minutes, pp.fixed_time_utc, pp.timezone, pp.created_at, pp.updated_at FROM patch_policy_assignments ppa
 JOIN patch_policies pp ON ppa.patch_policy_id = pp.id
@@ -1145,6 +1172,34 @@ func (q *Queries) GetUnclassifiedFailedPatchRun(ctx context.Context, id string) 
 	row := q.db.QueryRow(ctx, getUnclassifiedFailedPatchRun, id)
 	var i GetUnclassifiedFailedPatchRunRow
 	err := row.Scan(&i.ErrorMessage, &i.ShellOutput)
+	return i, err
+}
+
+const getWaitingRunOfCredential = `-- name: GetWaitingRunOfCredential :one
+SELECT host_id, api_credential_id, api_credential_name, dry_run, reboot_policy FROM patch_runs
+WHERE id = $1 AND api_credential_id IS NOT NULL AND approved_by_user_id IS NULL
+  AND (status IN ('queued', 'scheduled', 'pending_validation') OR (status = 'running' AND phase = 'pre'))
+`
+
+type GetWaitingRunOfCredentialRow struct {
+	HostID            string  `json:"host_id"`
+	ApiCredentialID   *string `json:"api_credential_id"`
+	ApiCredentialName *string `json:"api_credential_name"`
+	DryRun            bool    `json:"dry_run"`
+	RebootPolicy      string  `json:"reboot_policy"`
+}
+
+// A run that somebody approved is that person's. One with phase 'pre' has not been sent to the host yet.
+func (q *Queries) GetWaitingRunOfCredential(ctx context.Context, id string) (GetWaitingRunOfCredentialRow, error) {
+	row := q.db.QueryRow(ctx, getWaitingRunOfCredential, id)
+	var i GetWaitingRunOfCredentialRow
+	err := row.Scan(
+		&i.HostID,
+		&i.ApiCredentialID,
+		&i.ApiCredentialName,
+		&i.DryRun,
+		&i.RebootPolicy,
+	)
 	return i, err
 }
 

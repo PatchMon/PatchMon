@@ -55,7 +55,8 @@ import { useCurrentItemInView } from "../hooks/useCurrentItemInView";
 import { useLeaveUnsent } from "../hooks/useLeaveUnsent";
 import { useGlobalRefresh } from "../hooks/usePageRefresh";
 import { useSlidingIndicator } from "../hooks/useSlidingIndicator";
-import { alertsAPI, dashboardAPI, settingsAPI, versionAPI } from "../utils/api";
+import { publicSettingsQuery } from "../queries/pageQueries";
+import { alertsAPI, dashboardAPI, versionAPI } from "../utils/api";
 import { isRenderableAvatarSrc } from "../utils/avatar";
 import { GLASS_ONLY_VARS, glassShellVars } from "../utils/glassStyle";
 import {
@@ -109,7 +110,7 @@ const SHORTCUT_PASSTHROUGH = '[data-shortcuts="off"], .xterm';
 const menuDepth = (mode) => (mode === "settings" ? 1 : 0);
 
 const navChildClass = (active, mobile) =>
-	`flex items-center gap-2 rounded px-2 transition-colors ${
+	`flex items-center gap-2 rounded-md px-2 transition-colors ${
 		mobile ? "min-h-[44px] py-2 text-sm" : "py-1 text-[13px]"
 	} ${
 		active
@@ -295,10 +296,7 @@ const Layout = ({ children }) => {
 	const { refresh: refreshAll, isRefreshing } = useGlobalRefresh();
 
 	// Fetch settings for favicon, logos, and alerts_enabled (public endpoint works for all users)
-	const { data: settings } = useQuery({
-		queryKey: ["settings", "public"],
-		queryFn: () => settingsAPI.getPublic().then((res) => res.data),
-	});
+	const { data: settings } = useQuery(publicSettingsQuery);
 
 	// Fetch version info
 	const { data: versionInfo } = useQuery({

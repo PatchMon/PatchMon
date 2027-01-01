@@ -9,7 +9,6 @@ import {
 } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { formatDate } from "../../utils/api";
 import {
 	snapshotRefusalText,
 	snapshotWarningText,
@@ -32,6 +31,7 @@ import {
 	timingProblem,
 	waitsForApproval,
 } from "../../utils/patchReview";
+import { formatPlannedTime } from "../../utils/plannedTime";
 import { isProxmoxVE, PROXMOX_VE_REBOOT_WARNING } from "../../utils/proxmox";
 import { TIMING_REFRESH_MS } from "../../utils/startTiming";
 import ModalPortal from "../ui/ModalPortal";
@@ -146,7 +146,7 @@ const SingleHostPatchReview = ({
 	const waitForApproval = askApproval && !selfApproves;
 	const passedDryRun = draft?.passedDryRun;
 	const notPassed = draft?.notPassed;
-	const formatTime = (iso) => formatDate(iso);
+	const formatTime = (iso) => formatPlannedTime(iso);
 	const sentences = preflight
 		? reviewSentences({
 				hostName,

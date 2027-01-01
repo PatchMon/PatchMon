@@ -34,6 +34,9 @@ import HostDownOffNotice from "../policies/HostDownOffNotice";
 import { NotReadyReason } from "../policies/NotReadyList";
 import TableShell from "../ui/TableShell";
 import ScanIntervalNotice from "./ScanIntervalNotice";
+import SendScanIntervalLink from "./SendScanIntervalLink";
+
+const SCAN_INTERVAL_ROW = "integrations.compliance_scan_interval_minutes";
 
 const SourceBadge = ({ source }) => {
 	const b = sourceBadge(source);
@@ -132,6 +135,15 @@ const HostPolicyTab = ({
 	const docker = dockerAccessState(dockerStatus);
 	const sections = effective ? effectiveRows(effective, osType) : [];
 	const locks = effective ? hostLockRows(effective) : [];
+	const sendAgain = (row) =>
+		canManageHosts &&
+		row.key === SCAN_INTERVAL_ROW &&
+		!effective.compliance_scan_interval_state ? (
+			<SendScanIntervalLink
+				hostId={hostId}
+				otherChanges={pending.pending && !pending.queued}
+			/>
+		) : null;
 
 	return (
 		<div className="flex flex-col gap-4">
@@ -369,6 +381,7 @@ const HostPolicyTab = ({
 										</p>
 										<div className="text-sm text-secondary-700 dark:text-secondary-200">
 											<ValueText row={row} />
+											{sendAgain(row)}
 										</div>
 										<SourceBadge source={row.source} />
 										<LockNote row={row} />
@@ -401,6 +414,7 @@ const HostPolicyTab = ({
 												</td>
 												<td className="px-3 sm:px-4 py-2 text-sm text-secondary-900 dark:text-white">
 													<ValueText row={row} />
+													{sendAgain(row)}
 													<LockNote row={row} />
 												</td>
 												<td className="px-3 sm:px-4 py-2 text-sm whitespace-nowrap">

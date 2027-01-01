@@ -152,8 +152,11 @@ func (t *runTiming) idPtr() *string   { return strOrNil(t.policyID) }
 func (t *runTiming) namePtr() *string { return strOrNil(t.policyName) }
 
 // snapshot is the run's policy_snapshot. It has no "source": "policy", which marks a run the scheduler made.
-func (t *runTiming) snapshot() []byte {
+func (t *runTiming) snapshot(atOnce bool) []byte {
 	m := map[string]any{"patch_delay_type": t.schedule.PatchDelayType}
+	if atOnce {
+		m["started_at_once"] = true
+	}
 	if t.policyID != "" {
 		m["policy_id"], m["name"], m["timing_source"] = t.policyID, t.policyName, t.source
 	}

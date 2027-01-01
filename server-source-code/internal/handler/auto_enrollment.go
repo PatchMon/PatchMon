@@ -135,6 +135,7 @@ func (h *AutoEnrollmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 		Scopes             json.RawMessage `json:"scopes" max:"16384"`
 		// AllowedHostGroupIDs is nil when the field is missing or null.
 		AllowedHostGroupIDs *[]string `json:"allowed_host_group_ids" max:"65536"`
+		AllHosts            bool      `json:"all_hosts"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
@@ -190,7 +191,7 @@ func (h *AutoEnrollmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 		scopesBytes, _ = json.Marshal(scopes)
 	}
 
-	limit, ok := h.newGroupLimit(w, r, integrationType, req.AllowedHostGroupIDs)
+	limit, ok := h.newGroupLimit(w, r, integrationType, req.AllowedHostGroupIDs, req.AllHosts)
 	if !ok {
 		return
 	}
@@ -339,6 +340,7 @@ func (h *AutoEnrollmentHandler) Update(w http.ResponseWriter, r *http.Request) {
 		Scopes             json.RawMessage `json:"scopes" max:"16384"`
 		// AllowedHostGroupIDs is nil when the field is missing or null.
 		AllowedHostGroupIDs *[]string `json:"allowed_host_group_ids" max:"65536"`
+		AllHosts            bool      `json:"all_hosts"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
@@ -399,6 +401,14 @@ func (h *AutoEnrollmentHandler) Update(w http.ResponseWriter, r *http.Request) {
 				return settingsRefusal(refused)
 			}
 			t.Scopes, _ = json.Marshal(scopes)
+		}
+		if store.TokenIntegrationType(t.Metadata) == store.IntegrationTypeAPI {
+			if err := groupChoiceProblem(req.AllowedHostGroupIDs, req.AllHosts); err != nil {
+				return invalidSetting{err}
+			}
+			if req.AllHosts {
+				t.AllowedHostGroupIds = nil
+			}
 		}
 		if req.AllowedHostGroupIDs != nil {
 			if err := changeGroupLimit(t, *req.AllowedHostGroupIDs, unknownGroups); err != nil {

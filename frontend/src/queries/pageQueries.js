@@ -12,6 +12,9 @@ import {
 	hostGroupsAPI,
 	licenseAPI,
 	readOnlyHostsAPI,
+	serverStatusAPI,
+	setGlobalTimezone,
+	settingsAPI,
 	supportTicketsAPI,
 	userPreferencesAPI,
 } from "../utils/api";
@@ -23,6 +26,15 @@ import { patchingAPI } from "../utils/patchingApi";
 import { coordinationAPI, policiesAPI, policyKeys } from "../utils/policiesApi";
 import { readServerHealth } from "../utils/serverHealth";
 import { supportRefusal, withArrival } from "../utils/supportTickets";
+
+export const publicSettingsQuery = {
+	queryKey: ["settings", "public"],
+	queryFn: async () => {
+		const { data } = await settingsAPI.getPublic();
+		if (data?.timezone) setGlobalTimezone(data.timezone);
+		return data;
+	},
+};
 
 export const licenseEntitlementsQuery = {
 	queryKey: ["license", "entitlements"],
@@ -151,6 +163,16 @@ export const serverHealthQuery = {
 	staleTime: 60 * 1000,
 	refetchInterval: 60 * 1000,
 	refetchIntervalInBackground: false,
+};
+
+export const serverStatusQuery = {
+	queryKey: ["serverStatus"],
+	queryFn: () => serverStatusAPI.get().then((res) => res.data),
+	staleTime: 60 * 1000,
+	refetchInterval: ({ state }) =>
+		state.data?.available === false ? false : 60 * 1000,
+	refetchIntervalInBackground: false,
+	retry: false,
 };
 
 export const HOSTS_CHUNK_SIZE = 500;

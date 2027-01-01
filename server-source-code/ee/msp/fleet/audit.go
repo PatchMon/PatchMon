@@ -2,13 +2,12 @@ package fleet
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/clientip"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
-	"github.com/google/uuid"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
 
 const (
@@ -69,11 +68,5 @@ func textOrNil(s string) *string {
 }
 
 func audit(ctx context.Context, q *db.Queries, event string, w who, ok bool, meta map[string]any) error {
-	b, err := json.Marshal(meta)
-	if err != nil {
-		return err
-	}
-	details := string(b)
-	return q.InsertAuditLog(ctx, db.InsertAuditLogParams{ID: uuid.NewString(), Event: event, UserID: textOrNil(w.userID), IpAddress: textOrNil(w.ip),
-		UserAgent: textOrNil(w.userAgent), RequestID: textOrNil(w.requestID), Details: &details, Success: ok})
+	return store.RecordAudit(ctx, q, store.AuditEntry{Event: event, ActorUserID: w.userID, IPAddress: w.ip, UserAgent: w.userAgent, RequestID: w.requestID, Success: ok, Metadata: meta})
 }
