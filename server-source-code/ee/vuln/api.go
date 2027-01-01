@@ -434,7 +434,7 @@ func (a *api) summary(w http.ResponseWriter, r *http.Request) {
 	top := []map[string]any{}
 	for _, p := range packages {
 		top = append(top, map[string]any{"name": p.Name, "cves": p.CVEs, "hosts": p.Hosts, "max_severity": p.MaxSeverity, "fix_version": p.FixVersion,
-			"offered_fix_version": p.OfferedFix, "fixable": p.Fixable, "reboot": p.Reboot, "not_offered": p.NotOffered, "fix_unknown": p.FixUnknown, "fix_state": p.FixState, "no_fix": p.NoFix, "unconfirmed": p.Unconfirmed})
+			"offered_fix_version": p.OfferedFix, "fixable": p.Fixable, "reboot": p.Reboot, "not_offered": p.NotOffered, "fix_unknown": p.FixUnknown, "fix_state": p.FixState, "can_patch": p.CanPatch, "no_fix": p.NoFix, "unconfirmed": p.Unconfirmed})
 	}
 	var cveLimit any
 	if limited {
@@ -600,7 +600,7 @@ func (a *api) getCVE(w http.ResponseWriter, r *http.Request) {
 	for _, x := range affected {
 		aff = append(aff, map[string]any{"host_id": x.HostID, "hostname": x.Hostname, "package": x.PackageName, "source_package": x.SourcePackage,
 			"installed_version": x.InstalledVersion, "fixed_version": x.FixedVersion, "candidate_version": x.CandidateVersion,
-			"status": x.Status, "fix_state": FixState(x.Status), "exposed": x.Exposed, "source": x.Source})
+			"status": x.Status, "fix_state": FixState(x.Status), "fix_note": fixNote(x.Source, x.Status, false), "can_patch": canPatch(x.Source, x.Status), "exposed": x.Exposed, "source": x.Source})
 	}
 	var full json.RawMessage
 	if c.FullDoc != nil && page == 1 {
@@ -777,9 +777,15 @@ func (a *api) getHost(w http.ResponseWriter, r *http.Request) {
 	}
 	resp := map[string]any{"host": row, "collected_at": nil, "os": nil, "kernel": nil, "vulnerabilities": []any{}, "findings": []any{},
 		"no_version": nil, "last_scan": a.lastScan(ctx, q, hostID), "listening": []any{}, "firewall": nil, "users": []any{}, "websites": []any{}, "unmanaged": []any{}, "collector_errors": []any{}}
+	held := map[string]bool{}
 	if inv, err := q.GetVulnInventory(ctx, hostID); err == nil {
 		var parsed Inventory
 		if json.Unmarshal(inv.Inventory, &parsed) == nil {
+			for _, p := range parsed.Packages {
+				if p.Held {
+					held[p.Name] = true
+				}
+			}
 			resp["collected_at"] = tsPtr(inv.CollectedAt)
 			resp["no_version"] = unversioned(&parsed)
 			resp["os"], resp["kernel"], resp["firewall"] = parsed.OS, parsed.Kernel, parsed.Firewall
@@ -802,7 +808,7 @@ func (a *api) getHost(w http.ResponseWriter, r *http.Request) {
 		for _, v := range vulns {
 			list = append(list, map[string]any{"cve_id": v.CveID, "severity": v.Severity, "cvss": v.Cvss, "epss": v.Epss, "kev": v.Kev,
 				"package": v.PackageName, "source_package": v.SourcePackage, "installed_version": v.InstalledVersion, "fixed_version": v.FixedVersion,
-				"candidate_version": v.CandidateVersion, "status": v.Status, "fix_state": FixState(v.Status), "exposed": v.Exposed, "source": v.Source, "summary": summaries[v.CveID]})
+				"candidate_version": v.CandidateVersion, "status": v.Status, "fix_state": FixState(v.Status), "fix_note": fixNote(v.Source, v.Status, held[v.PackageName]), "can_patch": canPatch(v.Source, v.Status), "exposed": v.Exposed, "source": v.Source, "summary": summaries[v.CveID]})
 		}
 		resp["vulnerabilities"] = list
 	}

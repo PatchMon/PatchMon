@@ -2,7 +2,6 @@ package vuln
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -105,11 +104,11 @@ func unknownAgentTitle(path string) string {
 	return path + " is not a PatchMon agent build this server knows"
 }
 
-// review drops the findings about agent builds the server knows. Where another program runs from the path of the agent, it says so.
+// review drops the findings about agent builds the server knows and about an agent that is only older. Where another program runs from the path of the agent, it says so.
 func (b agentBuilds) review(inv *Inventory, findings []finding) []finding {
 	unknown := map[string]bool{}
 	for _, u := range inv.Unmanaged {
-		if u.Kind != "container" && !b.known(u) {
+		if u.Kind != "container" && b.source(u, inv.AgentVersion) == "unmanaged" {
 			unknown[u.Path] = true
 		}
 	}
@@ -121,13 +120,8 @@ func (b agentBuilds) review(inv *Inventory, findings []finding) []finding {
 			}
 			if slices.Contains(agentPaths, f.Ref) {
 				f.Title = unknownAgentTitle(f.Ref)
-				if b.older(inv.AgentVersion) {
-					f.Severity = "low"
-					f.Detail = fmt.Sprintf("The agent on this host reports version %s and this server offers %s. Update the agent. If this stays afterwards, check where the program came from.", inv.AgentVersion, b.newest)
-				} else {
-					f.Severity = "medium"
-					f.Detail = "It runs from the path of the PatchMon agent, but its SHA-256 matches none of the agents this server offers. Check where it came from, and reinstall the agent if you did not build it yourself."
-				}
+				f.Severity = "medium"
+				f.Detail = "It runs from the path of the PatchMon agent, but its SHA-256 matches none of the agents this server offers. Check where it came from, and reinstall the agent if you did not build it yourself."
 			}
 		}
 		out = append(out, f)

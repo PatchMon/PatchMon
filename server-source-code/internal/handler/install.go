@@ -113,7 +113,7 @@ func (h *InstallHandler) restateVulnerabilities(r *http.Request, hostID string) 
 	if err == nil {
 		_, err = h.schedQueue.Enqueue(t)
 	}
-	if err != nil {
+	if err != nil && !errors.Is(err, asynq.ErrDuplicateTask) {
 		slog.Warn("could not queue the CVE states after a package report", "host_id", hostID, "error", err)
 	}
 }

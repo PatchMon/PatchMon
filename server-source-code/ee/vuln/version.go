@@ -4,8 +4,10 @@ import "strings"
 
 func compareVersions(family, a, b string) int {
 	switch family {
-	case "rpm", "alpm":
+	case "rpm":
 		return rpmCompare(a, b)
+	case "alpm":
+		return alpmCompare(a, b)
 	case "apk":
 		return apkCompare(a, b)
 	case "golang":

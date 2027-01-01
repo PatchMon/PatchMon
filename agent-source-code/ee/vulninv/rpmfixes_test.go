@@ -105,3 +105,45 @@ func TestRPMPendingFixes(t *testing.T) {
 		})
 	}
 }
+
+func TestARPMCommandThatFailsIsAnError(t *testing.T) {
+	type answers = map[string]string
+	managers := map[string]answers{
+		"dnf 4": {"-q check-update": dnfCheckUpdate, "--version": "4.14.0\n", "-q updateinfo list cves": "", "-q updateinfo list": "RLBA-2026:1 bugfix tzdata-2026b-1.el9.noarch\n"},
+		"dnf 5": {"-q check-update": dnfCheckUpdate, "--version": "dnf5 version 5.2.18.0\n", "-q advisory info --updates --security": "", "-q advisory list": "FEDORA-2026-1 bugfix None tzdata-2026b-1.fc43.noarch\n"},
+		"yum":   {"-q check-update": dnfCheckUpdate, "--version": "3.4.3\n", "-q updateinfo list cves": "", "-q updateinfo list": "ALAS-2026-1 bugfix tzdata-2026b-1.amzn2.noarch\n"},
+	}
+	for name, good := range managers {
+		if _, err := rpmPendingFixes(fakeDNF(t, good)); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		for command := range good {
+			broken := func(out string, code int) func(args ...string) (string, error) {
+				return func(args ...string) (string, error) {
+					if strings.Join(args, " ") != command {
+						return fakeDNF(t, good)(args...)
+					}
+					if code == 0 {
+						return out, nil
+					}
+					return out, exitError(t, code)
+				}
+			}
+			for what, run := range map[string]func(args ...string) (string, error){
+				"fails without output": broken("", 1), "fails with its usage": broken("usage: dnf [-c [config file]]\n", 1), "fails with exit code 2": broken("", 2),
+				"prints its usage": broken("Usage: yum [options] COMMAND\n", 0), "fails after some output": broken("curl.x86_64 7.76.1-44.el9 baseos\n", 1),
+			} {
+				if _, err := rpmPendingFixes(run); err == nil {
+					t.Errorf("%s, %q %s: no error", name, command, what)
+				}
+			}
+		}
+	}
+}
+
+func TestHeldPackagesAreInTheInventory(t *testing.T) {
+	got := ParseDpkgQuery("curl\t1-1\tamd64\tcurl\t1-1\tii \napt\t2-1\tamd64\tapt\t2-1\thi \nold\t3-1\tamd64\told\t3-1\trc \n")
+	if len(got) != 2 || got[0].Held || got[1].Name != "apt" || !got[1].Held {
+		t.Fatalf("got %+v", got)
+	}
+}

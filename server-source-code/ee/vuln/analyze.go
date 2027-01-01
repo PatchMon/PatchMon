@@ -256,9 +256,17 @@ func planItems(inv *Inventory) []plannedItem {
 	candidates := map[string]string{}
 	changelog := map[string]*idSet{}
 	kernelCandidate := ""
+	held := map[string]bool{}
+	for _, p := range inv.Packages {
+		if p.Held {
+			held[p.Name] = true
+		}
+	}
 	for _, p := range inv.PendingFixCVEs {
-		candidates[p.Package] = p.CandidateVersion
-		if debKernelMeta(p.Package) {
+		if !held[p.Package] {
+			candidates[p.Package] = p.CandidateVersion
+		}
+		if debKernelMeta(p.Package) && !held[p.Package] {
 			if v := metaKernelVersion(p.CandidateVersion); kernelCandidate == "" || dpkgCompare(v, kernelCandidate) > 0 {
 				kernelCandidate = v
 			}
@@ -394,7 +402,7 @@ func planItems(inv *Inventory) []plannedItem {
 		if fam == "deb" && role == rolePackage && p.SourceVersion != "" && p.SourceVersion != p.Version {
 			if k := withPURLVersion(p.PURL, p.SourceVersion); k != "" {
 				key, installed = k, p.SourceVersion
-				offered = scheme.comparable(p, cand, func(name string) string { return candidates[name] })
+				offered = scheme.offer(p, cand, func(name string) string { return candidates[name] })
 			}
 		}
 		add(plannedItem{
@@ -465,6 +473,14 @@ func debKernelMeta(name string) bool {
 	}
 	return strings.HasPrefix(name, "linux-image-") || name == "linux-generic" || name == "linux-virtual" ||
 		strings.HasPrefix(name, "linux-generic-") || strings.HasPrefix(name, "linux-virtual-")
+}
+
+// unsignedKernel turns the version of Debian's source of signed kernels (6.1.140+1) into that of its packages (6.1.140-1).
+func unsignedKernel(v string) string {
+	if strings.Contains(v, "-") {
+		return v
+	}
+	return strings.Replace(v, "+", "-", 1)
 }
 
 // metaKernelVersion turns an Ubuntu meta package version (6.8.0.149.149) into the kernel package form (6.8.0-149.149).
@@ -600,7 +616,13 @@ func (c *classifier) add(items []plannedItem, hits map[string][]cachedHit) {
 			if !c.kept(h.ID) {
 				continue
 			}
-			fixed := pickFixed(fam, strings.TrimPrefix(it.installed, "v"), trimV(h.Fixed))
+			versions := trimV(h.Fixed)
+			if it.role == roleKernelRunning && it.family == "deb" {
+				for i := range versions {
+					versions[i] = unsignedKernel(versions[i])
+				}
+			}
+			fixed := pickFixed(fam, strings.TrimPrefix(it.installed, "v"), versions)
 			status := statusNotOffered
 			distro := it.kind == "purl" && (it.role == rolePackage || it.role == roleKernelRunning)
 			switch {
@@ -609,7 +631,7 @@ func (c *classifier) add(items []plannedItem, hits map[string][]cachedHit) {
 			case fixed != "" && it.offered != "" && compareVersions(fam, it.offered, fixed) >= 0:
 				status = statusFixable
 			case it.candidate != "" && it.changelog.has(h.ID):
-				fixed, status = it.candidate, statusFixable
+				fixed, status = it.offered, statusFixable
 			case fixed == "" && distro:
 				status = statusUnconfirmed
 			case fixed == "":
@@ -629,7 +651,7 @@ func (c *classifier) add(items []plannedItem, hits map[string][]cachedHit) {
 		for _, set := range it.changelog.sets() {
 			for _, cve := range c.namedBy(set) {
 				if !matched[cve] {
-					c.row(cve+"\x00"+it.pkg, vulnRow{CVE: cve, Package: it.pkg, SourcePkg: it.sourcePkg, Installed: it.installed, Fixed: it.candidate, Candidate: it.candidate, Source: source, Status: statusFixable, Exposed: it.exposed})
+					c.row(cve+"\x00"+it.pkg, vulnRow{CVE: cve, Package: it.pkg, SourcePkg: it.sourcePkg, Installed: it.installed, Fixed: it.offered, Candidate: it.candidate, Source: source, Status: statusFixable, Exposed: it.exposed, offered: it.offered})
 				}
 			}
 		}
@@ -814,7 +836,7 @@ func buildFindings(inv *Inventory, rows []vulnRow, now time.Time) []finding {
 	unmanagedCVEs := map[string]int{}
 	unmanagedExposed := map[string]bool{}
 	for _, r := range rows {
-		if r.Source == "unmanaged" || r.Source == sourceAgentUpdate {
+		if r.Source == "unmanaged" {
 			unmanagedCVEs[r.SourcePkg]++
 			if r.Exposed {
 				unmanagedExposed[r.SourcePkg] = true

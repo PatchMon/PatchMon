@@ -112,11 +112,13 @@ func vulnPackages(ctx context.Context, d *database.DB, limit *int) ([]*packageAg
 			COUNT(*) FILTER (WHERE confirmed AND c.severity = 'critical')::int AS critical, COUNT(*) FILTER (WHERE confirmed AND c.severity = 'high')::int,
 			COUNT(*) FILTER (WHERE confirmed AND c.severity = 'medium')::int, COUNT(*) FILTER (WHERE confirmed AND c.severity = 'low')::int,
 			COUNT(*) FILTER (WHERE confirmed AND c.kev)::int AS kev, COUNT(*) FILTER (WHERE status_rank = 6)::int, COUNT(*) FILTER (WHERE status_rank = 5)::int, COUNT(*) FILTER (WHERE status_rank = 4)::int,
-			COUNT(*) FILTER (WHERE status_rank = 3)::int, COUNT(*) FILTER (WHERE status_rank = 2)::int, COUNT(*) FILTER (WHERE NOT confirmed)::int, COALESCE(MAX(`+severityRankSQL+`) FILTER (WHERE confirmed), 0)
-		FROM (SELECT `+packageKeySQL+` AS name, cve_id, bool_or(status <> 'unconfirmed') AS confirmed, MAX(`+statusRankSQL+`) AS status_rank
+			COUNT(*) FILTER (WHERE status_rank = 3)::int, COUNT(*) FILTER (WHERE status_rank = 2)::int, COUNT(*) FILTER (WHERE NOT confirmed)::int, COALESCE(MAX(`+severityRankSQL+`) FILTER (WHERE confirmed), 0),
+			bool_or(patchable)
+		FROM (SELECT `+packageKeySQL+` AS name, cve_id, bool_or(status <> 'unconfirmed') AS confirmed, MAX(`+statusRankSQL+`) AS status_rank,
+			bool_or(status = 'fixable' AND source IN ('package', 'kernel')) AS patchable
 			FROM host_vulnerabilities GROUP BY 1, 2) v
 		LEFT JOIN vuln_cves c ON c.id = v.cve_id GROUP BY 1 ORDER BY kev DESC, critical DESC, cves DESC, v.name COLLATE "C" LIMIT $1`,
-		[]any{limit}, []any{&p.Name, &p.CVEs, &p.Critical, &p.High, &p.Medium, &p.Low, &p.KEV, &p.Fixable, &p.Reboot, &p.NotOffered, &p.FixUnknown, &p.NoFix, &p.Unconfirmed, &rank}, func() {
+		[]any{limit}, []any{&p.Name, &p.CVEs, &p.Critical, &p.High, &p.Medium, &p.Low, &p.KEV, &p.Fixable, &p.Reboot, &p.NotOffered, &p.FixUnknown, &p.NoFix, &p.Unconfirmed, &rank, &p.CanPatch}, func() {
 			row := p
 			row.MaxSeverity, row.Binaries, row.FixState = severityByRank[rank], []string{}, FixState(row.bestStatus())
 			out, by[row.Name] = append(out, &row), &row
@@ -145,7 +147,7 @@ func vulnPackages(ctx context.Context, d *database.DB, limit *int) ([]*packageAg
 	var fixed *string
 	var offered bool
 	err = eachRow(ctx, d, `SELECT DISTINCT `+packageKeySQL+`, package_name COLLATE "C", CASE WHEN source IN ('unmanaged', 'agent', 'agent_update') THEN source ELSE '' END,
-		CASE WHEN status <> 'unconfirmed' AND fixed_version <> '' THEN fixed_version END, status = 'fixable' FROM host_vulnerabilities`+some+` ORDER BY 2`,
+		CASE WHEN status <> 'unconfirmed' AND fixed_version <> '' THEN fixed_version WHEN status = 'fixable' THEN candidate_version END, status = 'fixable' FROM host_vulnerabilities`+some+` ORDER BY 2`,
 		[]any{names}, []any{&name, &text, &g.Source, &fixed, &offered}, func() {
 			p := by[name]
 			if p == nil {
@@ -381,7 +383,7 @@ func (a *api) sumActions(ctx context.Context) (*actionSum, error) {
 	// Only what actionSum.group looks at.
 	err = eachRow(ctx, d, `SELECT DISTINCT hv.host_id, hv.source, hv.status,
 		CASE WHEN hv.source_package <> '' AND hv.source IN ('package', 'kernel') OR hv.source IN ('unmanaged', 'agent_update', 'website') THEN '' ELSE hv.package_name END,
-		hv.source_package, CASE WHEN hv.source = 'kernel' THEN hv.candidate_version END, hv.status = 'no_fix' AND COALESCE(c.severity, '') IN ('critical', 'high') FROM host_vulnerabilities hv LEFT JOIN vuln_cves c ON c.id = hv.cve_id`,
+		hv.source_package, CASE WHEN hv.source = 'kernel' THEN hv.candidate_version END, hv.status IN ('no_fix', 'not_offered', 'unknown') AND COALESCE(c.severity, '') IN ('critical', 'high') FROM host_vulnerabilities hv LEFT JOIN vuln_cves c ON c.id = hv.cve_id`,
 		nil, []any{&id, &g.Source, &g.Status, &g.PackageName, &g.SourcePackage, &g.CandidateVersion, &serious}, func() {
 			if g.cve = low; serious {
 				g.cve = high

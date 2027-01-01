@@ -21,6 +21,8 @@ const (
 	taskRestateSweep = "vuln:restate-sweep"
 	// sweepHosts is how many hosts one sweep queues, so that an upgrade does not fill the queue of a shared server.
 	sweepHosts = 100
+	// maxRestates is how often one task starts again for a report that came in meanwhile.
+	maxRestates = 5
 )
 
 // stateCounts counts each CVE of a host once, in its best state.
@@ -124,11 +126,15 @@ func restateHost(ctx context.Context, d *database.DB, hostID string) error {
 	n, risk := countStates(rows, info), float32(hostRisk(rows, info, firewallOff(inv.Firewall)))
 	newest := newestKernel(inv.Kernel)
 	reboot := inv.Kernel.RebootRequired || newest != "" && inv.Kernel.Running != "" && newest != inv.Kernel.Running
-	if _, err := tx.Exec(ctx, `UPDATE vuln_host_state SET risk = $2, cves = $3, critical = $4, high = $5, medium = $6, low = $7, kev = $8, fixable = $9, no_fix = $10,
-			reboot = $11, unconfirmed = $12, exposed = $13, findings = $14, reboot_required = $15 WHERE host_id = $1`,
+	checked := false
+	if err := tx.QueryRow(ctx, `UPDATE vuln_host_state SET risk = $2, cves = $3, critical = $4, high = $5, medium = $6, low = $7, kev = $8, fixable = $9, no_fix = $10,
+			reboot = $11, unconfirmed = $12, exposed = $13, findings = $14, reboot_required = $15 WHERE host_id = $1 RETURNING matched_at IS NOT NULL`,
 		hostID, risk, n.all, n.severity["critical"], n.severity["high"], n.severity["medium"], n.severity["low"], n.kev, n.status[statusFixable], n.status[statusNoFix],
-		n.status[statusRebootRequired], n.status[statusUnconfirmed], n.exposed, len(findings), reboot); err != nil {
+		n.status[statusRebootRequired], n.status[statusUnconfirmed], n.exposed, len(findings), reboot).Scan(&checked); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("store host state: %w", err)
+	}
+	if !checked {
+		return tx.Commit(ctx)
 	}
 	if err := q.UpsertVulnRiskHistory(ctx, db.UpsertVulnRiskHistoryParams{HostID: hostID, Risk: risk, Critical: n.severity["critical"], High: n.severity["high"]}); err != nil {
 		return err
@@ -221,7 +227,26 @@ func (w *restateWorker) ProcessTask(ctx context.Context, t *asynq.Task) error {
 	if d == nil {
 		return fmt.Errorf("no database for vuln restate: %w", asynq.SkipRetry)
 	}
-	return restateHost(ctx, d, p.HostID)
+	// A report that arrives while the task runs queues no other one.
+	for range maxRestates {
+		reported, err := reportTime(ctx, d, p.HostID)
+		if err != nil {
+			return err
+		}
+		if err := restateHost(ctx, d, p.HostID); err != nil {
+			return err
+		}
+		if now, err := reportTime(ctx, d, p.HostID); err != nil || now.Equal(reported) {
+			return err
+		}
+	}
+	return nil
+}
+
+func reportTime(ctx context.Context, d *database.DB, hostID string) (time.Time, error) {
+	var t time.Time
+	err := d.RawQueryRow(ctx, `SELECT COALESCE(MAX(last_checked), 'epoch') FROM host_packages WHERE host_id = $1`, hostID).Scan(&t)
+	return t, err
 }
 
 // restateSweeper queues the hosts whose stored states are from a release that knew no statusNotOffered, each once in the life of the process.
@@ -273,7 +298,7 @@ func (s *restateSweeper) ProcessTask(ctx context.Context, _ *asynq.Task) error {
 			if err == nil {
 				_, err = s.o.QueueClient.EnqueueContext(hctx, t)
 			}
-			if err != nil {
+			if err != nil && !errors.Is(err, asynq.ErrDuplicateTask) {
 				s.o.Log.Warn("vuln: could not queue a host with outdated fix states", "host", host, "host_id", id, "error", err)
 				return nil
 			}

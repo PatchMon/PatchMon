@@ -67,7 +67,9 @@ const fullReferences = (full, stored) => {
 };
 
 const patchTarget = (affected) => {
-	const fixable = affected.filter((a) => a.status === "fixable");
+	const fixable = affected.filter(
+		(a) => a.status === "fixable" && a.can_patch !== false,
+	);
 	return {
 		presetHosts: [
 			...new Map(

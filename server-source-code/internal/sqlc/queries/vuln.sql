@@ -206,7 +206,7 @@ LIMIT @lim OFFSET @off;
 
 -- name: CountCveAffected :one
 -- All rows of a CVE, its hosts, and how large the texts of one row get.
-SELECT COUNT(*) AS total, COUNT(DISTINCT hv.host_id) AS hosts, COUNT(DISTINCT hv.host_id) FILTER (WHERE hv.status = 'fixable') AS fixable_hosts,
+SELECT COUNT(*) AS total, COUNT(DISTINCT hv.host_id) AS hosts, COUNT(DISTINCT hv.host_id) FILTER (WHERE hv.status = 'fixable' AND hv.source IN ('package', 'kernel')) AS fixable_hosts,
        COALESCE(MAX(octet_length(h.friendly_name) + octet_length(hv.package_name) + octet_length(hv.source_package) + octet_length(hv.installed_version)
            + COALESCE(octet_length(hv.fixed_version), 0) + COALESCE(octet_length(hv.candidate_version), 0)), 0)::bigint AS row_bytes
 FROM host_vulnerabilities hv

@@ -185,7 +185,7 @@ const PackagesTab = ({ canManage, onPatch, onViewCves }) => {
 											<PackageFix pkg={p} />
 										</td>
 										<td className={`${TD_CLASS} text-right`}>
-											{canManage && Number(p.fixable) > 0 && (
+											{canManage && p.can_patch && (
 												<PatchButton pkg={p} onPatch={onPatch} />
 											)}
 										</td>
@@ -226,7 +226,7 @@ const PackagesTab = ({ canManage, onPatch, onViewCves }) => {
 								</div>
 								<div className="pt-2 border-t border-secondary-200 dark:border-secondary-600 flex items-center justify-between gap-2">
 									<PackageFix pkg={p} />
-									{canManage && Number(p.fixable) > 0 && (
+									{canManage && p.can_patch && (
 										<PatchButton pkg={p} onPatch={onPatch} />
 									)}
 								</div>

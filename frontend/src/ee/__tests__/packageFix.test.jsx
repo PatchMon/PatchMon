@@ -38,16 +38,19 @@ describe("the fix of a package", () => {
 		const row = await show([
 			pkg("curl", {
 				fixable: 3,
+				can_patch: true,
 				fix_version: "7.76.1-44.el9",
 				offered_fix_version: "7.76.1-40.el9_8.7",
 			}),
 			pkg("openssh", { not_offered: 3, fix_version: "9.9p1-17.el9" }),
+			pkg("Google Chrome", { fixable: 3, can_patch: false }),
 			pkg("stdlib", { no_fix: 3 }),
 			pkg("zlib", { fix_unknown: 3, fix_version: "1.2-2" }),
 			pkg("gawk", { unconfirmed: 3 }),
 			pkg("kernel", { reboot: 3, fix_version: "5.14.0-741.el9" }),
 			pkg("glibc", {
 				fixable: 1,
+				can_patch: true,
 				not_offered: 2,
 				fix_version: "2.34-290.el9",
 				offered_fix_version: "2.34-231.el9",
@@ -56,6 +59,7 @@ describe("the fix of a package", () => {
 		for (const [name, texts, patch] of [
 			["curl", ["7.76.1-40.el9_8.7"], true],
 			["openssh", ["Fix not in your repositories"], false],
+			["Google Chrome", ["Fix available"], false],
 			["stdlib", ["No fix yet"], false],
 			["zlib", ["Not known yet"], false],
 			["gawk", ["Awaiting distro fix"], false],

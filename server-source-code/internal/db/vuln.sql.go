@@ -97,7 +97,7 @@ func (q *Queries) ClaimVulnHostSlot(ctx context.Context, arg ClaimVulnHostSlotPa
 }
 
 const countCveAffected = `-- name: CountCveAffected :one
-SELECT COUNT(*) AS total, COUNT(DISTINCT hv.host_id) AS hosts, COUNT(DISTINCT hv.host_id) FILTER (WHERE hv.status = 'fixable') AS fixable_hosts,
+SELECT COUNT(*) AS total, COUNT(DISTINCT hv.host_id) AS hosts, COUNT(DISTINCT hv.host_id) FILTER (WHERE hv.status = 'fixable' AND hv.source IN ('package', 'kernel')) AS fixable_hosts,
        COALESCE(MAX(octet_length(h.friendly_name) + octet_length(hv.package_name) + octet_length(hv.source_package) + octet_length(hv.installed_version)
            + COALESCE(octet_length(hv.fixed_version), 0) + COALESCE(octet_length(hv.candidate_version), 0)), 0)::bigint AS row_bytes
 FROM host_vulnerabilities hv

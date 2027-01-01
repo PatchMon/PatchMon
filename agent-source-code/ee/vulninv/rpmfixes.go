@@ -16,8 +16,15 @@ const checkUpdateFound = 100
 
 var rpmVersionRe = regexp.MustCompile(`^(\d+:)?[^-:\s]+-[^-:\s]+$`)
 
-// rpmPendingFixes lists the updates the host's repositories offer, each with the CVEs their advisories name. run runs dnf or yum.
-func rpmPendingFixes(run func(args ...string) (string, error)) ([]PendingFix, error) {
+// rpmPendingFixes lists the updates the host's repositories offer, each with the CVEs their advisories name. runner runs dnf or yum.
+func rpmPendingFixes(runner func(args ...string) (string, error)) ([]PendingFix, error) {
+	run := func(args ...string) (string, error) {
+		out, err := runner(args...)
+		if first := strings.ToLower(strings.TrimSpace(out)); err == nil && strings.HasPrefix(first, "usage:") {
+			err = fmt.Errorf("%s: the package manager only printed its usage", strings.Join(args, " "))
+		}
+		return out, err
+	}
 	out, err := run("-q", "check-update")
 	var exit *exec.ExitError
 	if err != nil && (!errors.As(err, &exit) || exit.ExitCode() != checkUpdateFound) {

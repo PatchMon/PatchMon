@@ -54,6 +54,7 @@ type packageAgg struct {
 	NoFix       int     `json:"no_fix"`
 	Unconfirmed int     `json:"unconfirmed"`
 	FixState    string  `json:"fix_state"`
+	CanPatch    bool    `json:"can_patch"`
 }
 
 // bestStatus is the best state that a CVE of the package has.
@@ -67,8 +68,10 @@ func (p *packageAgg) bestStatus() string {
 		return statusNotOffered
 	case p.FixUnknown > 0:
 		return statusUnknown
+	case p.NoFix > 0:
+		return statusNoFix
 	}
-	return statusNoFix
+	return statusUnconfirmed
 }
 
 func packageKey(r *vulnGroup) string {
@@ -261,12 +264,12 @@ func cvePriority(a action, sev int) int {
 
 // actionSum adds up vulnerabilities by what to do about them.
 type actionSum struct {
-	upgrade, notOffered, noFix, unmanaged, agents, apps, kernels map[string]*actionGroup
-	reboot                                                       *actionGroup
+	upgrade, notOffered, notKnown, noFix, unmanaged, agents, apps, kernels map[string]*actionGroup
+	reboot                                                                 *actionGroup
 }
 
 func newActionSum() *actionSum {
-	return &actionSum{upgrade: map[string]*actionGroup{}, notOffered: map[string]*actionGroup{}, noFix: map[string]*actionGroup{},
+	return &actionSum{upgrade: map[string]*actionGroup{}, notOffered: map[string]*actionGroup{}, notKnown: map[string]*actionGroup{}, noFix: map[string]*actionGroup{},
 		unmanaged: map[string]*actionGroup{}, agents: map[string]*actionGroup{}, apps: map[string]*actionGroup{},
 		kernels: map[string]*actionGroup{}, reboot: newGroup()}
 }
@@ -300,6 +303,8 @@ func (s *actionSum) group(r *vulnGroup) *actionGroup {
 		return of(s.upgrade, packageKey(r))
 	case r.Status == statusNotOffered && severityRank[r.cve.Severity] >= 3:
 		return of(s.notOffered, packageKey(r))
+	case r.Status == statusUnknown && severityRank[r.cve.Severity] >= 3:
+		return of(s.notKnown, packageKey(r))
 	case r.Status == statusNoFix && severityRank[r.cve.Severity] >= 3:
 		return of(s.noFix, packageKey(r))
 	}
@@ -353,7 +358,9 @@ func (s *actionSum) build(findings []db.ListFindingsRow, states []db.ListVulnHos
 		}
 	}
 	mitigate(s.notOffered, "mitigate_not_offered", "fix not in your repositories",
-		"A fixed version exists, but the repositories of these hosts do not offer it. Refresh the package lists, enable the security or ESM repository, or limit network exposure until it arrives.")
+		"A fixed version exists, but the repositories of these hosts do not offer it. Refresh the package lists, enable the security or ESM repository, release the package if the host holds, locks or excludes it, or limit network exposure until it arrives.")
+	mitigate(s.notKnown, "mitigate_fix_unknown", "not known yet",
+		"A fixed version exists, but PatchMon cannot tell yet whether these hosts are offered it. Wait for their next package report or scan, or look for the update on the host.")
 	mitigate(s.noFix, "mitigate_no_fix", "no fix yet",
 		"Nobody has published a fixed version. Limit network exposure, disable the affected feature or remove the package if it is not needed.")
 	for path, g := range s.agents {
@@ -472,9 +479,6 @@ func (s *actionSum) build(findings []db.ListFindingsRow, states []db.ListVulnHos
 			prio = findingPriority(f.Severity)
 		case "unmanaged":
 			if _, ok := unmanaged[f.Ref]; ok {
-				continue
-			}
-			if g := s.agents[f.Ref]; g != nil && g.hosts[f.HostID] != "" {
 				continue
 			}
 			key, kind = "investigate_unmanaged:"+f.Ref, "investigate_unmanaged"

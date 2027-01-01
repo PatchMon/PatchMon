@@ -2,6 +2,7 @@ package vuln
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -14,6 +15,7 @@ import (
 	"github.com/alicebob/miniredis/v2"
 	"github.com/go-chi/chi/v5"
 	"github.com/hibiken/asynq"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
@@ -61,7 +63,7 @@ func (r *fixRig) host(id string, inv *Inventory) {
 	if err := r.d.Queries.UpsertVulnInventory(r.t.Context(), db.UpsertVulnInventoryParams{HostID: id, CollectedAt: ts(time.Now()), AgentVersion: inv.AgentVersion, Inventory: raw}); err != nil {
 		r.t.Fatal(err)
 	}
-	r.exec(`INSERT INTO vuln_host_state (host_id, cves, no_fix) VALUES ($1, 99, 99)`, id)
+	r.exec(`INSERT INTO vuln_host_state (host_id, cves, no_fix, matched_at) VALUES ($1, 99, 99, NOW())`, id)
 }
 
 // report stores a package report: name, installed and offered version, or "" for no update.
@@ -282,8 +284,10 @@ func TestEveryViewCountsTheSameFixStates(t *testing.T) {
 
 	var actions struct{ Items []action }
 	getJSON(t, r.pages, "/actions", &actions)
+	hostsOf := map[string]int{}
 	byKind := map[string]map[string]bool{}
 	for _, a := range actions.Items {
+		hostsOf[a.ID] = a.Impact.Hosts
 		if byKind[a.Kind] == nil {
 			byKind[a.Kind] = map[string]bool{}
 		}
@@ -292,6 +296,11 @@ func TestEveryViewCountsTheSameFixStates(t *testing.T) {
 		}
 		if a.CanPatch != (a.Kind == "upgrade_package") || a.CanPatch && len(a.Packages) == 0 {
 			t.Errorf("action %s: can patch %v with %v", a.ID, a.CanPatch, a.Packages)
+		}
+	}
+	for id, n := range map[string]int{"upgrade_package:curl": 1, "mitigate_not_offered:curl": 1, "mitigate_not_offered:openssh": 2, "mitigate_fix_unknown:zlib": 1} {
+		if hostsOf[id] != n {
+			t.Errorf("action %s has %d hosts, want %d (all: %v)", id, hostsOf[id], n, hostsOf)
 		}
 	}
 	for id, s := range all {
@@ -353,6 +362,13 @@ func TestTheSweepQueuesEachOutdatedHostOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	again, err := queue.NewVulnRestateTask("", "db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Enqueue(again); !errors.Is(err, asynq.ErrDuplicateTask) {
+		t.Errorf("a second task for the same host: %v", err)
+	}
 	tasks, err := inspector.ListPendingTasks(queue.QueueContextWork)
 	if err != nil || len(tasks) != 2 || !s.done[""] {
 		t.Fatalf("%d tasks, done %v, %v", len(tasks), s.done, err)
@@ -380,5 +396,20 @@ func TestAScanTakesTheOfferFromThePackageReport(t *testing.T) {
 		if err := r.d.RawQueryRow(t.Context(), `SELECT status FROM host_vulnerabilities WHERE package_name = $1`, pkg).Scan(&got); err != nil || got != want {
 			t.Errorf("%s: %s, want %s (%v)", pkg, got, want, err)
 		}
+	}
+}
+
+func TestOnlyACheckedHostGetsATrendRow(t *testing.T) {
+	r := seedRocky(t)
+	r.exec(`UPDATE vuln_host_state SET matched_at = NULL WHERE host_id = 'web'`)
+	r.host("none", &Inventory{})
+	r.exec(`DELETE FROM vuln_host_state WHERE host_id = 'none'`)
+	r.restate("db", "web", "none")
+	rows, err := r.d.Raw(t.Context(), `SELECT host_id FROM vuln_risk_history`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := pgx.CollectRows(rows, pgx.RowTo[string]); err != nil || !slices.Equal(got, []string{"db"}) {
+		t.Errorf("trend rows for %v, %v", got, err)
 	}
 }
