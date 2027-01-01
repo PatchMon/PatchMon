@@ -71,6 +71,7 @@ export const alertListParams = ({
 	type = "all",
 	status = "all",
 	assignment = "all",
+	host = "",
 	viewId,
 }) => {
 	const params = { page, limit, sortBy, sortOrder };
@@ -78,6 +79,7 @@ export const alertListParams = ({
 	if (severity !== "all") params.severity = severity;
 	if (type !== "all") params.type = type;
 	if (status !== "all") params.status = status;
+	if (host) params.host_id = host;
 	const view = handlingView(viewId);
 	if (view.handling) params.handling = view.handling;
 	if (assignment === "assignedToMe") {
@@ -96,6 +98,7 @@ export const landingAlertListParams = (search = "") => {
 		type: url.get("type") || "all",
 		status: url.get("status") || "all",
 		assignment: url.get("assignment") || "all",
+		host: url.get("host") || "",
 		viewId: handlingView(url.get("view")).id,
 	});
 };

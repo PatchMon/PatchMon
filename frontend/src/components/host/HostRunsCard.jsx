@@ -53,8 +53,8 @@ const HostRunsCard = ({ hostId, actions, className }) => {
 			)}
 			<LoadError query={recent} what="the patch runs" compact />
 			{recent.data && runs.length === 0 && (
-				<div className="text-center py-8">
-					<History className="h-8 w-8 text-secondary-400 mx-auto mb-2" />
+				<div className="flex h-full flex-col items-center justify-center py-4 text-center">
+					<History className="h-8 w-8 text-secondary-400 mb-2" />
 					<p className="text-sm text-secondary-500 dark:text-white">
 						No patch runs for this host yet
 					</p>

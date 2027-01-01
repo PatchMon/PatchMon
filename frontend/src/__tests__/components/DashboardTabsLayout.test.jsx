@@ -44,17 +44,15 @@ vi.mock("../../utils/patchingApi", async (importOriginal) => ({
 
 const LayoutSlots = ({ children }) => {
 	const [statsEl, setStatsEl] = useState(null);
-	const [tabsEl, setTabsEl] = useState(null);
 	const [toolbarEl, setToolbarEl] = useState(null);
 	const [actionsEl, setActionsEl] = useState(null);
 	return (
 		<PageHeaderContext.Provider
-			value={{ statsEl, tabsEl, toolbarEl, actionsEl, setTitle: () => {} }}
+			value={{ statsEl, toolbarEl, actionsEl, setTitle: () => {} }}
 		>
 			<div data-testid="toolbar-slot" ref={setToolbarEl} />
 			<div ref={setActionsEl} />
 			<div data-testid="stats-slot" ref={setStatsEl} />
-			<div ref={setTabsEl} />
 			{children}
 		</PageHeaderContext.Provider>
 	);

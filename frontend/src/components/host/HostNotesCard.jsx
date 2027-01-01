@@ -8,6 +8,7 @@ const HostNotesCard = ({
 	canManage,
 	message,
 	className,
+	low = false,
 }) => (
 	<OverviewCard
 		title="Notes"
@@ -24,7 +25,7 @@ const HostNotesCard = ({
 					? "Add notes about this host, such as its purpose or special configuration"
 					: "No notes"
 			}
-			className="input w-full flex-1 min-h-[8rem] resize-y"
+			className={`input w-full flex-1 resize-y ${low ? "min-h-[8rem] lg:min-h-[4.5rem]" : "min-h-[8rem]"}`}
 			maxLength={1000}
 		/>
 		<div className="flex flex-wrap items-center justify-between gap-2">

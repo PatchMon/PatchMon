@@ -638,9 +638,7 @@ describe("client pages", () => {
 		).toBeGreaterThan(0);
 		await settle();
 		expectOnlyOpenThings(server);
-		expect(
-			screen.queryByRole("navigation", { name: "Patching sections" }),
-		).toBeNull();
+		expect(address()).toMatch(/^\/patching/);
 		expect(screen.queryByText("Needs your approval.")).toBeNull();
 		expect(screen.queryAllByRole("button", { name: /select/i })).toEqual([]);
 	});

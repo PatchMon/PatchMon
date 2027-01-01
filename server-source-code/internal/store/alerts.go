@@ -447,10 +447,10 @@ func (s *AlertsStore) BulkDelete(ctx context.Context, ids []string) error {
 	return d.Queries.DeleteAlertsByIDs(ctx, ids)
 }
 
-// GetStats returns severity counts for active unresolved alerts.
-func (s *AlertsStore) GetStats(ctx context.Context) (map[string]int, error) {
+// GetStats returns severity counts for active unresolved alerts, of one host when hostID is not empty.
+func (s *AlertsStore) GetStats(ctx context.Context, hostID string) (map[string]int, error) {
 	d := s.db.DB(ctx)
-	rows, err := d.Queries.GetAlertStatsBySeverity(ctx)
+	rows, err := d.Queries.GetAlertStatsBySeverity(ctx, hostID)
 	if err != nil {
 		return nil, err
 	}

@@ -352,18 +352,9 @@ const AlertSettings = () => {
 			{/* Alert Type Table — grouped by category */}
 			{alertsEnabled && configs.length > 0 && (
 				<div className="card p-4 md:p-6 space-y-4">
-					<div className="flex items-center justify-between">
-						<h2 className="text-lg font-semibold text-secondary-900 dark:text-white">
-							Alert type configurations
-						</h2>
-						<button
-							type="button"
-							onClick={() => configQuery.refetch()}
-							className="btn-outline flex items-center gap-1 text-sm"
-						>
-							<RefreshCw className="h-3.5 w-3.5" /> Refresh
-						</button>
-					</div>
+					<h2 className="text-lg font-semibold text-secondary-900 dark:text-white">
+						Alert type configurations
+					</h2>
 
 					<TableShell>
 						<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">

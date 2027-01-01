@@ -21,6 +21,7 @@ import {
 	policyKeys,
 	refusalMessage,
 } from "../../utils/policiesApi";
+import PageHeader, { HeaderActionButton } from "../layout/PageHeader";
 import ModalPortal from "../ui/ModalPortal";
 import TableShell from "../ui/TableShell";
 import Toggle from "../ui/Toggle";
@@ -416,7 +417,12 @@ const matchesAny = (rule, targets) =>
 		targets.some((x) => x.type === t.type && x.id === t.id),
 	);
 
-const CoordinationRules = ({ filterTargets, shortcut, embedded = false }) => {
+const CoordinationRules = ({
+	filterTargets,
+	shortcut,
+	embedded = false,
+	inHeader = false,
+}) => {
 	const surface = embedded
 		? "rounded-lg border border-secondary-200 dark:border-secondary-600"
 		: "card";
@@ -533,15 +539,29 @@ const CoordinationRules = ({ filterTargets, shortcut, embedded = false }) => {
 			</div>
 		);
 
+	const mayAdd = canWrite && (!allowedTargets || allowedTargets.length > 0);
+
 	return (
 		<div className="flex flex-col gap-4">
+			{mayAdd && inHeader && (
+				<PageHeader
+					actions={
+						<HeaderActionButton
+							icon={Plus}
+							label="New rule"
+							onClick={openNew}
+							primary
+						/>
+					}
+				/>
+			)}
 			<div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
 				<p className="text-sm text-secondary-600 dark:text-secondary-300">
 					{filterTargets
 						? "Rules that name this policy's groups or hosts. Every rule a host is in applies, whichever policy started the work."
 						: "Rules limit how many hosts are disrupted at once, whichever policy, ring or person started the work."}
 				</p>
-				{canWrite && (!allowedTargets || allowedTargets.length > 0) && (
+				{mayAdd && !inHeader && (
 					<button
 						type="button"
 						onClick={openNew}

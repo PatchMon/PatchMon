@@ -61,6 +61,7 @@ DELETE FROM alerts WHERE id = ANY($1::text[]);
 SELECT severity, COUNT(*)::int AS count
 FROM alerts
 WHERE is_active = true AND resolved_at IS NULL
+  AND (@host_id::text = '' OR metadata->>'host_id' = @host_id::text)
 GROUP BY severity;
 
 -- name: GetAlertsForCleanup :many

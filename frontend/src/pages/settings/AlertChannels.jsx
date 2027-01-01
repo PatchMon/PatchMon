@@ -26,6 +26,7 @@ import { SiDiscord, SiNtfy } from "react-icons/si";
 import { Link } from "react-router-dom";
 import LoadError from "../../components/LoadError";
 import PageHeader, {
+	HeaderActionButton,
 	HeaderIconButton,
 } from "../../components/layout/PageHeader";
 import ModalPortal from "../../components/ui/ModalPortal";
@@ -1796,23 +1797,54 @@ export const NotificationPanel = ({ panel }) => {
 	const showRoutes = showAll || panel === "routes";
 	const showReports = showAll || panel === "reports";
 	const showLog = showAll || panel === "log";
+	const hasHeaderActions = showAll
+		? canManage || canLog
+		: canManage && panel !== "log";
 
 	return (
 		<div className="space-y-6">
-			{showAll && (
+			{hasHeaderActions && (
 				<PageHeader
 					actions={
-						canLog ? (
-							<HeaderIconButton
-								icon={RefreshCw}
-								label="Refresh delivery log"
-								onClick={() =>
-									queryClient.invalidateQueries({
-										queryKey: ["notifications", "delivery-log"],
-									})
-								}
-							/>
-						) : null
+						<>
+							{showAll && canLog && (
+								<HeaderIconButton
+									icon={RefreshCw}
+									label="Refresh delivery log"
+									onClick={() =>
+										queryClient.invalidateQueries({
+											queryKey: ["notifications", "delivery-log"],
+										})
+									}
+								/>
+							)}
+							{showDest && canManage && (
+								<HeaderActionButton
+									icon={Plus}
+									label="Add destination"
+									onClick={() => setDestModal({ open: true, editing: null })}
+									primary
+								/>
+							)}
+							{showRoutes && canManage && (
+								<HeaderActionButton
+									icon={Plus}
+									label="Add event rule"
+									onClick={() => setRouteModal({ open: true, editing: null })}
+									disabled={destinations.length === 0}
+									primary
+								/>
+							)}
+							{showReports && canManage && (
+								<HeaderActionButton
+									icon={Plus}
+									label="New report"
+									onClick={() => setReportModal({ open: true, editing: null })}
+									disabled={destinations.length === 0}
+									primary
+								/>
+							)}
+						</>
 					}
 				/>
 			)}
@@ -1820,18 +1852,9 @@ export const NotificationPanel = ({ panel }) => {
 			{/* ── Destinations ── */}
 			{showDest && canManage && (
 				<div className="card p-4 md:p-6 space-y-4">
-					<div className="flex items-center justify-between">
-						<h2 className="text-lg font-semibold text-secondary-900 dark:text-white">
-							Destinations
-						</h2>
-						<button
-							type="button"
-							className="btn-primary flex items-center gap-2"
-							onClick={() => setDestModal({ open: true, editing: null })}
-						>
-							<Plus className="h-4 w-4" /> Add destination
-						</button>
-					</div>
+					<h2 className="text-lg font-semibold text-secondary-900 dark:text-white">
+						Destinations
+					</h2>
 
 					{destLoading && <Loader2 className="h-5 w-5 animate-spin mx-auto" />}
 
@@ -1941,19 +1964,9 @@ export const NotificationPanel = ({ panel }) => {
 			{/* ── Event Rules ── */}
 			{showRoutes && canManage && (
 				<div className="card p-4 md:p-6 space-y-4">
-					<div className="flex items-center justify-between">
-						<h2 className="text-lg font-semibold text-secondary-900 dark:text-white">
-							Event Rules
-						</h2>
-						<button
-							type="button"
-							className="btn-primary flex items-center gap-2"
-							onClick={() => setRouteModal({ open: true, editing: null })}
-							disabled={destinations.length === 0}
-						>
-							<Plus className="h-4 w-4" /> Add event rule
-						</button>
-					</div>
+					<h2 className="text-lg font-semibold text-secondary-900 dark:text-white">
+						Event Rules
+					</h2>
 
 					{routesLoading && (
 						<Loader2 className="h-5 w-5 animate-spin mx-auto" />
@@ -2099,19 +2112,9 @@ export const NotificationPanel = ({ panel }) => {
 			{/* ── Scheduled Reports ── */}
 			{showReports && canManage && (
 				<div className="card p-4 md:p-6 space-y-4">
-					<div className="flex items-center justify-between">
-						<h2 className="text-lg font-semibold text-secondary-900 dark:text-white">
-							Scheduled reports
-						</h2>
-						<button
-							type="button"
-							className="btn-primary flex items-center gap-2"
-							onClick={() => setReportModal({ open: true, editing: null })}
-							disabled={destinations.length === 0}
-						>
-							<Plus className="h-4 w-4" /> New report
-						</button>
-					</div>
+					<h2 className="text-lg font-semibold text-secondary-900 dark:text-white">
+						Scheduled reports
+					</h2>
 
 					{reportsLoading && (
 						<Loader2 className="h-5 w-5 animate-spin mx-auto" />

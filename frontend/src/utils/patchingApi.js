@@ -332,31 +332,4 @@ export const patchingAPI = {
 		api
 			.get("/patching/preview-run", { params: { host_id } })
 			.then((res) => res.data),
-
-	// Policies
-	getPolicies: () => api.get("/patching/policies").then((res) => res.data),
-	getPolicyById: (id) =>
-		api.get(`/patching/policies/${id}`).then((res) => res.data),
-	createPolicy: (data) =>
-		api.post("/patching/policies", data).then((res) => res.data),
-	updatePolicy: (id, data) =>
-		api.put(`/patching/policies/${id}`, data).then((res) => res.data),
-	deletePolicy: (id) => api.delete(`/patching/policies/${id}`),
-	getPolicyAssignments: (id) =>
-		api.get(`/patching/policies/${id}/assignments`).then((res) => res.data),
-	addPolicyAssignment: (id, target_type, target_id) =>
-		api
-			.post(`/patching/policies/${id}/assignments`, {
-				target_type,
-				target_id,
-			})
-			.then((res) => res.data),
-	removePolicyAssignment: (id, assignmentId) =>
-		api.delete(`/patching/policies/${id}/assignments/${assignmentId}`),
-	addPolicyExclusion: (id, host_id) =>
-		api
-			.post(`/patching/policies/${id}/exclusions`, { host_id })
-			.then((res) => res.data),
-	removePolicyExclusion: (id, hostId) =>
-		api.delete(`/patching/policies/${id}/exclusions/${hostId}`),
 };

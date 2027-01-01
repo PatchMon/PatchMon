@@ -16,6 +16,7 @@ vi.mock("../../utils/api", () => ({
 const { PageHeaderContext } = await import("../../contexts/PageHeaderContext");
 const {
 	default: PageHeader,
+	HeaderActionButton,
 	HeaderTabs,
 	HeaderIconButton,
 } = await import("../../components/layout/PageHeader");
@@ -29,17 +30,13 @@ afterEach(() => {
 });
 
 const Slots = ({ children }) => {
-	const [tabsEl, setTabsEl] = useState(null);
 	const [actionsEl, setActionsEl] = useState(null);
 	const [toolbarEl, setToolbarEl] = useState(null);
 	const [title, setTitle] = useState(null);
 	return (
-		<PageHeaderContext.Provider
-			value={{ tabsEl, toolbarEl, actionsEl, setTitle }}
-		>
+		<PageHeaderContext.Provider value={{ toolbarEl, actionsEl, setTitle }}>
 			<header>
 				<span data-testid="title">{title}</span>
-				<div data-testid="tabs-slot" ref={setTabsEl} />
 				<div data-testid="toolbar-slot" ref={setToolbarEl} />
 				<div data-testid="actions-slot" ref={setActionsEl} />
 			</header>
@@ -75,13 +72,13 @@ const TabbedPage = () => {
 };
 
 describe("PageHeader", () => {
-	it("portals tabs and actions into the header slots and sets the title", () => {
+	it("puts tabs and actions in the top bar and sets the title", () => {
 		render(
 			<Slots>
 				<TabbedPage />
 			</Slots>,
 		);
-		expect(screen.getByTestId("tabs-slot")).toContainElement(
+		expect(screen.getByTestId("toolbar-slot")).toContainElement(
 			screen.getByRole("button", { name: "Alpha" }),
 		);
 		expect(screen.getByTestId("actions-slot")).toContainElement(
@@ -100,7 +97,45 @@ describe("PageHeader", () => {
 		expect(screen.getByTestId("toolbar-slot")).toContainElement(
 			screen.getByRole("textbox", { name: "Filter rows" }),
 		);
-		expect(screen.getByTestId("tabs-slot")).toBeEmptyDOMElement();
+	});
+
+	it("adds the actions of a page and of its open tab to the same slot", () => {
+		const add = vi.fn();
+		const Page = ({ tab }) => (
+			<>
+				<TabbedPage />
+				{tab === "b" && (
+					<PageHeader
+						actions={
+							<HeaderActionButton
+								icon={() => <svg />}
+								label="New thing"
+								onClick={add}
+							/>
+						}
+					/>
+				)}
+			</>
+		);
+		const { rerender } = render(
+			<Slots>
+				<Page tab="b" />
+			</Slots>,
+		);
+		const button = screen.getByRole("button", { name: "New thing" });
+		expect(screen.getByTestId("actions-slot")).toContainElement(button);
+		expect(screen.getByTestId("title")).toHaveTextContent("Example");
+		fireEvent.click(button);
+		expect(add).toHaveBeenCalledTimes(1);
+		rerender(
+			<Slots>
+				<Page tab="a" />
+			</Slots>,
+		);
+		expect(screen.queryByRole("button", { name: "New thing" })).toBeNull();
+		expect(
+			screen.getByRole("button", { name: "Refresh example data" }),
+		).toBeInTheDocument();
 	});
 
 	it("switches tabs through onChange", () => {

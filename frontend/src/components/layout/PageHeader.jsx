@@ -26,8 +26,10 @@ const PageHeader = ({ title, tabs, toolbar, actions }) => {
 		if (!tabs && !toolbar && !actions) return null;
 		return (
 			<div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-				<div className="min-w-0">{tabs}</div>
-				<div className="min-w-0 flex-1">{toolbar}</div>
+				<div className="flex min-w-0 flex-1 items-center gap-2">
+					{tabs}
+					{toolbar}
+				</div>
 				<div className="flex items-center gap-2">{actions}</div>
 			</div>
 		);
@@ -35,10 +37,10 @@ const PageHeader = ({ title, tabs, toolbar, actions }) => {
 
 	return (
 		<>
-			{tabs && slots.tabsEl ? createPortal(tabs, slots.tabsEl) : null}
-			{toolbar && slots.toolbarEl
+			{(tabs || toolbar) && slots.toolbarEl
 				? createPortal(
 						<div className="flex w-full min-w-0 items-center gap-2">
+							{tabs}
 							{toolbar}
 						</div>,
 						slots.toolbarEl,
@@ -157,9 +159,7 @@ export const HeaderTabs = ({
 	onChange,
 	onPrefetch,
 	label = "Sections",
-	variant = "segmented",
 }) => {
-	const underline = variant === "underline";
 	const seg = useGlassSegmented([active, tabs.length]);
 	const wrapperRef = useRef(null);
 	const { compact, canLeft, canRight, scrollBy } = useTabStripOverflow(
@@ -193,13 +193,9 @@ export const HeaderTabs = ({
 				ref={seg.ref}
 				aria-label={label}
 				data-overflowing={canLeft || canRight || undefined}
-				className={`glass-segmented flex min-w-0 items-center overflow-x-auto scrollbar-hide ${
-					underline ? "gap-0" : "gap-1"
-				}`}
+				className="glass-segmented flex min-w-0 items-center overflow-x-auto scrollbar-hide"
 				style={fadeMask(canLeft, canRight)}
-				data-track={underline ? undefined : true}
-				data-tone={underline ? undefined : "soft"}
-				data-variant={underline ? "underline" : undefined}
+				data-variant="underline"
 			>
 				{seg.indicator}
 				{tabs.map((tab) => {
@@ -215,23 +211,13 @@ export const HeaderTabs = ({
 							onClick={() => onChange(tab.id)}
 							onMouseEnter={onPrefetch ? () => onPrefetch(tab.id) : undefined}
 							onFocus={onPrefetch ? () => onPrefetch(tab.id) : undefined}
-							className={
-								underline
-									? `inline-flex flex-shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 text-sm font-medium transition-colors min-h-[44px] md:h-14 ${
-											compact ? "px-2" : "px-3"
-										}${iconOnly ? " justify-center min-w-[44px] md:min-w-0" : ""} ${
-											isActive
-												? "border-primary-500 text-primary-600 dark:text-primary-400"
-												: "border-transparent text-secondary-500 hover:text-secondary-800 dark:text-secondary-300 dark:hover:text-white"
-										}`
-									: `inline-flex flex-shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md text-sm font-medium transition-colors min-h-[44px] md:min-h-0 md:h-8 ${
-											compact ? "px-2" : "px-3"
-										}${iconOnly ? " justify-center min-w-[44px] md:min-w-0" : ""} ${
-											isActive
-												? "bg-primary-100 text-primary-900 dark:bg-primary-600 dark:text-white"
-												: "text-secondary-600 hover:text-secondary-900 hover:bg-secondary-100 dark:text-secondary-300 dark:hover:text-white dark:hover:bg-secondary-700"
-										}`
-							}
+							className={`inline-flex flex-shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 text-sm font-medium transition-colors min-h-[44px] md:h-14 ${
+								compact ? "px-2" : "px-3"
+							}${iconOnly ? " justify-center min-w-[44px] md:min-w-0" : ""} ${
+								isActive
+									? "border-primary-500 text-primary-600 dark:text-primary-400"
+									: "border-transparent text-secondary-500 hover:text-secondary-800 dark:text-secondary-300 dark:hover:text-white"
+							}`}
 						>
 							{Icon && (
 								<Icon
@@ -266,6 +252,13 @@ export const HeaderTabs = ({
 	);
 };
 
+export const HeaderSection = ({ icon: Icon, label }) => (
+	<h2 className="flex min-w-0 items-center gap-1.5 px-3 text-sm font-semibold text-secondary-900 dark:text-white min-h-[44px] md:h-14">
+		<Icon className="h-4 w-4 flex-shrink-0" aria-hidden="true" />
+		<span className="truncate">{label}</span>
+	</h2>
+);
+
 export const HeaderIconButton = ({
 	icon: Icon,
 	label,
@@ -288,6 +281,29 @@ export const HeaderIconButton = ({
 			</button>
 		</Tooltip>
 	</EmphasisFrame>
+);
+
+export const HeaderActionButton = ({
+	icon: Icon,
+	label,
+	onClick,
+	disabled = false,
+	spinning = false,
+	primary = false,
+}) => (
+	<button
+		type="button"
+		onClick={onClick}
+		disabled={disabled}
+		title={label}
+		className={`${primary ? "btn-primary" : "btn-outline"} gap-2 whitespace-nowrap px-0 sm:px-3 h-[38px] min-h-[44px] min-w-[44px] md:min-h-0 disabled:opacity-50 disabled:cursor-not-allowed`}
+	>
+		<Icon
+			className={`h-4 w-4 flex-shrink-0 ${spinning ? "animate-spin" : ""}`}
+			aria-hidden="true"
+		/>
+		<span className="sr-only sm:not-sr-only">{label}</span>
+	</button>
 );
 
 export default PageHeader;

@@ -27,6 +27,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import AlertDrawer from "../components/alerting/AlertDrawer";
+import AlertHostFilter from "../components/alerting/AlertHostFilter";
 import AlertStats from "../components/alerting/AlertStats";
 import {
 	SeverityBadge,
@@ -44,10 +45,11 @@ import { useAuth } from "../contexts/AuthContext";
 import { useConfirm } from "../contexts/ConfirmContext";
 import { useToast } from "../contexts/ToastContext";
 import { useAlertMutations } from "../hooks/useAlertMutations";
+import { usePageRefresh } from "../hooks/usePageRefresh";
 import { searchWithoutTab, useTabParam } from "../hooks/useTabParam";
 import {
 	alertAssigneesQuery,
-	alertStatsQuery,
+	alertStatsQueryFor,
 	alertsPageQuery,
 } from "../queries/pageQueries";
 import {
@@ -108,6 +110,13 @@ const ALERT_TH =
 	"px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap";
 const ALERT_TD = "px-3 sm:px-4 py-2";
 
+const REFRESH_KEYS = [
+	["alerts"],
+	["alert-stats"],
+	["alert-config"],
+	["notifications"],
+];
+
 const ALERT_COLUMNS = 8;
 const DEFAULT_SORT = DEFAULT_ALERT_SORT;
 
@@ -115,6 +124,7 @@ const withoutDrawerParams = (search) => {
 	const params = new URLSearchParams(searchWithoutTab(search));
 	params.delete("alert");
 	params.delete("view");
+	params.delete("host");
 	return params.toString();
 };
 
@@ -149,6 +159,7 @@ const Reporting = () => {
 	const urlStatus = searchParams.get("status");
 	const urlType = searchParams.get("type");
 	const urlAssignment = searchParams.get("assignment");
+	const hostFilter = searchParams.get("host") || "";
 
 	const [searchTerm, setSearchTerm] = useState("");
 	const [severityFilter, setSeverityFilter] = useState(urlSeverity || "all");
@@ -167,6 +178,7 @@ const Reporting = () => {
 		maxHeight: 0,
 	});
 	const menuAnchorRef = useRef(null);
+	const searchInputRef = useRef(null);
 	const [selectedAlerts, setSelectedAlerts] = useState(new Set());
 	const [activeTab, setActiveTab] = useState(
 		VALID_TABS.has(urlTab) ? urlTab : "alerts",
@@ -268,6 +280,7 @@ const Reporting = () => {
 				type: typeFilter,
 				status: statusFilter,
 				assignment: assignmentFilter,
+				host: hostFilter,
 				viewId,
 			}),
 		[
@@ -280,6 +293,7 @@ const Reporting = () => {
 			typeFilter,
 			statusFilter,
 			assignmentFilter,
+			hostFilter,
 			viewId,
 		],
 	);
@@ -294,11 +308,7 @@ const Reporting = () => {
 		staleTime: 0,
 	});
 
-	const {
-		data: alertsResponse,
-		isLoading: alertsLoading,
-		isFetching: isFetchingAlerts,
-	} = alertsQuery;
+	const { data: alertsResponse, isLoading: alertsLoading } = alertsQuery;
 
 	// Distinct alert types for the type filter. A single page of rows can no
 	// longer supply the full option list.
@@ -312,7 +322,9 @@ const Reporting = () => {
 		staleTime: 5 * 60 * 1000,
 	});
 
-	const statsQuery = useQuery(alertStatsQuery);
+	const statsQuery = useQuery(
+		alertStatsQueryFor(activeTab === "alerts" ? hostFilter : ""),
+	);
 	const { data: statsData, isLoading: statsLoading } = statsQuery;
 
 	// Fetch available actions
@@ -407,7 +419,7 @@ const Reporting = () => {
 	const alerts = alertsResponse?.data || [];
 	const stats = statsData || {};
 
-	const isRefreshing = isFetchingAlerts;
+	const { refresh, isRefreshing } = usePageRefresh(REFRESH_KEYS);
 
 	// Derive the row range from the response rather than local state so the
 	// count stays in step with the rows on screen while a new page loads.
@@ -425,7 +437,8 @@ const Reporting = () => {
 		severityFilter !== "all" ||
 		typeFilter !== "all" ||
 		statusFilter !== "all" ||
-		assignmentFilter !== "all";
+		assignmentFilter !== "all" ||
+		Boolean(hostFilter);
 	const activeView = handlingView(viewId);
 	const grouped = sortField === DEFAULT_SORT;
 	const runs = groupRuns(alerts, grouped);
@@ -446,6 +459,7 @@ const Reporting = () => {
 		typeFilter,
 		statusFilter,
 		assignmentFilter,
+		hostFilter,
 		viewId,
 		sortField,
 		sortDirection,
@@ -467,11 +481,6 @@ const Reporting = () => {
 	const handlePageSizeChange = (newPageSize) => {
 		setPageSize(newPageSize);
 		localStorage.setItem(ALERT_PAGE_SIZE_STORAGE_KEY, String(newPageSize));
-	};
-
-	const handleRefresh = () => {
-		queryClient.invalidateQueries({ queryKey: ["alerts"] });
-		queryClient.invalidateQueries({ queryKey: ["alert-stats"] });
 	};
 
 	// Handle sort
@@ -725,7 +734,7 @@ const Reporting = () => {
 					<HeaderIconButton
 						icon={RefreshCw}
 						label="Refresh reporting data"
-						onClick={handleRefresh}
+						onClick={refresh}
 						disabled={isRefreshing}
 						spinning={isRefreshing}
 					/>
@@ -738,7 +747,11 @@ const Reporting = () => {
 				loading={statsLoading}
 				selectedFilter={activeTab === "alerts" ? severityFilter : null}
 				onSelect={(filter) => {
-					setActiveTab("alerts");
+					if (activeTab !== "alerts")
+						updateParams((p) => {
+							p.delete("host");
+							p.set("tab", "alerts");
+						});
 					setSeverityFilter(filter);
 					setStatusFilter("open");
 				}}
@@ -780,12 +793,22 @@ const Reporting = () => {
 								</button>
 							)}
 						</div>
+						{hostFilter && (
+							<AlertHostFilter
+								hostId={hostFilter}
+								onClear={() => {
+									updateParams((p) => p.delete("host"));
+									searchInputRef.current?.focus();
+								}}
+							/>
+						)}
 						<div className="flex flex-col md:flex-row gap-4">
 							{/* Search */}
 							<div className="flex-1">
 								<div className="relative">
 									<Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-secondary-400" />
 									<input
+										ref={searchInputRef}
 										type="text"
 										placeholder="Search alerts..."
 										value={searchTerm}
