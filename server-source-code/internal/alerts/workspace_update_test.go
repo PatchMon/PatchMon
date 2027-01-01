@@ -42,3 +42,17 @@ func TestOnlyWhoRunsTheServerHearsOfAServerUpdate(t *testing.T) {
 		}
 	}
 }
+
+func TestAServerVersionThatIsNotOneIsNotRecorded(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	defer func(f func(string) (string, error)) { lookupVersion = f }(lookupVersion)
+	lookupVersion = func(string) (string, error) { return "9.9.9 call 0800 to update", nil }
+	ctx := context.Background()
+	if err := ProcessServerUpdate(ctx, d, "2.2.0", "", nil, slog.New(slog.DiscardHandler)); err != nil {
+		t.Fatal(err)
+	}
+	var untouched bool
+	if err := d.RawQueryRow(ctx, `SELECT latest_version IS NULL AND last_update_check IS NULL FROM settings`).Scan(&untouched); err != nil || !untouched {
+		t.Fatal(untouched, err)
+	}
+}

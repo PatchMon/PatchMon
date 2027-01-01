@@ -7924,7 +7924,7 @@ printf '%s' 'patchmon_a1b2c3d4e5f60718' | sha256sum | cut -c1-12
 
 #### Health Endpoint
 
-The health endpoint at `/health` is **public and unauthenticated** and reports the status of both the Postgres connection and the Redis connection. A `503 Service Unavailable` from `/health` means at least one dependency is down.
+The health endpoint at `/health` is **public and unauthenticated** and reports the status of both the Postgres connection and the Redis connection. A `503 Service Unavailable` from `/health` means at least one dependency is down. Redis counts as down when it does not answer within 5 seconds, whatever `REDIS_COMMAND_TIMEOUT_MS` says.
 
 The request's host name must be `localhost`, `127.0.0.1` or listed in `CORS_ORIGIN`. A check by any other IP address gets 403 `host_mismatch`. Give the monitor the URL your users open, or let it send `Host: localhost`. In a Kubernetes `httpGet` probe, set the `Host` header to `localhost`, or use a `tcpSocket` probe.
 

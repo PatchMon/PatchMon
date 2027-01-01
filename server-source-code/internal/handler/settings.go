@@ -190,6 +190,7 @@ func (h *SettingsHandler) VersionCheckUpdates(currentVersion string) http.Handle
 		if hostctx.KindOf(ctx) == hostctx.KindWorkspace {
 			lookup = func(string) (string, error) { return currentVersion, nil }
 		}
+		checked := false
 		latestVersion, err := lookup(serverVersionDNS)
 		if err != nil {
 			// Fall back to cached data from settings
@@ -200,13 +201,15 @@ func (h *SettingsHandler) VersionCheckUpdates(currentVersion string) http.Handle
 			}
 		} else {
 			latestVersion = strings.TrimSpace(strings.Trim(latestVersion, "\"'"))
-			if !util.HasVersionPrefix(latestVersion) {
+			if !util.ValidConfigVersion(latestVersion) {
 				latestVersion = ""
 				if s.LatestVersion != nil {
 					latestVersion = *s.LatestVersion
 				} else {
 					latestVersion = currentVersion
 				}
+			} else {
+				checked = true
 			}
 		}
 
@@ -227,7 +230,8 @@ func (h *SettingsHandler) VersionCheckUpdates(currentVersion string) http.Handle
 				"publishedAt": nil,
 				"htmlUrl":     "https://github.com/PatchMon/PatchMon/releases/tag/v" + latestVersion,
 			}
-
+		}
+		if checked {
 			// Persist to settings so /version/current shows fresh data (like Node versionUpdateCheck job)
 			now := time.Now()
 			s.LastUpdateCheck = &now

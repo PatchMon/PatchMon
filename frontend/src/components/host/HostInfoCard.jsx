@@ -21,8 +21,14 @@ const validateIp = (value) => {
 	return null;
 };
 
+const VALUE = "w-full text-sm [overflow-wrap:anywhere]";
+const TWO_LINES = "lg:line-clamp-2";
+
 const HostInfoCard = ({ host, canManage, onRename, onConnectionChange }) => (
-	<OverviewCard title="Host information" bodyClassName="space-y-4">
+	<OverviewCard
+		title="Host information"
+		bodyClassName="grid grid-cols-2 content-start gap-x-4 gap-y-3"
+	>
 		<Field label="Friendly Name">
 			<InlineEdit
 				value={host.friendly_name}
@@ -31,7 +37,8 @@ const HostInfoCard = ({ host, canManage, onRename, onConnectionChange }) => (
 				placeholder="Enter friendly name..."
 				maxLength={100}
 				validate={validateName}
-				className="w-full text-sm"
+				className={VALUE}
+				cutClassName={TWO_LINES}
 			/>
 		</Field>
 		<Field label="Hostname">
@@ -43,7 +50,8 @@ const HostInfoCard = ({ host, canManage, onRename, onConnectionChange }) => (
 				disabled={!canManage}
 				placeholder="No hostname set (click to add)"
 				maxLength={255}
-				className="w-full text-sm font-mono"
+				className={`font-mono ${VALUE}`}
+				cutClassName={TWO_LINES}
 			/>
 		</Field>
 		<Field label="Operating System">
@@ -52,7 +60,6 @@ const HostInfoCard = ({ host, canManage, onRename, onConnectionChange }) => (
 				{host.os_type} {host.os_version}
 			</span>
 		</Field>
-		<UpgradeMethodField host={host} />
 		<Field
 			label={
 				<>
@@ -71,9 +78,10 @@ const HostInfoCard = ({ host, canManage, onRename, onConnectionChange }) => (
 				placeholder="No IP set (click to add)"
 				disabled={!canManage || !!host.primary_interface}
 				validate={validateIp}
-				className="w-full text-sm font-mono"
+				className={`w-full text-sm font-mono [overflow-wrap:anywhere] ${host.ip?.length > 20 ? "[&>span]:text-xs" : ""}`}
 			/>
 		</Field>
+		<UpgradeMethodField host={host} className="col-span-2" />
 	</OverviewCard>
 );
 

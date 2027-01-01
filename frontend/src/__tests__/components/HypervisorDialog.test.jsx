@@ -22,7 +22,7 @@ vi.mock("../../utils/api", async (importOriginal) => ({
 	dashboardAPI: { getHostFilterOptions: vi.fn(), getHostOptions: vi.fn() },
 }));
 
-import HypervisorCard from "../../components/host/HypervisorCard";
+import HypervisorDialog from "../../components/host/HypervisorDialog";
 import { ConfirmProvider } from "../../contexts/ConfirmContext";
 import { ToastProvider } from "../../contexts/ToastContext";
 import api, { dashboardAPI } from "../../utils/api";
@@ -43,7 +43,7 @@ const HOST = { id: "h1", friendly_name: "db-01" };
 let link;
 let picker;
 
-const show = (props = {}) =>
+const show = () =>
 	render(
 		<QueryClientProvider
 			client={
@@ -53,7 +53,7 @@ const show = (props = {}) =>
 			<ToastProvider>
 				<MemoryRouter>
 					<ConfirmProvider>
-						<HypervisorCard hostId="h1" host={HOST} {...props} />
+						<HypervisorDialog hostId="h1" host={HOST} onClose={() => {}} />
 					</ConfirmProvider>
 				</MemoryRouter>
 			</ToastProvider>
@@ -80,7 +80,7 @@ beforeEach(() => {
 	api.delete.mockResolvedValue({ data: {} });
 });
 
-describe("HypervisorCard", () => {
+describe("HypervisorDialog", () => {
 	it("shows the hypervisor, the guest and how the link was made", async () => {
 		show();
 		expect(await screen.findByRole("link", { name: "pve1" })).toHaveAttribute(
@@ -104,9 +104,9 @@ describe("HypervisorCard", () => {
 
 	it("shows a guest name as text", async () => {
 		link = linkedTo({ guest: { ...GUEST, name: "<img src=x onerror=a>" } });
-		const { container } = show();
+		show();
 		expect(await screen.findByText("<img src=x onerror=a>")).toBeVisible();
-		expect(container.querySelector("img")).toBeNull();
+		expect(document.body.querySelector("img")).toBeNull();
 	});
 
 	it("does not call an unlinked physical machine a fault", async () => {
@@ -115,24 +115,6 @@ describe("HypervisorCard", () => {
 		expect(
 			await screen.findByText(/This is normal for a physical machine/),
 		).toBeInTheDocument();
-	});
-
-	it("stays away when there are no hypervisors at all", async () => {
-		link = NONE;
-		dashboardAPI.getHostFilterOptions.mockResolvedValue({
-			data: { hypervisors: [] },
-		});
-		const seen = [];
-		const { container } = show();
-		const observer = new MutationObserver(() =>
-			seen.push(container.textContent),
-		);
-		observer.observe(container, { childList: true, subtree: true });
-		await waitFor(() => expect(api.get).toHaveBeenCalled());
-		await new Promise((resolve) => setTimeout(resolve, 50));
-		observer.disconnect();
-		expect(seen.join("")).not.toMatch(/Linked hypervisor|Loading/);
-		expect(container.textContent).not.toMatch(/Linked hypervisor|Loading/);
 	});
 
 	it("does not claim success when detecting finds nothing better", async () => {
@@ -277,7 +259,9 @@ describe("HypervisorCard", () => {
 			}),
 		);
 		await waitFor(() =>
-			expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+			expect(
+				screen.queryByRole("dialog", { name: "Choose a guest" }),
+			).not.toBeInTheDocument(),
 		);
 	});
 
@@ -298,7 +282,9 @@ describe("HypervisorCard", () => {
 			screen.getByRole("button", { name: "Choose a guest to link" }),
 		);
 		expect(
-			within(await screen.findByRole("dialog")).queryByRole("group", {
+			within(
+				await screen.findByRole("dialog", { name: "Choose a guest" }),
+			).queryByRole("group", {
 				name: "Matches this host",
 			}),
 		).toBeNull();
@@ -343,7 +329,9 @@ describe("HypervisorCard", () => {
 		fireEvent.click(
 			screen.getByRole("button", { name: "Choose a guest to link" }),
 		);
-		const dialog = await screen.findByRole("dialog");
+		const dialog = await screen.findByRole("dialog", {
+			name: "Choose a guest",
+		});
 		fireEvent.change(within(dialog).getByRole("searchbox"), {
 			target: { value: "104" },
 		});
@@ -370,7 +358,9 @@ describe("HypervisorCard", () => {
 		expect(api.delete).not.toHaveBeenCalled();
 		fireEvent.click(screen.getByRole("button", { name: "Unlink" }));
 		fireEvent.click(
-			within(await screen.findByRole("dialog")).getByRole("button", {
+			within(
+				await screen.findByRole("dialog", { name: "Unlink this host" }),
+			).getByRole("button", {
 				name: "Unlink",
 			}),
 		);
@@ -397,7 +387,9 @@ describe("HypervisorCard", () => {
 		expect(
 			await screen.findByText(/Someone who can manage hosts/),
 		).toBeInTheDocument();
-		expect(screen.queryAllByRole("button")).toHaveLength(0);
+		expect(
+			screen.getAllByRole("button").map((b) => b.getAttribute("aria-label")),
+		).toEqual(["Close dialog"]);
 	});
 
 	it("says when the hypervisor is offline or its list is old", async () => {

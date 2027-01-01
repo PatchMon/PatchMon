@@ -18,7 +18,7 @@ vi.mock("../../utils/api", async (importOriginal) => ({
 	dashboardAPI: { getHostFilterOptions: vi.fn(), getHostOptions: vi.fn() },
 }));
 
-import HypervisorCard from "../../components/host/HypervisorCard";
+import HypervisorDialog from "../../components/host/HypervisorDialog";
 import { ChooseHostDialog } from "../../components/host/LinkGuestDialogs";
 import { ConfirmProvider } from "../../contexts/ConfirmContext";
 import { ToastProvider } from "../../contexts/ToastContext";
@@ -58,7 +58,11 @@ const show = (ui) =>
 
 const showCard = () =>
 	show(
-		<HypervisorCard hostId="h1" host={{ id: "h1", friendly_name: "db-01" }} />,
+		<HypervisorDialog
+			hostId="h1"
+			host={{ id: "h1", friendly_name: "db-01" }}
+			onClose={() => {}}
+		/>,
 	);
 
 const expectClean = () => {
@@ -158,7 +162,10 @@ describe("a linked host that another guest matches too", () => {
 		expect(within(matches).getAllByRole("radio")).toHaveLength(2);
 		fireEvent.click(within(matches).getByRole("radio", { name: /linked now/ }));
 		fireEvent.click(
-			within(screen.getByRole("dialog")).getByRole("button", { name: "Link" }),
+			within(screen.getByRole("dialog", { name: "Choose a guest" })).getByRole(
+				"button",
+				{ name: "Link" },
+			),
 		);
 		await waitFor(() =>
 			expect(api.put).toHaveBeenCalledWith("/hosts/h1/hypervisor-link", {
@@ -217,7 +224,7 @@ describe("a linked host that another guest matches too", () => {
 		fireEvent.click(
 			screen.getByRole("button", { name: "Change the linked guest" }),
 		);
-		await screen.findByRole("dialog");
+		await screen.findByRole("dialog", { name: "Choose a guest" });
 		expect(
 			screen.queryByRole("group", { name: "Matches this host" }),
 		).toBeNull();

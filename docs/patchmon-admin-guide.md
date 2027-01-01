@@ -128,7 +128,7 @@ Until you change it, the **Overview** tab shows these cards. Each one appears on
 | **Favourite hosts** | The hosts you starred: status, updates, security updates, whether a reboot is needed, and the last report. Hosts that need attention come first. |
 | **Package Trends** | Outdated packages over time. |
 | **OS Distribution** | How many hosts run each operating system. |
-| **PatchMon** | Whether PatchMon's own database and Redis are healthy. With permission to manage the licence, and a licence that includes CVE lookups, also how many of them you have used this month. |
+| **PatchMon** | Whether PatchMon's own database and Redis are healthy. With `can_manage_settings` on a server you run yourself, also the server's version and how long it has been running, whether an update is available (click it to open **Settings → Server Version**), how fast the database and Redis answer, the size of the database and the memory Redis uses. **Not checked** means that PatchMon knows of no newer version, but no version check has succeeded in the last two days. The daily check runs only while alerts are turned on. The database size is up to ten minutes old. With permission to manage the licence, and a licence that includes CVE lookups, also how many of them you have used this month. |
 | **Recent Alerts**, **Recent Runs**, **Recent Users** | The latest alerts, the latest patch runs and the users who signed in last. |
 
 **To choose favourite hosts,** click the star next to a host's name in the host list or on the host's page, or click **Add hosts** on the **Favourite hosts** card (an empty card shows the search box straight away). You can have up to 50. Click the star again to remove a host. Your favourites are your own: other users do not see them. A host that is deleted disappears from the card. MSP client users have no favourites.
@@ -1238,12 +1238,11 @@ Each tab below is described as what you see and what you can do.
 
 The host at a glance, in cards:
 
-- **Host information**, **Agent information** and **Enabled integrations**. The fields are described below. The arrow on **Enabled integrations** opens the host's policy.
-- **Recent patch runs**: the last five runs, each with a link to its details, and a line that says how many runs are waiting for approval. **Patch security updates** starts a run with only the security updates. The arrow opens **Patching** filtered to this host.
+- **Host information**, **Agent information** and **Enabled integrations**. The fields are described below. **Enabled integrations** shows Docker, compliance and **Vulnerabilities** (CVE scanning) with **On** or **Off**, and in small text where each value comes from: the name of a policy, **Default** (the default policy), **This host** (its own override) or **Blocked on the host** (its `policy.yaml`). Point at the text, or move to it with Tab, for the details. OpenSCAP and Docker Bench are named on the **Compliance** row, and have a row of their own when OpenSCAP is off or Docker Bench is on. **Vulnerabilities** says **Locked** without a licence for it and **Not supported** on Windows and FreeBSD. **Runs on** names the hypervisor and guest of this host; click it to open [Linked hypervisor](#linked-hypervisor). On a Proxmox VE node, **Hypervisor** opens its **Guests** tab. The arrow opens the host's policy.
+- **Recent patch runs**: the last runs (up to four), each with a link to its details, and a line that says how many runs are waiting for approval. **Patch security updates** starts a run with only the security updates. The arrow opens **Patching** filtered to this host.
 - **Compliance**, when compliance is on for the host: scanner status, last result, content file in use, and whether scans are scheduled. **Run scan** uses the profile named on the card; choose another one on the **Compliance** tab.
-- **Recent alerts**: the last five alerts about this host. Needs `can_view_reports`, and is hidden when alerts are turned off in **Settings**. The arrow opens the alerts of this host in **Reporting**.
-- **Notes**: see [Notes](#notes).
-- **Linked hypervisor**, when there is one: see [Linked hypervisor](#linked-hypervisor).
+- **Recent alerts**: the newest alerts about this host (up to three). Needs `can_view_reports`, and is hidden when alerts are turned off in **Settings**. The arrow opens the alerts of this host in **Reporting**.
+- **Notes**: click the box to make it larger. See [Notes](#notes).
 
 The fields include:
 
@@ -1287,7 +1286,7 @@ From PatchMon 2.1.4 every agent knows the ID of its host record (`host_id` in it
 
 #### Linked hypervisor {#linked-hypervisor}
 
-When the PatchMon agent runs on your Proxmox VE nodes, PatchMon matches their virtual machines and containers to your hosts, by hardware UUID or MAC address. The **Linked hypervisor** card then shows which node and guest this host runs on. A host without a link shows the card only when at least one Proxmox VE node reports to PatchMon, also a node that does not share its guest list. A node has the card only when it is a guest of another node itself.
+When the PatchMon agent runs on your Proxmox VE nodes, PatchMon matches their virtual machines and containers to your hosts, by hardware UUID or MAC address. The **Runs on** row in the **Enabled integrations** card on the host's **Overview** then shows which node and guest this host runs on, and whether the link is **Linked**, **Verified** or **Needs attention**. It needs attention when the link may be wrong, when it could not be verified, when the hypervisor's agent is offline or its guest list is older than an hour, and when a snapshot task is stuck. Click the row to open **Linked hypervisor** with the details, warnings, PatchMon's snapshot of the host and the actions below. A host without a link shows the row only when at least one Proxmox VE node reports to PatchMon, also a node that does not share its guest list. A node has the row only when it is a guest of another node itself.
 
 With `can_manage_hosts` you can correct the link:
 
@@ -1295,9 +1294,9 @@ With `can_manage_hosts` you can correct the link:
 - **Unlink** removes the link. The host stays unlinked until you choose a guest or detect again.
 - **Detect again** replaces the link when exactly one guest matches the host. Otherwise the link stays as it was.
 
-If a second guest matches the host too, the link stays and the card names the other guest, so that you can choose the right one. It does not do that for a guest you chose by hand. A copied virtual machine is a common cause. An exact copy on another node can take up to two hours to show, because a guest that moves is also listed by both nodes for a while. If two guests match a new host, PatchMon links neither and asks you to choose. A container that runs inside a virtual machine can be linked to that machine by mistake: link it by hand, or unlink it. If you choose a guest although the host matches another one, the card says so. When nothing matches, the host is simply not linked, which is normal for a physical machine.
+If a second guest matches the host too, the link stays and **Linked hypervisor** names the other guest, so that you can choose the right one. It does not do that for a guest you chose by hand. A copied virtual machine is a common cause. An exact copy on another node can take up to two hours to show, because a guest that moves is also listed by both nodes for a while. If two guests match a new host, PatchMon links neither and asks you to choose. A container that runs inside a virtual machine can be linked to that machine by mistake: link it by hand, or unlink it. If you choose a guest although the host matches another one, **Linked hypervisor** says so. When nothing matches, the host is simply not linked, which is normal for a physical machine.
 
-If no node lists the linked guest any more, for example because its node has been silent for 7 days, the card says so. A link that you chose usually comes back by itself when its hypervisor lists the guest again. You can also detect again, choose another guest, or unlink the host.
+If no node lists the linked guest any more, for example because its node has been silent for 7 days, the row says **Needs attention**. A link that you chose usually comes back by itself when its hypervisor lists the guest again. You can also detect again, choose another guest, or unlink the host.
 
 A node's own host page has a **Guests** tab. It lists every guest on the node with its state and the PatchMon host it is linked to.
 
@@ -3364,7 +3363,7 @@ A host policy can take a snapshot of a virtual machine or container on its Proxm
    allow_guest_snapshots: true
    ```
 
-2. Verify the link of each host (needs `can_manage_hosts`): **Verify** in the [Linked hypervisor](#linked-hypervisor) card, or **Verify all links** on the node's **Guests** tab. PatchMon writes a random value inside the guest and reads it back through the node. For a virtual machine this needs the QEMU guest agent, running in the guest and turned on for it in Proxmox VE; a container does not need it. The agents on the host and on the node must both be connected for that; if one is offline or too old, PatchMon says so at once. If that does not work, **Confirm by hand** lets you type the guest's ID instead. PatchMon accepts that only when the host and the guest share a hardware UUID or MAC address, and no other guest matches the host.
+2. Verify the link of each host (needs `can_manage_hosts`): click **Runs on** on the host's **Overview** and then **Verify** (see [Linked hypervisor](#linked-hypervisor)), or **Verify all links** on the node's **Guests** tab. PatchMon writes a random value inside the guest and reads it back through the node. For a virtual machine this needs the QEMU guest agent, running in the guest and turned on for it in Proxmox VE; a container does not need it. The agents on the host and on the node must both be connected for that; if one is offline or too old, PatchMon says so at once. If that does not work, **Confirm by hand** lets you type the guest's ID instead. PatchMon accepts that only when the host and the guest share a hardware UUID or MAC address, and no other guest matches the host.
 3. In the host policy, open **Snapshot** and turn on **Take a snapshot first**.
 
 A link you confirmed by hand must be confirmed again after the guest moves to another node. For a link PatchMon verified itself, it repeats the check before every snapshot.

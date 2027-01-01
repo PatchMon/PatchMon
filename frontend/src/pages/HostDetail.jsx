@@ -66,7 +66,6 @@ import HostPolicyTab from "../components/host/HostPolicyTab";
 import HostRebootCard from "../components/host/HostRebootCard";
 import HostRunsCard from "../components/host/HostRunsCard";
 import HostStatusSentence from "../components/host/HostStatusSentence";
-import HypervisorCard from "../components/host/HypervisorCard";
 import InstallWarningBanner from "../components/host/InstallWarningBanner";
 import ReadOnlyHostBanner from "../components/host/ReadOnlyHostBanner";
 import ReportRejectedBanner from "../components/host/ReportRejectedBanner";
@@ -1788,6 +1787,11 @@ const HostDetail = () => {
 			});
 	};
 
+	const openGuests = () => {
+		handleTabChange("guests");
+		mobileGuestsRef.current?.scrollIntoView?.({ block: "start" });
+	};
+
 	const networkSection = (
 		<HostNetworkSection
 			host={host}
@@ -1811,7 +1815,7 @@ const HostDetail = () => {
 	const notesFillRow = complianceOn !== showAlertsCard;
 
 	const overview = (
-		<div className="grid grid-cols-1 lg:grid-cols-6 gap-4 pb-4">
+		<div className="grid grid-cols-1 lg:grid-cols-6 gap-4 pb-4 lg:pb-0">
 			<div className="min-w-0 grid grid-cols-1 lg:col-span-6 lg:grid-cols-2 xl:grid-cols-3 gap-4">
 				<HostInfoCard
 					host={host}
@@ -1838,6 +1842,11 @@ const HostDetail = () => {
 				/>
 				<HostIntegrationsCard
 					query={integrationsQuery}
+					hostId={hostId}
+					host={host}
+					nodeKnown={!nodeSummaryPending}
+					isHypervisor={isHypervisor}
+					onOpenGuests={openGuests}
 					onOpenPolicy={openPolicy}
 				/>
 			</div>
@@ -1893,11 +1902,14 @@ const HostDetail = () => {
 				/>
 			)}
 			{showAlertsCard && (
-				<HostAlertsCard hostId={hostId} className="lg:col-span-3" />
+				<HostAlertsCard
+					hostId={hostId}
+					className="lg:col-span-3"
+					shown={complianceOn ? 2 : 3}
+				/>
 			)}
 			<HostNotesCard
 				className={notesFillRow ? "lg:col-span-6" : "lg:col-span-3"}
-				low={notesFillRow}
 				notes={notes}
 				onChange={setNotes}
 				onSave={() => updateNotesMutation.mutate({ hostId: host.id, notes })}
@@ -1905,16 +1917,6 @@ const HostDetail = () => {
 				canManage={mayManageHost}
 				message={notesMessage}
 			/>
-			{!nodeSummaryPending && (
-				<div className="min-w-0 lg:col-span-6 empty:hidden">
-					<HypervisorCard
-						framed
-						hostId={hostId}
-						host={host}
-						isHypervisor={isHypervisor}
-					/>
-				</div>
-			)}
 		</div>
 	);
 
@@ -2066,7 +2068,7 @@ const HostDetail = () => {
 
 			<ReadOnlyHostBanner host={host} />
 
-			<div className={`motion-stagger mb-6 ${statPillGridClass(4)}`}>
+			<div className={`motion-stagger mb-4 ${statPillGridClass(4)}`}>
 				<StatPill
 					icon={Package}
 					iconClass="text-primary-600"
