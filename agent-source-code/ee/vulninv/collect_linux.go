@@ -41,6 +41,7 @@ func platformCollectors() []collector {
 		{"os", 5 * time.Second, st.collectOS},
 		{"packages", 90 * time.Second, st.collectPackages},
 		{"kernel", 10 * time.Second, st.collectKernel},
+		{"kernel_fixes", time.Minute, st.collectKernelFixes},
 		{"pending_fix_cves", 5 * time.Minute, st.collectPendingFixes},
 		{"unmanaged", 90 * time.Second, st.collectUnmanaged},
 		{"listening", 30 * time.Second, st.collectListening},
@@ -177,6 +178,9 @@ func (st *linuxState) collectKernel(_ context.Context, inv *Inventory) error {
 		return err
 	}
 	inv.Kernel.Running = strings.TrimSpace(string(b))
+	signature, _ := os.ReadFile("/proc/version_signature")
+	version, _ := os.ReadFile("/proc/version")
+	inv.Kernel.RunningVersion = RunningKernelVersion(string(signature), string(version))
 	entries, _ := os.ReadDir("/lib/modules")
 	for _, e := range entries {
 		if !e.IsDir() {
@@ -267,6 +271,19 @@ func (st *linuxState) collectPendingFixes(ctx context.Context, inv *Inventory) e
 		return err
 	}
 	return nil
+}
+
+func (st *linuxState) collectKernelFixes(ctx context.Context, inv *Inventory) error {
+	if !has("dpkg-query") {
+		return nil
+	}
+	var err error
+	inv.Kernel.Fixes, err = kernelFixes(ctx, inv, openChangelog, func(pkg string) (string, error) {
+		cctx, cancel := context.WithTimeout(ctx, changelogTimeout)
+		defer cancel()
+		return run(cctx, "apt-get", "changelog", "--", pkg)
+	})
+	return err
 }
 
 func (st *linuxState) ownerIndex() map[string]string {

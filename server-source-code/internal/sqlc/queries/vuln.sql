@@ -71,11 +71,11 @@ WHERE sqlc.narg('host_id')::text IS NULL OR h.id = sqlc.narg('host_id')::text;
 -- name: ListVulnHostScanFlags :many
 -- How the last scan of a host ended, and what its stored results are: unanswered when no scan of its system brought good ones, earlier
 -- when the last scan left them as they were, and stale when that goes on for 7 days. checked_at is when a scan last brought good results.
-SELECT x.host_id, x.status, x.error, x.items_total, x.items_unanswered, x.unanswered, x.matched_at, x.checked_at,
+SELECT x.host_id, x.status, x.error, x.items_total, x.items_unanswered, x.unanswered, x.matched_at, x.checked_at, x.result_status, x.result_error,
        x.left_over AS earlier, (x.left_over AND NOT starts_with(COALESCE(x.error, ''), @limit_mark::text) AND x.matched_at < NOW() - INTERVAL '7 days')::bool AS stale
 FROM (
     SELECT h.id AS host_id, l.status, l.error, l.items_total, l.items_unanswered, st.matched_at, good.finished_at AS checked_at,
-           COALESCE(src.bad, FALSE)::bool AS unanswered,
+           COALESCE(src.bad, FALSE)::bool AS unanswered, COALESCE(src.status, '')::text AS result_status, src.error AS result_error,
            (st.matched_at IS NOT NULL AND NOT COALESCE(src.bad, FALSE) AND (l.status = 'failed' OR strpos(COALESCE(l.error, ''), @kept::text) > 0))::bool AS left_over
     FROM hosts h
     CROSS JOIN LATERAL (
@@ -86,7 +86,7 @@ FROM (
     ) l
     LEFT JOIN vuln_host_state st ON st.host_id = h.id
     LEFT JOIN LATERAL (
-        SELECT (strpos(COALESCE(s.error, ''), @dropped::text) > 0 OR s.status = 'partial' AND (s.items_unanswered * 2 > s.items_total OR strpos(COALESCE(s.error, ''), @no_data::text) > 0)) AS bad FROM vuln_scans s
+        SELECT (strpos(COALESCE(s.error, ''), @dropped::text) > 0 OR s.status = 'partial' AND (s.items_unanswered * 2 > s.items_total OR strpos(COALESCE(s.error, ''), @no_data::text) > 0)) AS bad, s.status, s.error FROM vuln_scans s
         WHERE s.host_id = h.id AND (s.status IN ('completed', 'partial') AND strpos(COALESCE(s.error, ''), @kept::text) = 0 OR strpos(COALESCE(s.error, ''), @dropped::text) > 0)
         ORDER BY s.started_at DESC, s.id DESC
         LIMIT 1
@@ -101,13 +101,14 @@ FROM (
     WHERE sqlc.narg('host_id')::text IS NULL OR h.id = sqlc.narg('host_id')::text
 ) x;
 
--- name: HasGoodVulnResults :one
--- Whether the stored results of a host may stay: answered by the CVE service, and of the same system and release.
-SELECT COALESCE((SELECT NOT (strpos(COALESCE(s.error, ''), @dropped::text) > 0 OR s.status = 'partial' AND (s.items_unanswered * 2 > s.items_total OR strpos(COALESCE(s.error, ''), @no_data::text) > 0)) AND COALESCE(substring(s.error from 'cve_system ([^; ]*)'), @system::text) = @system::text
-    FROM vuln_scans s JOIN vuln_host_state st ON st.host_id = s.host_id AND st.matched_at IS NOT NULL
-    WHERE s.host_id = @host_id AND (s.status IN ('completed', 'partial') AND strpos(COALESCE(s.error, ''), @kept::text) = 0 OR strpos(COALESCE(s.error, ''), @dropped::text) > 0)
-    ORDER BY s.started_at DESC, s.id DESC
-    LIMIT 1), FALSE)::bool;
+-- name: GetVulnResult :one
+-- Whether the CVE service answered the scan that the stored results of a host are from, and the system and release of that scan.
+SELECT (NOT (strpos(COALESCE(s.error, ''), @dropped::text) > 0 OR s.status = 'partial' AND (s.items_unanswered * 2 > s.items_total OR strpos(COALESCE(s.error, ''), @no_data::text) > 0)))::bool AS good,
+       COALESCE(substring(s.error from 'cve_system ([^; ]*)'), '')::text AS system
+FROM vuln_scans s JOIN vuln_host_state st ON st.host_id = s.host_id AND st.matched_at IS NOT NULL
+WHERE s.host_id = @host_id AND (s.status IN ('completed', 'partial') AND strpos(COALESCE(s.error, ''), @kept::text) = 0 OR strpos(COALESCE(s.error, ''), @dropped::text) > 0)
+ORDER BY s.started_at DESC, s.id DESC
+LIMIT 1;
 
 -- name: VulnResultLacksSystem :one
 -- Whether the last scan with results is from a version that did not note the system.
@@ -118,9 +119,9 @@ SELECT COALESCE((SELECT strpos(COALESCE(s.error, ''), 'cve_system ') = 0 FROM vu
 UPDATE vuln_scans SET error = concat_ws('; ', NULLIF(error, ''), 'cve_system ' || @system::text)
 WHERE id = (SELECT s.id FROM vuln_scans s WHERE s.host_id = @host_id AND s.status IN ('completed', 'partial') ORDER BY s.started_at DESC, s.id DESC LIMIT 1);
 
--- name: HasVulnResultsOfOtherSystem :one
--- Whether the results of a host only stayed because later scans brought none, while its system or release has changed.
-SELECT EXISTS (SELECT 1 FROM vuln_host_state st
+-- name: GetLeftoverVulnSystem :one
+-- The system and release of results that only stayed because later scans brought none.
+SELECT COALESCE(src.system, '')::text AS system FROM vuln_host_state st
 CROSS JOIN LATERAL (
     SELECT s.status, s.error FROM vuln_scans s
     WHERE s.host_id = st.host_id AND s.status IN ('completed', 'partial', 'failed')
@@ -137,11 +138,12 @@ WHERE st.matched_at IS NOT NULL
   AND st.host_id = @host_id
   AND (l.status = 'failed' OR strpos(COALESCE(l.error, ''), @kept::text) > 0)
   AND NOT src.bad
-  AND NOT EXISTS (SELECT 1 FROM vuln_scans s WHERE s.host_id = st.host_id AND s.status = 'matching')
-  AND src.system <> @system::text)::bool;
+  AND NOT EXISTS (SELECT 1 FROM vuln_scans s WHERE s.host_id = st.host_id AND s.status = 'matching');
 
 -- name: DropHostVulnerabilities :exec
-DELETE FROM host_vulnerabilities WHERE host_id = @host_id;
+-- All CVEs of a host but those of the kernel that runs.
+DELETE FROM host_vulnerabilities WHERE host_id = @host_id
+  AND NOT (source = 'kernel' AND @running::text <> '' AND (package_name = ANY(@images::text[]) OR installed_version <> '' AND starts_with(@running::text, installed_version)));
 
 -- name: DropCveFindings :exec
 DELETE FROM host_security_findings WHERE host_id = @host_id AND kind = 'unmanaged' AND jsonb_path_exists(data, '$.cves ? (@ > 0)');

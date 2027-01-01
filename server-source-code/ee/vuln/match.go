@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"math/rand/v2"
 	"net/http"
 	"runtime/debug"
@@ -44,6 +45,8 @@ const (
 const detailsNote = "CVE details could not all be loaded, so CVEs can be missing here"
 
 var enrichRetryWait = 5 * time.Second
+
+var errScanPanicked = errors.New("the scan stopped with an internal error")
 
 var errFetchBusy = errors.New("another scan in this context is fetching from the CVE service")
 
@@ -115,7 +118,15 @@ func (m *matcher) ProcessTask(ctx context.Context, t *asynq.Task) error {
 			case <-scanCtx.Done():
 			}
 		}()
-		st, err := m.run(scanCtx, d, p)
+		st, err := func() (st matchStats, err error) {
+			defer func() {
+				if r := recover(); r != nil {
+					m.log.Error("vuln scan panicked", "host_id", p.HostID, "scan_id", p.ScanID, "panic", r, "stack", string(debug.Stack()))
+					err = errScanPanicked
+				}
+			}()
+			return m.run(scanCtx, d, p)
+		}()
 		if cause := context.Cause(scanCtx); err != nil && (errors.Is(cause, errScanTooSlow) || errors.Is(cause, errServerStops)) {
 			err = cause
 		}
@@ -158,6 +169,9 @@ func (m *matcher) ProcessTask(ctx context.Context, t *asynq.Task) error {
 		}
 		if stats.truncated > 0 {
 			notes = strings.TrimPrefix(fmt.Sprintf("%s; %s %d", notes, listCutMark, stats.truncated), "; ")
+			if lists := writeCutLists(stats.lists); lists != "" {
+				notes += "; " + cutListsMark + " " + lists
+			}
 		}
 		if len(stats.gaps) > 0 {
 			notes = strings.TrimPrefix(fmt.Sprintf("%s; %s %s", notes, gapMark, gapNames(slices.Collect(maps.Keys(stats.gaps)))), "; ")
@@ -268,6 +282,11 @@ func readLimitNote(note *string) (reached bool, resets *time.Time, rest *string)
 }
 
 type matchStats struct {
+	// cutTotals is how many CVEs the service knows for each package whose list it cut, lists what the host shows of them.
+	cutTotals map[string]int
+	lists     []cutList
+	// kernelAnswered is whether the service answered for the kernel that runs.
+	kernelAnswered                                      bool
 	total, sent, cacheHits, cves, unanswered, truncated int
 	superseded                                          bool
 	limit                                               string
@@ -424,8 +443,12 @@ func (m *matcher) run(ctx context.Context, d *database.DB, p matchPayload) (matc
 		if !ok {
 			st.unanswered++
 		}
-		if a.truncated {
+		if a.truncated && it.role != roleKernelNewest {
 			st.truncated++
+			if st.cutTotals == nil {
+				st.cutTotals = map[string]int{}
+			}
+			st.cutTotals[it.pkg] = max(st.cutTotals[it.pkg], a.total)
 		}
 		switch it.role {
 		case roleKernelNewest:
@@ -450,8 +473,8 @@ func (m *matcher) run(ctx context.Context, d *database.DB, p matchPayload) (matc
 		return !ok && it.candidate == ""
 	})
 	var rows []vulnRow
+	var lost []plannedItem
 	for try := 0; ; try++ {
-		var lost []plannedItem
 		if rows, left, lost, err = hostRows(ctx, q, items, answers, newestVersion, known, now); err != nil {
 			return st, err
 		}
@@ -466,6 +489,11 @@ func (m *matcher) run(ctx context.Context, d *database.DB, p matchPayload) (matc
 			return st, err
 		}
 	}
+	isRunning := func(it plannedItem) bool { return it.role == roleKernelRunning }
+	if i := slices.IndexFunc(items, isRunning); i >= 0 {
+		a, answered := answers[items[i].key]
+		st.kernelAnswered = answered && a.gap == "" && !slices.ContainsFunc(lost, isRunning)
+	}
 	if left > 0 {
 		st.cut = append(st.cut, fmt.Sprintf("the host has more than %d entries of a CVE in a package, and about %d of the less severe and older ones are left out", maxHostRows, left))
 	}
@@ -479,7 +507,7 @@ func (m *matcher) run(ctx context.Context, d *database.DB, p matchPayload) (matc
 	if left > 0 {
 		st.cut = append(st.cut, fmt.Sprintf("the host has more than %d other findings, and the %d least severe are left out", maxHostFindings, left))
 	}
-	st.superseded, st.kept, err = m.persist(ctx, d, p.HostID, p.ScanID, inv, rows, findings, ks, now, st.empty())
+	st.superseded, st.kept, err = m.persist(ctx, d, p.HostID, p.ScanID, inv, rows, findings, ks, now, st.empty(), &st)
 	if err != nil {
 		return st, err
 	}
@@ -527,6 +555,9 @@ func changelogIDs(items []plannedItem) []string {
 	done := map[*idSet]bool{}
 	var ids []string
 	for _, it := range items {
+		if it.loaded != nil {
+			ids = slices.AppendSeq(ids, maps.Keys(it.loaded.ids))
+		}
 		if it.candidate == "" {
 			continue
 		}
@@ -776,18 +807,20 @@ func (m *matcher) enrichEach(ctx context.Context, q cveStore, cred credential, i
 	return nil
 }
 
-func readCache(ctx context.Context, q *db.Queries, keys []string, now time.Time) (hits map[string][]cachedHit, truncated map[string]bool, gaps map[string]string, err error) {
+func readCache(ctx context.Context, q *db.Queries, keys []string, now time.Time) (hits map[string][]cachedHit, truncated map[string]int, gaps map[string]string, err error) {
 	cached, err := q.GetVulnMatchCache(ctx, db.GetVulnMatchCacheParams{Keys: keys, FreshAfter: ts(now.Add(-matchCacheTTL))})
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("read match cache: %w", err)
 	}
-	hits, truncated, gaps = map[string][]cachedHit{}, map[string]bool{}, map[string]string{}
+	hits, truncated, gaps = map[string][]cachedHit{}, map[string]int{}, map[string]string{}
 	var ids []string
 	for _, c := range cached {
 		var hs []cachedHit
 		if json.Unmarshal(c.Hits, &hs) == nil {
 			hits[c.ItemKey] = hs
-			truncated[c.ItemKey] = c.Truncated
+			if c.Truncated {
+				truncated[c.ItemKey] = max(int(c.Total), len(hs), 1)
+			}
 			if gap, ok := strings.CutPrefix(c.Status, gapStatus); ok {
 				gaps[c.ItemKey] = gap
 			}
@@ -930,8 +963,12 @@ func (m *matcher) storeResults(ctx context.Context, q *db.Queries, path string, 
 		if err != nil {
 			return err
 		}
-		answers[r.Ref] = itemAnswer{hits: len(hs), truncated: r.Truncated, gap: gap}
-		counts = append(counts, int32(len(hs)))
+		total := len(hs)
+		if r.Truncated {
+			total = min(max(len(r.Vulnerabilities), r.Total), math.MaxInt32)
+		}
+		answers[r.Ref] = itemAnswer{hits: len(hs), truncated: r.Truncated, total: total, gap: gap}
+		counts = append(counts, int32(total))
 		truncs = append(truncs, r.Truncated)
 		keys = append(keys, r.Ref)
 		kinds = append(kinds, kind)
@@ -1050,15 +1087,7 @@ type kernelState struct {
 }
 
 // persist stores the result of a scan. An empty one stores nothing when the host has a good result, and never counts in the risk history.
-func (m *matcher) persist(ctx context.Context, d *database.DB, hostID, scanID string, inv *Inventory, rows []vulnRow, findings []finding, ks kernelState, now time.Time, empty bool) (superseded, kept bool, err error) {
-	ids := make([]string, 0, len(rows))
-	for _, r := range rows {
-		ids = append(ids, r.CVE)
-	}
-	info, err := loadCVEInfo(ctx, d.Queries, uniq(ids))
-	if err != nil {
-		return false, false, err
-	}
+func (m *matcher) persist(ctx context.Context, d *database.DB, hostID, scanID string, inv *Inventory, rows []vulnRow, findings []finding, ks kernelState, now time.Time, empty bool, st *matchStats) (superseded, kept bool, err error) {
 	fwOff := firewallOff(inv.Firewall)
 
 	tx, err := d.BeginLong(ctx)
@@ -1073,20 +1102,51 @@ func (m *matcher) persist(ctx context.Context, d *database.DB, hostID, scanID st
 	if latest, err := q.GetLatestVulnScanID(ctx, hostID); err == nil && latest != scanID {
 		return true, false, nil
 	}
-	if empty {
-		good, err := q.HasGoodVulnResults(ctx, db.HasGoodVulnResultsParams{HostID: hostID, NoData: noDataMark, Kept: keptMark, Dropped: droppedMark, System: systemOf(inv)})
-		if err != nil {
-			return false, false, err
-		}
-		if good {
-			return false, true, nil
-		}
+	before, err := q.GetVulnResult(ctx, db.GetVulnResultParams{HostID: hostID, NoData: noDataMark, Kept: keptMark, Dropped: droppedMark})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return false, false, err
+	}
+	changed := otherSystem(before.System, systemOf(inv))
+	if empty && before.Good && !changed {
+		return false, true, nil
 	}
 	report, err := loadPackageReport(ctx, tx, hostID)
 	if err != nil {
 		return false, false, fmt.Errorf("load package report: %w", err)
 	}
-	rows = newOffers(inv, report).restate(rows)
+	prior, err := loadPriorKernel(ctx, tx, hostID)
+	if err != nil {
+		return false, false, fmt.Errorf("load the kernel of the last scan: %w", err)
+	}
+	earlier, err := storedRows(ctx, tx, hostID, slices.AppendSeq([]string{}, maps.Keys(st.cutTotals)))
+	if err != nil {
+		return false, false, fmt.Errorf("load earlier vulnerabilities: %w", err)
+	}
+	if earlier, err = dropRejected(ctx, q, earlier); err != nil {
+		return false, false, err
+	}
+	found := newOffers(inv, report, prior)
+	fixes, err := installedFixes(ctx, q, inv, &found.kernels)
+	if err != nil {
+		return false, false, fmt.Errorf("load the fixes of the installed kernel: %w", err)
+	}
+	if fixes, err = dropRejected(ctx, q, fixes); err != nil {
+		return false, false, err
+	}
+	rows = merge(found.restate(rows), found.kernelRows(earlier, st.cutTotals, st.kernelAnswered))
+	if !changed {
+		rows = merge(rows, found.cutRows(earlier, st.cutTotals))
+	}
+	rows = merge(rows, found.kernelRows(fixes, nil, true))
+	st.cves, st.lists = countDistinct(rows), countCutLists(rows, st.cutTotals)
+	ids := make([]string, 0, len(rows))
+	for _, r := range rows {
+		ids = append(ids, r.CVE)
+	}
+	info, err := loadCVEInfo(ctx, q, uniq(ids))
+	if err != nil {
+		return false, false, err
+	}
 	risk := hostRisk(rows, info, fwOff)
 	for _, r := range rows {
 		if r.Source == "kernel" && r.Status == statusFixable {
@@ -1125,7 +1185,7 @@ func (m *matcher) persist(ctx context.Context, d *database.DB, hostID, scanID st
 	}
 
 	n := countStates(rows, info)
-	newest := newestKernel(inv.Kernel)
+	newest := newestKernel(inv)
 	rebootRequired := inv.Kernel.RebootRequired || (newest != "" && inv.Kernel.Running != "" && newest != inv.Kernel.Running)
 	backend := inv.Firewall.Backend
 	if backend == "" {

@@ -275,10 +275,18 @@ func (q *Queries) DropCveFindings(ctx context.Context, hostID string) error {
 
 const dropHostVulnerabilities = `-- name: DropHostVulnerabilities :exec
 DELETE FROM host_vulnerabilities WHERE host_id = $1
+  AND NOT (source = 'kernel' AND $2::text <> '' AND (package_name = ANY($3::text[]) OR installed_version <> '' AND starts_with($2::text, installed_version)))
 `
 
-func (q *Queries) DropHostVulnerabilities(ctx context.Context, hostID string) error {
-	_, err := q.db.Exec(ctx, dropHostVulnerabilities, hostID)
+type DropHostVulnerabilitiesParams struct {
+	HostID  string   `json:"host_id"`
+	Running string   `json:"running"`
+	Images  []string `json:"images"`
+}
+
+// All CVEs of a host but those of the kernel that runs.
+func (q *Queries) DropHostVulnerabilities(ctx context.Context, arg DropHostVulnerabilitiesParams) error {
+	_, err := q.db.Exec(ctx, dropHostVulnerabilities, arg.HostID, arg.Running, arg.Images)
 	return err
 }
 
@@ -424,6 +432,47 @@ func (q *Queries) GetLatestVulnScanID(ctx context.Context, hostID string) (strin
 	var id string
 	err := row.Scan(&id)
 	return id, err
+}
+
+const getLeftoverVulnSystem = `-- name: GetLeftoverVulnSystem :one
+SELECT COALESCE(src.system, '')::text AS system FROM vuln_host_state st
+CROSS JOIN LATERAL (
+    SELECT s.status, s.error FROM vuln_scans s
+    WHERE s.host_id = st.host_id AND s.status IN ('completed', 'partial', 'failed')
+    ORDER BY s.started_at DESC, s.id DESC
+    LIMIT 1
+) l
+CROSS JOIN LATERAL (
+    SELECT (strpos(COALESCE(s.error, ''), $1::text) > 0 OR s.status = 'partial' AND (s.items_unanswered * 2 > s.items_total OR strpos(COALESCE(s.error, ''), $2::text) > 0)) AS bad, substring(s.error from 'cve_system ([^; ]*)') AS system FROM vuln_scans s
+    WHERE s.host_id = st.host_id AND (s.status IN ('completed', 'partial') AND strpos(COALESCE(s.error, ''), $3::text) = 0 OR strpos(COALESCE(s.error, ''), $1::text) > 0)
+    ORDER BY s.started_at DESC, s.id DESC
+    LIMIT 1
+) src
+WHERE st.matched_at IS NOT NULL
+  AND st.host_id = $4
+  AND (l.status = 'failed' OR strpos(COALESCE(l.error, ''), $3::text) > 0)
+  AND NOT src.bad
+  AND NOT EXISTS (SELECT 1 FROM vuln_scans s WHERE s.host_id = st.host_id AND s.status = 'matching')
+`
+
+type GetLeftoverVulnSystemParams struct {
+	Dropped string `json:"dropped"`
+	NoData  string `json:"no_data"`
+	Kept    string `json:"kept"`
+	HostID  string `json:"host_id"`
+}
+
+// The system and release of results that only stayed because later scans brought none.
+func (q *Queries) GetLeftoverVulnSystem(ctx context.Context, arg GetLeftoverVulnSystemParams) (string, error) {
+	row := q.db.QueryRow(ctx, getLeftoverVulnSystem,
+		arg.Dropped,
+		arg.NoData,
+		arg.Kept,
+		arg.HostID,
+	)
+	var system string
+	err := row.Scan(&system)
+	return system, err
 }
 
 const getVulnCve = `-- name: GetVulnCve :one
@@ -613,6 +662,40 @@ func (q *Queries) GetVulnMatchCache(ctx context.Context, arg GetVulnMatchCachePa
 	return items, nil
 }
 
+const getVulnResult = `-- name: GetVulnResult :one
+SELECT (NOT (strpos(COALESCE(s.error, ''), $1::text) > 0 OR s.status = 'partial' AND (s.items_unanswered * 2 > s.items_total OR strpos(COALESCE(s.error, ''), $2::text) > 0)))::bool AS good,
+       COALESCE(substring(s.error from 'cve_system ([^; ]*)'), '')::text AS system
+FROM vuln_scans s JOIN vuln_host_state st ON st.host_id = s.host_id AND st.matched_at IS NOT NULL
+WHERE s.host_id = $3 AND (s.status IN ('completed', 'partial') AND strpos(COALESCE(s.error, ''), $4::text) = 0 OR strpos(COALESCE(s.error, ''), $1::text) > 0)
+ORDER BY s.started_at DESC, s.id DESC
+LIMIT 1
+`
+
+type GetVulnResultParams struct {
+	Dropped string `json:"dropped"`
+	NoData  string `json:"no_data"`
+	HostID  string `json:"host_id"`
+	Kept    string `json:"kept"`
+}
+
+type GetVulnResultRow struct {
+	Good   bool   `json:"good"`
+	System string `json:"system"`
+}
+
+// Whether the CVE service answered the scan that the stored results of a host are from, and the system and release of that scan.
+func (q *Queries) GetVulnResult(ctx context.Context, arg GetVulnResultParams) (GetVulnResultRow, error) {
+	row := q.db.QueryRow(ctx, getVulnResult,
+		arg.Dropped,
+		arg.NoData,
+		arg.HostID,
+		arg.Kept,
+	)
+	var i GetVulnResultRow
+	err := row.Scan(&i.Good, &i.System)
+	return i, err
+}
+
 const getVulnScanDay = `-- name: GetVulnScanDay :one
 WITH today AS (
     SELECT s.id, s.status, s.trigger, s.started_at, COALESCE(s.finished_at, s.touched_at, s.started_at) AS ended,
@@ -706,80 +789,6 @@ func (q *Queries) GetVulnScanProgress(ctx context.Context, arg GetVulnScanProgre
 	var i GetVulnScanProgressRow
 	err := row.Scan(&i.Running, &i.Requested)
 	return i, err
-}
-
-const hasGoodVulnResults = `-- name: HasGoodVulnResults :one
-SELECT COALESCE((SELECT NOT (strpos(COALESCE(s.error, ''), $1::text) > 0 OR s.status = 'partial' AND (s.items_unanswered * 2 > s.items_total OR strpos(COALESCE(s.error, ''), $2::text) > 0)) AND COALESCE(substring(s.error from 'cve_system ([^; ]*)'), $3::text) = $3::text
-    FROM vuln_scans s JOIN vuln_host_state st ON st.host_id = s.host_id AND st.matched_at IS NOT NULL
-    WHERE s.host_id = $4 AND (s.status IN ('completed', 'partial') AND strpos(COALESCE(s.error, ''), $5::text) = 0 OR strpos(COALESCE(s.error, ''), $1::text) > 0)
-    ORDER BY s.started_at DESC, s.id DESC
-    LIMIT 1), FALSE)::bool
-`
-
-type HasGoodVulnResultsParams struct {
-	Dropped string `json:"dropped"`
-	NoData  string `json:"no_data"`
-	System  string `json:"system"`
-	HostID  string `json:"host_id"`
-	Kept    string `json:"kept"`
-}
-
-// Whether the stored results of a host may stay: answered by the CVE service, and of the same system and release.
-func (q *Queries) HasGoodVulnResults(ctx context.Context, arg HasGoodVulnResultsParams) (bool, error) {
-	row := q.db.QueryRow(ctx, hasGoodVulnResults,
-		arg.Dropped,
-		arg.NoData,
-		arg.System,
-		arg.HostID,
-		arg.Kept,
-	)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
-const hasVulnResultsOfOtherSystem = `-- name: HasVulnResultsOfOtherSystem :one
-SELECT EXISTS (SELECT 1 FROM vuln_host_state st
-CROSS JOIN LATERAL (
-    SELECT s.status, s.error FROM vuln_scans s
-    WHERE s.host_id = st.host_id AND s.status IN ('completed', 'partial', 'failed')
-    ORDER BY s.started_at DESC, s.id DESC
-    LIMIT 1
-) l
-CROSS JOIN LATERAL (
-    SELECT (strpos(COALESCE(s.error, ''), $1::text) > 0 OR s.status = 'partial' AND (s.items_unanswered * 2 > s.items_total OR strpos(COALESCE(s.error, ''), $2::text) > 0)) AS bad, substring(s.error from 'cve_system ([^; ]*)') AS system FROM vuln_scans s
-    WHERE s.host_id = st.host_id AND (s.status IN ('completed', 'partial') AND strpos(COALESCE(s.error, ''), $3::text) = 0 OR strpos(COALESCE(s.error, ''), $1::text) > 0)
-    ORDER BY s.started_at DESC, s.id DESC
-    LIMIT 1
-) src
-WHERE st.matched_at IS NOT NULL
-  AND st.host_id = $4
-  AND (l.status = 'failed' OR strpos(COALESCE(l.error, ''), $3::text) > 0)
-  AND NOT src.bad
-  AND NOT EXISTS (SELECT 1 FROM vuln_scans s WHERE s.host_id = st.host_id AND s.status = 'matching')
-  AND src.system <> $5::text)::bool
-`
-
-type HasVulnResultsOfOtherSystemParams struct {
-	Dropped string `json:"dropped"`
-	NoData  string `json:"no_data"`
-	Kept    string `json:"kept"`
-	HostID  string `json:"host_id"`
-	System  string `json:"system"`
-}
-
-// Whether the results of a host only stayed because later scans brought none, while its system or release has changed.
-func (q *Queries) HasVulnResultsOfOtherSystem(ctx context.Context, arg HasVulnResultsOfOtherSystemParams) (bool, error) {
-	row := q.db.QueryRow(ctx, hasVulnResultsOfOtherSystem,
-		arg.Dropped,
-		arg.NoData,
-		arg.Kept,
-		arg.HostID,
-		arg.System,
-	)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
 }
 
 const incrementVulnScanRequest = `-- name: IncrementVulnScanRequest :one
@@ -1450,11 +1459,11 @@ func (q *Queries) ListVulnCveInfo(ctx context.Context, ids []string) ([]ListVuln
 }
 
 const listVulnHostScanFlags = `-- name: ListVulnHostScanFlags :many
-SELECT x.host_id, x.status, x.error, x.items_total, x.items_unanswered, x.unanswered, x.matched_at, x.checked_at,
+SELECT x.host_id, x.status, x.error, x.items_total, x.items_unanswered, x.unanswered, x.matched_at, x.checked_at, x.result_status, x.result_error,
        x.left_over AS earlier, (x.left_over AND NOT starts_with(COALESCE(x.error, ''), $1::text) AND x.matched_at < NOW() - INTERVAL '7 days')::bool AS stale
 FROM (
     SELECT h.id AS host_id, l.status, l.error, l.items_total, l.items_unanswered, st.matched_at, good.finished_at AS checked_at,
-           COALESCE(src.bad, FALSE)::bool AS unanswered,
+           COALESCE(src.bad, FALSE)::bool AS unanswered, COALESCE(src.status, '')::text AS result_status, src.error AS result_error,
            (st.matched_at IS NOT NULL AND NOT COALESCE(src.bad, FALSE) AND (l.status = 'failed' OR strpos(COALESCE(l.error, ''), $2::text) > 0))::bool AS left_over
     FROM hosts h
     CROSS JOIN LATERAL (
@@ -1465,7 +1474,7 @@ FROM (
     ) l
     LEFT JOIN vuln_host_state st ON st.host_id = h.id
     LEFT JOIN LATERAL (
-        SELECT (strpos(COALESCE(s.error, ''), $3::text) > 0 OR s.status = 'partial' AND (s.items_unanswered * 2 > s.items_total OR strpos(COALESCE(s.error, ''), $4::text) > 0)) AS bad FROM vuln_scans s
+        SELECT (strpos(COALESCE(s.error, ''), $3::text) > 0 OR s.status = 'partial' AND (s.items_unanswered * 2 > s.items_total OR strpos(COALESCE(s.error, ''), $4::text) > 0)) AS bad, s.status, s.error FROM vuln_scans s
         WHERE s.host_id = h.id AND (s.status IN ('completed', 'partial') AND strpos(COALESCE(s.error, ''), $2::text) = 0 OR strpos(COALESCE(s.error, ''), $3::text) > 0)
         ORDER BY s.started_at DESC, s.id DESC
         LIMIT 1
@@ -1498,6 +1507,8 @@ type ListVulnHostScanFlagsRow struct {
 	Unanswered      bool               `json:"unanswered"`
 	MatchedAt       pgtype.Timestamptz `json:"matched_at"`
 	CheckedAt       pgtype.Timestamptz `json:"checked_at"`
+	ResultStatus    string             `json:"result_status"`
+	ResultError     *string            `json:"result_error"`
 	Earlier         bool               `json:"earlier"`
 	Stale           bool               `json:"stale"`
 }
@@ -1528,6 +1539,8 @@ func (q *Queries) ListVulnHostScanFlags(ctx context.Context, arg ListVulnHostSca
 			&i.Unanswered,
 			&i.MatchedAt,
 			&i.CheckedAt,
+			&i.ResultStatus,
+			&i.ResultError,
 			&i.Earlier,
 			&i.Stale,
 		); err != nil {

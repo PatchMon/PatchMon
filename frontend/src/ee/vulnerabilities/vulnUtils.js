@@ -480,7 +480,7 @@ export const foundNothingKnown = (scan) =>
 export const listCutText = (scan) => {
 	const n = Number(scan?.items_cut) || 0;
 	if (n === 0) return null;
-	return `${n.toLocaleString("en-GB")} ${n === 1 ? "package has" : "packages have"} more CVEs than a scan lists. The newest ones of each are shown.`;
+	return `${n.toLocaleString("en-GB")} ${n === 1 ? "package has" : "packages have"} more CVEs than the CVE service lists. Their counts are a lower limit.`;
 };
 
 export const missingSourcesText = (scan) => {

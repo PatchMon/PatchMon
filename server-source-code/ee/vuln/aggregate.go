@@ -58,6 +58,9 @@ type packageAgg struct {
 	Unconfirmed int     `json:"unconfirmed"`
 	FixState    string  `json:"fix_state"`
 	CanPatch    bool    `json:"can_patch"`
+	// ServiceTotal is how many CVEs the service knows for the package on one host, or 0, when it cut the list: then the counts are a lower limit.
+	ServiceTotal int  `json:"service_total"`
+	Incomplete   bool `json:"counts_incomplete"`
 	earlierMark
 }
 

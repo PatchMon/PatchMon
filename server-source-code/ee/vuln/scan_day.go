@@ -28,6 +28,7 @@ const (
 	unrecognisedMark = "cve_unrecognised"
 	failedMark       = "scan_failed"
 	listCutMark      = "cve_list_cut"
+	cutListsMark     = "cve_cut_lists"
 	gapMark          = "cve_source_gap"
 	keptMark         = "cve_results_kept"
 	droppedMark      = "cve_results_dropped"
@@ -136,6 +137,7 @@ func failureProblem(err error) string {
 type scanOutcome struct {
 	status       string
 	listsCut     int
+	lists        []cutList
 	gaps         []string
 	kept         bool
 	problem      string
@@ -146,7 +148,7 @@ type scanOutcome struct {
 }
 
 func (o scanOutcome) fields() map[string]any {
-	return map[string]any{"status": o.status, "items_cut": o.listsCut, "missing_sources": nonNil(o.gaps), "results_kept": o.kept, "reason": optionalText(o.problem), "resets_at": o.resets, "error": o.rest, "items_no_data": o.noData, "items_unrecognised": o.unrecognised}
+	return map[string]any{"status": o.status, "items_cut": o.listsCut, "cut_lists": nonNil(o.lists), "missing_sources": nonNil(o.gaps), "results_kept": o.kept, "reason": optionalText(o.problem), "resets_at": o.resets, "error": o.rest, "items_no_data": o.noData, "items_unrecognised": o.unrecognised}
 }
 
 // readOutcome reads what is stored about the end of a scan. Text of a failure can be internal, so it stays out.
@@ -176,6 +178,8 @@ func readOutcome(status string, note *string, total, unanswered int32) scanOutco
 			case systemMark:
 			case listCutMark:
 				_, _ = fmt.Sscan(value, &o.listsCut)
+			case cutListsMark:
+				o.lists = readCutLists(value)
 			case failedMark:
 				o.problem = value
 			default:

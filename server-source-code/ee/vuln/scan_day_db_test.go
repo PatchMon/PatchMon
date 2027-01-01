@@ -891,7 +891,7 @@ func TestABrokenStoredInventoryDoesNotBlockTheHost(t *testing.T) {
 			r.run("h")
 			r.exec(`UPDATE vuln_scans SET error = NULL`)
 			r.exec(`UPDATE vuln_inventories SET inventory = $1::jsonb`, stored)
-			if _, err := storedSystem(t.Context(), r.d.Queries, "h"); !errors.Is(err, errInventoryUnreadable) {
+			if _, err := storedInventory(t.Context(), r.d.Queries, "h"); !errors.Is(err, errInventoryUnreadable) {
 				t.Fatalf("the stored inventory is readable: %v", err)
 			}
 			if err := settle(t.Context(), r.d, "h"); err != nil {

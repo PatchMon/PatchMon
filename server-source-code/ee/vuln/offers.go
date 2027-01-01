@@ -4,6 +4,7 @@ import (
 	"context"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -69,9 +70,11 @@ type reportedPackage struct {
 // packageReport is what the host's last package report says.
 type packageReport struct {
 	// newer is whether it came after the inventory.
-	newer    bool
-	running  string
-	packages map[string]reportedPackage
+	newer bool
+	// inventory is when that came, booted the last start of the host.
+	inventory, booted time.Time
+	running           string
+	packages          map[string]reportedPackage
 }
 
 type rowQuerier interface {
@@ -81,9 +84,10 @@ type rowQuerier interface {
 
 func loadPackageReport(ctx context.Context, tx rowQuerier, hostID string) (*packageReport, error) {
 	r := &packageReport{packages: map[string]reportedPackage{}}
-	err := tx.QueryRow(ctx, `SELECT COALESCE(h.kernel_version, ''), COALESCE((SELECT MAX(hp.last_checked)::timestamptz FROM host_packages hp WHERE hp.host_id = h.id)
+	err := tx.QueryRow(ctx, `SELECT COALESCE(h.kernel_version, ''), COALESCE(h.boot_time, 'epoch'),
+			COALESCE((SELECT i.received_at FROM vuln_inventories i WHERE i.host_id = h.id), 'epoch'), COALESCE((SELECT MAX(hp.last_checked)::timestamptz FROM host_packages hp WHERE hp.host_id = h.id)
 			>= (SELECT i.received_at FROM vuln_inventories i WHERE i.host_id = h.id), FALSE)
-		FROM hosts h WHERE h.id = $1`, hostID).Scan(&r.running, &r.newer)
+		FROM hosts h WHERE h.id = $1`, hostID).Scan(&r.running, &r.booted, &r.inventory, &r.newer)
 	if err != nil {
 		return nil, err
 	}
@@ -108,17 +112,17 @@ type offers struct {
 	packages map[string]Package
 	several  map[string]bool
 	// pending is what the inventory lists as the update of a package.
-	pending  map[string]string
+	pending map[string]string
+	// rebooted is whether another kernel runs since the inventory.
 	rebooted bool
 	// listed is whether the inventory names any update, so that no update for a package means something.
-	listed bool
-	// kernel is the newest kernel that Debian or Ubuntu has installed, kernelOffer the one its update brings.
-	kernel, kernelOffer string
+	listed  bool
+	kernels kernels
 }
 
-func newOffers(inv *Inventory, report *packageReport) *offers {
-	o := &offers{report: report, scheme: newVersionScheme(inv.Packages), packages: make(map[string]Package, len(inv.Packages)), several: map[string]bool{}, pending: map[string]string{}, listed: len(inv.PendingFixCVEs) > 0,
-		rebooted: report.newer && report.running != "" && inv.Kernel.Running != "" && report.running != inv.Kernel.Running}
+func newOffers(inv *Inventory, report *packageReport, prior priorKernel) *offers {
+	o := &offers{report: report, scheme: newVersionScheme(inv.Packages), packages: make(map[string]Package, len(inv.Packages)), several: map[string]bool{},
+		pending: map[string]string{}, listed: len(inv.PendingFixCVEs) > 0}
 	for _, p := range inv.Packages {
 		if first, ok := o.packages[p.Name]; ok {
 			if first.Version != p.Version {
@@ -131,25 +135,8 @@ func newOffers(inv *Inventory, report *packageReport) *offers {
 	for _, f := range inv.PendingFixCVEs {
 		o.pending[f.Package] = f.CandidateVersion
 	}
-	newest := func(a, b string) string {
-		if a == "" || b != "" && dpkgCompare(b, a) > 0 {
-			return b
-		}
-		return a
-	}
-	for name, p := range report.packages {
-		switch {
-		case strings.HasPrefix(name, "linux-image-") && kernelABIPackage.MatchString(name):
-			o.kernel = newest(o.kernel, p.current)
-		case debKernelMeta(name) && p.available != "":
-			o.kernelOffer = newest(o.kernelOffer, metaKernelVersion(p.available))
-		}
-	}
-	for name := range o.pending {
-		if v := o.keptBack(name); v != "" && debKernelMeta(name) {
-			o.kernelOffer = newest(o.kernelOffer, metaKernelVersion(v))
-		}
-	}
+	o.rebooted = report.newer && report.running != "" && inv.Kernel.Running != "" && report.running != inv.Kernel.Running
+	o.kernels = newKernels(o, inv, prior)
 	return o
 }
 
@@ -176,6 +163,9 @@ func (o *offers) restate(rows []vulnRow) []vulnRow {
 
 // apply updates r. It returns false only when the installed version is proven to reach the fix, both in the same kind of version.
 func (o *offers) apply(r *vulnRow) bool {
+	if o.kernels.of(r) && o.kernels.release != "" && (r.Source == "kernel" || o.kernels.version != "") {
+		return o.kernels.apply(r)
+	}
 	p, known := o.packages[r.Package]
 	if r.Source != "package" && r.Source != "kernel" || !known {
 		if v := o.managerOffer(r); v != "" && isDigit(v[0]) {
@@ -191,7 +181,7 @@ func (o *offers) apply(r *vulnRow) bool {
 	}
 	reached := func(v, want string) bool { return v != "" && want != "" && compareVersions(fam, v, want) >= 0 }
 	if r.Source == "kernel" {
-		return o.applyKernel(r, p, fam, reached)
+		return o.applyKernel(r, reached)
 	}
 	if r.Status == statusFixable && (r.Fixed == "" || r.Fixed == r.Candidate) {
 		r.Fixed = toSource(p, r.Candidate)
@@ -263,41 +253,29 @@ func (o *offers) managerOffer(r *vulnRow) string {
 	return ""
 }
 
-func (o *offers) applyKernel(r *vulnRow, p Package, fam string, reached func(v, want string) bool) bool {
+// applyKernel updates a CVE of an rpm kernel. An update leaves the old version installed beside the new one.
+func (o *offers) applyKernel(r *vulnRow, reached func(v, want string) bool) bool {
 	if r.Status == statusFixable && r.Fixed == "" {
 		r.Fixed = r.Candidate
 	}
-	sameVersions := !hasOwnVersion(p)
-	if fam == "deb" {
-		r.Fixed = unsignedKernel(r.Fixed)
-		sameVersions = sameVersions || unsignedKernel(p.SourceVersion) == p.Version
-	}
 	rep := o.report.packages[r.Package]
-	installed, offer := o.kernel, o.kernelOffer
-	if fam == "rpm" {
-		installed, offer = rep.current, rep.available
-	}
 	if o.rebooted {
 		running := o.report.running
-		if fam == "rpm" {
-			if i := strings.LastIndexByte(running, '.'); i > 0 {
-				running = running[:i]
-			}
-		} else if running = o.report.packages["linux-image-"+o.report.running].current; running == "" {
-			running = o.report.packages["linux-image-unsigned-"+o.report.running].current
+		if i := strings.LastIndexByte(running, '.'); i > 0 {
+			running = running[:i]
 		}
-		if sameVersions && reached(running, r.Fixed) {
+		if reached(running, r.Fixed) {
 			return false
 		}
 	}
-	if o.report.newer || r.Candidate == "" || reached(offer, r.Candidate) {
-		r.Candidate = offer
+	if o.report.newer || r.Candidate == "" || reached(rep.available, r.Candidate) {
+		r.Candidate = rep.available
 	}
-	if r.Status == statusRebootRequired && !o.rebooted || reached(installed, r.Fixed) {
+	if r.Status == statusRebootRequired && !o.rebooted && !o.report.newer || reached(rep.current, r.Fixed) {
 		r.Status = statusRebootRequired
 		return true
 	}
-	r.decide(fam, r.Candidate)
+	r.decide("rpm", r.Candidate)
 	if r.Status == statusNotOffered && r.Candidate == "" && !o.listed && len(o.report.packages) == 0 {
 		r.Status = statusUnknown
 	}

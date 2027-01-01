@@ -448,7 +448,8 @@ type Querier interface {
 	DoubtAccountLinkEnrolmentWaits(ctx context.Context, arg DoubtAccountLinkEnrolmentWaitsParams) error
 	DropCveFindings(ctx context.Context, hostID string) error
 	DropFleetLicenceRequest(ctx context.Context, arg DropFleetLicenceRequestParams) error
-	DropHostVulnerabilities(ctx context.Context, hostID string) error
+	// All CVEs of a host but those of the kernel that runs.
+	DropHostVulnerabilities(ctx context.Context, arg DropHostVulnerabilitiesParams) error
 	// A failed proof ends the trust only when there is a reason to doubt the guest: it moved, or another guest matches the host.
 	DropTrustInDoubt(ctx context.Context, arg DropTrustInDoubtParams) (*string, error)
 	DropTrustOfGoneGuest(ctx context.Context, arg DropTrustOfGoneGuestParams) (int64, error)
@@ -696,6 +697,8 @@ type Querier interface {
 	GetLatestComplianceScanByHostAndType(ctx context.Context, arg GetLatestComplianceScanByHostAndTypeParams) (GetLatestComplianceScanByHostAndTypeRow, error)
 	GetLatestSystemStatistics(ctx context.Context) (GetLatestSystemStatisticsRow, error)
 	GetLatestVulnScanID(ctx context.Context, hostID string) (string, error)
+	// The system and release of results that only stayed because later scans brought none.
+	GetLeftoverVulnSystem(ctx context.Context, arg GetLeftoverVulnSystemParams) (string, error)
 	GetLicenseRevision(ctx context.Context) (int64, error)
 	GetLicenseState(ctx context.Context) (LicenseState, error)
 	GetLinkedNodeID(ctx context.Context, hostID string) (string, error)
@@ -823,6 +826,8 @@ type Querier interface {
 	GetVulnHostPageSize(ctx context.Context, hostID string) (GetVulnHostPageSizeRow, error)
 	GetVulnInventory(ctx context.Context, hostID string) (VulnInventory, error)
 	GetVulnMatchCache(ctx context.Context, arg GetVulnMatchCacheParams) ([]GetVulnMatchCacheRow, error)
+	// Whether the CVE service answered the scan that the stored results of a host are from, and the system and release of that scan.
+	GetVulnResult(ctx context.Context, arg GetVulnResultParams) (GetVulnResultRow, error)
 	// The scans of a host today, and how many of them brought no result through no fault of the user. A scan of the change feed uses no
 	// allowance; one that replaces a scan of the day and brings no result either gives that scan back. turn is a scan of the day with the
 	// scans of the feed up to the next one.
@@ -839,12 +844,8 @@ type Querier interface {
 	GuestOfHostIsPatching(ctx context.Context, nodeHostID string) (bool, error)
 	HaltRollout(ctx context.Context, arg HaltRolloutParams) (int64, error)
 	HasEnabledAfterRules(ctx context.Context) (bool, error)
-	// Whether the stored results of a host may stay: answered by the CVE service, and of the same system and release.
-	HasGoodVulnResults(ctx context.Context, arg HasGoodVulnResultsParams) (bool, error)
 	HasRolloutEvent(ctx context.Context, arg HasRolloutEventParams) (bool, error)
 	HasRolloutHostEvent(ctx context.Context, arg HasRolloutHostEventParams) (bool, error)
-	// Whether the results of a host only stayed because later scans brought none, while its system or release has changed.
-	HasVulnResultsOfOtherSystem(ctx context.Context, arg HasVulnResultsOfOtherSystemParams) (bool, error)
 	HasWorkspaces(ctx context.Context) (bool, error)
 	HashSessionRefreshToken(ctx context.Context, arg HashSessionRefreshTokenParams) error
 	HashStoredRefreshTokens(ctx context.Context) error

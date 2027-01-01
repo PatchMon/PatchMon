@@ -214,7 +214,7 @@ describe("what happened on a host", () => {
 
 	it("calls a cut list what it is", () => {
 		expect(listCutText({ items_cut: 4 })).toBe(
-			"4 packages have more CVEs than a scan lists. The newest ones of each are shown.",
+			"4 packages have more CVEs than the CVE service lists. Their counts are a lower limit.",
 		);
 		expect(listCutText({ items_cut: 0 })).toBeNull();
 	});
