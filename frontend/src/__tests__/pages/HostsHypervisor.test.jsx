@@ -228,7 +228,7 @@ describe("Hosts and their hypervisors", () => {
 	it("offers the same filters in the column headers", async () => {
 		renderAt("/hosts");
 		await screen.findAllByText("web-01");
-		fireEvent.click(screen.getByRole("button", { name: "Filter VMID" }));
+		fireEvent.click(await screen.findByRole("button", { name: "Filter VMID" }));
 		const dialog = await screen.findByRole("dialog", { name: "Filter VMID" });
 		fireEvent.click(within(dialog).getByRole("button", { name: "Not linked" }));
 		await waitFor(() => expect(lastList().guest_kind).toBe("none"));

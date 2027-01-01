@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -48,12 +49,12 @@ func TestServerStatusShowsTheFiguresAndKeepsTheSize(t *testing.T) {
 		resp.Database.ResponseMs == nil || resp.Redis.ResponseMs == nil || resp.Database.SizeBytes == nil || *resp.Database.SizeBytes <= 0 {
 		t.Fatal(body)
 	}
-	h.probedAt = time.Now().Add(-serverStatusProbeTTL)
+	h.latest.at = time.Now().Add(-serverStatusProbeTTL)
 	askStatus(t, h, context.Background())
 	if asked != 1 {
 		t.Fatalf("read the size %d times", asked)
 	}
-	h.probedAt, h.sizedAt = time.Now().Add(-serverStatusProbeTTL), time.Now().Add(-serverStatusSizeTTL)
+	h.latest.at, h.sizedAt = time.Now().Add(-serverStatusProbeTTL), time.Now().Add(-serverStatusSizeTTL)
 	h.databaseSize = func(context.Context) (int64, error) {
 		return 0, errors.New("canceling statement due to statement timeout")
 	}
@@ -102,7 +103,7 @@ func TestServerStatusOnAServerWithWorkspaces(t *testing.T) {
 func TestVersionState(t *testing.T) {
 	now := time.Now()
 	fresh, old := now.Add(-time.Hour), now.Add(-versionCheckValidFor-time.Minute)
-	latest, empty := "2.2.2", ""
+	latest, empty, text := "2.2.2", "", "9.9.9 call 0800 to update"
 	for _, tc := range []struct {
 		name    string
 		s       *models.Settings
@@ -110,7 +111,9 @@ func TestVersionState(t *testing.T) {
 		want    string
 	}{
 		{"no settings", nil, "2.2.1", "not_checked"},
-		{"never checked", &models.Settings{LatestVersion: &latest}, "2.2.1", "not_checked"},
+		{"never checked", &models.Settings{LatestVersion: &latest}, "2.2.2", "not_checked"},
+		{"newer version found long ago", &models.Settings{LatestVersion: &latest, LastUpdateCheck: &old}, "2.2.1", "available"},
+		{"free text stored", &models.Settings{LatestVersion: &text, LastUpdateCheck: &fresh}, "2.2.1", "not_checked"},
 		{"nothing found", &models.Settings{LatestVersion: &empty, LastUpdateCheck: &fresh}, "2.2.1", "not_checked"},
 		{"checked long ago", &models.Settings{LatestVersion: &latest, LastUpdateCheck: &old}, "2.2.2", "not_checked"},
 		{"newer version", &models.Settings{LatestVersion: &latest, LastUpdateCheck: &fresh}, "2.2.1", "available"},
@@ -128,5 +131,46 @@ func TestUsedMemory(t *testing.T) {
 	}
 	if got := usedMemory("# Memory\r\nused_memory_human:14.00M\r\n"); got != nil {
 		t.Fatal(*got)
+	}
+}
+
+func TestAHungRedisDoesNotHoldTheServerStatus(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			t.Cleanup(func() { _ = c.Close() })
+		}
+	}()
+	h := statusHandler(t, &config.Config{Version: "2.2.1"})
+	h.rdb = redis.NewClient(&redis.Options{Addr: ln.Addr().String(), DialTimeout: time.Minute, ReadTimeout: time.Minute, WriteTimeout: time.Minute})
+	t.Cleanup(func() { _ = h.rdb.Close() })
+
+	start := time.Now()
+	first := make(chan string, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		h.Get(rec, httptest.NewRequest(http.MethodGet, "/api/v1/server/status", nil))
+		first <- rec.Body.String()
+	}()
+	gone, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	askStatus(t, h, gone)
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("a request that was given up waited %s", d)
+	}
+	var resp serverStatusResponse
+	if body := <-first; json.Unmarshal([]byte(body), &resp) != nil || resp.Redis.ResponseMs != nil || resp.Database.ResponseMs == nil {
+		t.Error(body)
+	}
+	if d := time.Since(start); d > serverStatusProbeTimeout+time.Second {
+		t.Errorf("a hung Redis held the request for %s", d)
 	}
 }

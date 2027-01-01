@@ -1,7 +1,7 @@
 import { ChartCardHeader } from "../ui/CardLinkIcon";
 
-export const Field = ({ label, title, className = "", children }) => (
-	<div className={`min-w-0 ${className}`} title={title || undefined}>
+export const Field = ({ label, className = "", children }) => (
+	<div className={`min-w-0 ${className}`}>
 		<div className="text-xs text-secondary-500 dark:text-white mb-0.5">
 			{label}
 		</div>

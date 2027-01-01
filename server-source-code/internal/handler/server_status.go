@@ -10,11 +10,13 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
+	redisclient "github.com/PatchMon/PatchMon/server-source-code/internal/redis"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 )
@@ -61,12 +63,20 @@ type ServerStatusHandler struct {
 
 	databaseSize func(context.Context) (int64, error)
 
-	mu       sync.Mutex
-	probedAt time.Time
+	probes singleflight.Group
+
+	mu     sync.Mutex
+	latest probedFigures
+
+	// Only the running probe uses these.
+	sizedAt time.Time
+	size    *int64
+}
+
+type probedFigures struct {
+	at       time.Time
 	database databaseFigures
 	redis    redisFigures
-	sizedAt  time.Time
-	size     *int64
 }
 
 // NewServerStatusHandler counts the uptime from now.
@@ -90,41 +100,74 @@ func (h *ServerStatusHandler) Get(w http.ResponseWriter, r *http.Request) {
 	}
 	update := versionState(s, h.cfg.Version, time.Now())
 	resp.Update = &update
-	db, rdb := h.figures(ctx)
-	resp.Database, resp.Redis = &db, &rdb
+	f := h.figures(ctx)
+	resp.Database, resp.Redis = &f.database, &f.redis
 	JSON(w, http.StatusOK, resp)
 }
 
 func versionState(s *models.Settings, current string, now time.Time) updateFigures {
-	if s == nil || current == "" || s.LatestVersion == nil || *s.LatestVersion == "" || s.LastUpdateCheck == nil || now.Sub(*s.LastUpdateCheck) > versionCheckValidFor {
+	if s == nil || current == "" || s.LatestVersion == nil || !util.ValidConfigVersion(*s.LatestVersion) {
 		return updateFigures{State: "not_checked"}
 	}
 	if util.CompareVersions(*s.LatestVersion, current) > 0 {
 		return updateFigures{State: "available", LatestVersion: s.LatestVersion}
 	}
+	if s.LastUpdateCheck == nil || now.Sub(*s.LastUpdateCheck) > versionCheckValidFor {
+		return updateFigures{State: "not_checked"}
+	}
 	return updateFigures{State: "current", LatestVersion: s.LatestVersion}
 }
 
-func (h *ServerStatusHandler) figures(ctx context.Context) (databaseFigures, redisFigures) {
+func (h *ServerStatusHandler) figures(ctx context.Context) probedFigures {
+	if f := h.probed(); !f.at.IsZero() && time.Since(f.at) < serverStatusProbeTTL {
+		return f
+	}
+	done := h.probes.DoChan("", func() (any, error) {
+		f := h.probe(context.WithoutCancel(ctx))
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		h.latest = f
+		return nil, nil
+	})
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+	return h.probed()
+}
+
+func (h *ServerStatusHandler) probed() probedFigures {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if !h.probedAt.IsZero() && time.Since(h.probedAt) < serverStatusProbeTTL {
-		return h.database, h.redis
+	return h.latest
+}
+
+func (h *ServerStatusHandler) probe(ctx context.Context) probedFigures {
+	var f probedFigures
+	var wg sync.WaitGroup
+	wg.Go(func() { f.redis = h.probeRedis(ctx) })
+	f.database.ResponseMs = timed(ctx, h.db.DB(ctx).Health)
+	if f.database.ResponseMs != nil {
+		f.database.SizeBytes = h.cachedSize(ctx)
 	}
-	ctx = context.WithoutCancel(ctx)
-	h.database = databaseFigures{ResponseMs: timed(ctx, h.db.DB(ctx).Health)}
-	if h.database.ResponseMs != nil {
-		h.database.SizeBytes = h.cachedSize(ctx)
+	wg.Wait()
+	f.at = time.Now()
+	return f
+}
+
+func (h *ServerStatusHandler) probeRedis(ctx context.Context) (f redisFigures) {
+	if h.rdb == nil {
+		return f
 	}
-	h.redis = redisFigures{}
-	if h.rdb != nil {
-		h.redis.ResponseMs = timed(ctx, func(ctx context.Context) error { return h.rdb.Ping(ctx).Err() })
-		if h.redis.ResponseMs != nil {
-			h.redis.UsedMemoryBytes = h.redisMemory(ctx)
-		}
+	ctx, cancel, rdb := redisclient.Within(ctx, h.rdb, serverStatusProbeTimeout)
+	defer cancel()
+	if f.ResponseMs = timed(ctx, func(ctx context.Context) error { return rdb.Ping(ctx).Err() }); f.ResponseMs == nil {
+		return f
 	}
-	h.probedAt = time.Now()
-	return h.database, h.redis
+	if info, err := rdb.Info(ctx, "memory").Result(); err == nil {
+		f.UsedMemoryBytes = usedMemory(info)
+	}
+	return f
 }
 
 func timed(ctx context.Context, probe func(context.Context) error) *float64 {
@@ -150,16 +193,6 @@ func (h *ServerStatusHandler) cachedSize(ctx context.Context) *int64 {
 	}
 	h.sizedAt = time.Now()
 	return h.size
-}
-
-func (h *ServerStatusHandler) redisMemory(ctx context.Context) *int64 {
-	ctx, cancel := context.WithTimeout(ctx, serverStatusProbeTimeout)
-	defer cancel()
-	info, err := h.rdb.Info(ctx, "memory").Result()
-	if err != nil {
-		return nil
-	}
-	return usedMemory(info)
 }
 
 func usedMemory(info string) *int64 {

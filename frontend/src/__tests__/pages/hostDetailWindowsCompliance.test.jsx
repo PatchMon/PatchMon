@@ -190,7 +190,9 @@ describe("Compliance tab on a Windows host", () => {
 		expect(
 			await screen.findByText("Windows Server 2022 (domain member)"),
 		).toBeInTheDocument();
-		expect(screen.getByRole("button", { name: "Run scan now" })).toBeEnabled();
+		expect(
+			await screen.findByRole("button", { name: "Run scan now" }),
+		).toBeEnabled();
 		expect(screen.queryByText(NOTICE)).toBeNull();
 		expect(document.body.textContent).not.toMatch(/install scanner|SSG/i);
 	});

@@ -52,6 +52,13 @@ func Ping(ctx context.Context, client *redis.Client) error {
 	return client.Ping(ctx).Err()
 }
 
+// Within returns client with limit as the time each command may take, and ctx with limit as the time for all of them.
+// go-redis ignores a context deadline once a command is sent.
+func Within(ctx context.Context, client *redis.Client, limit time.Duration) (context.Context, context.CancelFunc, *redis.Client) {
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	return ctx, cancel, client.WithTimeout(limit)
+}
+
 // Close closes the Redis client.
 func Close(client *redis.Client) error {
 	return client.Close()

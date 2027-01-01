@@ -53,6 +53,7 @@ func TestAFailedVersionCheckIsNotRecorded(t *testing.T) {
 	for name, lookup := range map[string]func(string) (string, error){
 		"no answer":    func(string) (string, error) { return "", errors.New("no such host") },
 		"not a number": func(string) (string, error) { return "hello", nil },
+		"free text":    func(string) (string, error) { return "9.9.9 call 0800 to update", nil },
 	} {
 		h := &SettingsHandler{settings: settings, lookupTXT: lookup}
 		rec := httptest.NewRecorder()

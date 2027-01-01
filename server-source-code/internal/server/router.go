@@ -32,6 +32,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/patchstream"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
+	redisconn "github.com/PatchMon/PatchMon/server-source-code/internal/redis"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/sshproxy"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/swagger"
@@ -1031,7 +1032,7 @@ func healthHandler(db *database.DB, rdb *redisclient.Client) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		dbOK := db.Health(ctx) == nil
-		redisOK := rdb != nil && rdb.Ping(ctx).Err() == nil
+		redisOK := rdb != nil && redisAnswers(ctx, rdb)
 
 		allHealthy := dbOK && redisOK
 
@@ -1058,6 +1059,14 @@ func healthHandler(db *database.DB, rdb *redisclient.Client) http.HandlerFunc {
 			_, _ = w.Write([]byte("unhealthy"))
 		}
 	}
+}
+
+const healthRedisTimeout = 5 * time.Second
+
+func redisAnswers(ctx context.Context, rdb *redisclient.Client) bool {
+	ctx, cancel, rdb := redisconn.Within(ctx, rdb, healthRedisTimeout)
+	defer cancel()
+	return rdb.Ping(ctx).Err() == nil
 }
 
 func boolStatus(ok bool) string {

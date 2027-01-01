@@ -5,6 +5,7 @@ import { alertsPageQuery } from "../../queries/pageQueries";
 import { formatRelativeTime } from "../../utils/api";
 import { SeverityBadge, StatusBadge } from "../alerting/alertBadges";
 import LoadError from "../LoadError";
+import Tooltip from "../ui/Tooltip";
 import OverviewCard from "./OverviewCard";
 
 const SHOWN = 3;
@@ -39,13 +40,17 @@ const HostAlertsCard = ({ hostId, className, shown = SHOWN }) => {
 							key={alert.id}
 							className="flex flex-wrap items-center gap-x-3 gap-y-1 py-1.5 text-sm"
 						>
-							<Link
-								to={`/reporting?tab=alerts&alert=${encodeURIComponent(alert.id)}`}
-								title={alert.title}
-								className="flex items-center min-h-[44px] md:min-h-0 min-w-0 flex-1 basis-40 break-words lg:block lg:truncate font-medium text-primary-600 dark:text-primary-400 hover:underline"
+							<Tooltip
+								content={alert.title}
+								className="[overflow-wrap:anywhere]"
 							>
-								{alert.title}
-							</Link>
+								<Link
+									to={`/reporting?tab=alerts&alert=${encodeURIComponent(alert.id)}`}
+									className="flex items-center min-h-[44px] md:min-h-0 min-w-0 flex-1 basis-40 break-words lg:block lg:truncate font-medium text-primary-600 dark:text-primary-400 hover:underline"
+								>
+									{alert.title}
+								</Link>
+							</Tooltip>
 							<SeverityBadge severity={alert.severity} />
 							<StatusBadge alert={alert} />
 							<span className="text-xs text-secondary-600 dark:text-secondary-300">

@@ -11,6 +11,7 @@ import {
 import {
 	guestTitle,
 	hostLabel,
+	isInventoryStale,
 	isWaiting,
 	linkProblemText,
 	stuckCode,
@@ -22,12 +23,19 @@ const VERIFY_POLL_MS = 5000;
 const ATTENTION = { label: "Needs attention", badge: "badge-warning" };
 
 const linkState = (link, name, stuck) => {
-	if (stuck || link.state === "ambiguous" || linkProblemText(link, name))
+	const verified = link.trust === "verified";
+	if (
+		stuck ||
+		link.state === "ambiguous" ||
+		linkProblemText(link, name) ||
+		(link.problem_code && !verified && !link.verifying) ||
+		link.node?.online === false ||
+		isInventoryStale(link.node?.reported_at)
+	)
 		return ATTENTION;
 	if (link.state !== "linked")
 		return { label: "Not linked", badge: "badge-secondary" };
-	if (link.trust === "verified")
-		return { label: "Verified", badge: "badge-success" };
+	if (verified) return { label: "Verified", badge: "badge-success" };
 	return link.verifying
 		? { label: "Checking", badge: "badge-secondary" }
 		: { label: "Linked", badge: "badge-secondary" };
@@ -92,7 +100,7 @@ const HypervisorRow = ({ hostId, host, isHypervisor }) => {
 						Runs on
 					</span>
 					{detail && (
-						<bdi className="truncate text-xs text-secondary-600 dark:text-secondary-300">
+						<bdi className="min-w-0 text-xs [overflow-wrap:anywhere] text-secondary-600 dark:text-secondary-300">
 							{detail}
 						</bdi>
 					)}

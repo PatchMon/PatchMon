@@ -25,6 +25,7 @@ import api, { dashboardAPI } from "../../utils/api";
 import {
 	AMBIGUOUS,
 	linkedTo,
+	NODE,
 	NONE,
 	UNLINKED,
 } from "../fixtures/hypervisor/link";
@@ -216,6 +217,29 @@ describe("Runs on", () => {
 		["changed", linkedTo({ problem: "changed" }), "Needs attention"],
 		["matched by two guests", AMBIGUOUS, "Needs attention"],
 		["waiting for its guest", linkWaiting, "Needs attention"],
+		[
+			"not verified after a try",
+			linkedTo({ problem_code: "proof_failed" }),
+			"Needs attention",
+		],
+		[
+			"being verified again",
+			linkedTo({ problem_code: "proof_failed", verifying: true }),
+			"Checking",
+		],
+		[
+			"on a node that is offline",
+			linkedTo({ trust: "verified", node: { ...NODE, online: false } }),
+			"Needs attention",
+		],
+		[
+			"on a node with an old guest list",
+			linkedTo({
+				trust: "verified",
+				node: { ...NODE, online: true, reported_at: "2026-12-01T00:00:00Z" },
+			}),
+			"Needs attention",
+		],
 		["unlinked by a person", UNLINKED, "Not linked"],
 	])("shows a host that is %s", async (_n, data, text) => {
 		link = data;

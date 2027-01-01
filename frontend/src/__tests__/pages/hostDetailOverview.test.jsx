@@ -12,7 +12,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConfirmProvider } from "../../contexts/ConfirmContext";
 import { ToastProvider } from "../../contexts/ToastContext";
 import HostDetail from "../../pages/HostDetail";
-import { adminHostsAPI, alertsAPI, dashboardAPI } from "../../utils/api";
+import {
+	adminHostsAPI,
+	alertsAPI,
+	dashboardAPI,
+	formatDate,
+	setGlobalTimezone,
+} from "../../utils/api";
 import { complianceAPI } from "../../utils/complianceApi";
 import { patchingAPI } from "../../utils/patchingApi";
 import { DESKTOP_WIDTH, MOBILE_WIDTH, setViewport } from "../viewport";
@@ -464,6 +470,21 @@ describe("Host page Overview", () => {
 			await within(compliance).findByText("12 passed, 3 failed"),
 		).toBeInTheDocument();
 		expect(within(compliance).getByText("On demand only")).toBeInTheDocument();
+	});
+
+	it("shows the dates in the organisation's time zone", async () => {
+		setGlobalTimezone("Asia/Tokyo");
+		try {
+			await renderAt();
+			const inTokyo = formatDate("2026-12-30T10:00:00Z", "Asia/Tokyo");
+			expect(inTokyo).toMatch(/0?7:00:00|19:00:00/);
+			for (const name of ["Recent patch runs", "Compliance"])
+				expect(
+					await within(await card(name)).findByText(inTokyo),
+				).toBeInTheDocument();
+		} finally {
+			setGlobalTimezone(null);
+		}
 	});
 
 	it("keeps the notes low until somebody opens them", async () => {

@@ -21,15 +21,15 @@ const validateIp = (value) => {
 	return null;
 };
 
-const VALUE =
-	"w-full text-sm [overflow-wrap:anywhere] lg:[&>span]:line-clamp-2";
+const VALUE = "w-full text-sm [overflow-wrap:anywhere]";
+const TWO_LINES = "lg:line-clamp-2";
 
 const HostInfoCard = ({ host, canManage, onRename, onConnectionChange }) => (
 	<OverviewCard
 		title="Host information"
 		bodyClassName="grid grid-cols-2 content-start gap-x-4 gap-y-3"
 	>
-		<Field label="Friendly Name" title={host.friendly_name}>
+		<Field label="Friendly Name">
 			<InlineEdit
 				value={host.friendly_name}
 				onSave={onRename}
@@ -38,9 +38,10 @@ const HostInfoCard = ({ host, canManage, onRename, onConnectionChange }) => (
 				maxLength={100}
 				validate={validateName}
 				className={VALUE}
+				cutClassName={TWO_LINES}
 			/>
 		</Field>
-		<Field label="Hostname" title={host.hostname}>
+		<Field label="Hostname">
 			<InlineEdit
 				value={host.hostname || ""}
 				onSave={(value) =>
@@ -50,6 +51,7 @@ const HostInfoCard = ({ host, canManage, onRename, onConnectionChange }) => (
 				placeholder="No hostname set (click to add)"
 				maxLength={255}
 				className={`font-mono ${VALUE}`}
+				cutClassName={TWO_LINES}
 			/>
 		</Field>
 		<Field label="Operating System">

@@ -37,7 +37,7 @@ func ProcessServerUpdate(ctx context.Context, db *database.DB, serverVersion str
 		log.Warn("server_update: DNS lookup failed", "error", dnsErr)
 	} else if latest != "" {
 		latest = strings.TrimSpace(strings.Trim(latest, "\"'"))
-		if !util.HasVersionPrefix(latest) {
+		if !util.ValidConfigVersion(latest) {
 			latest = ""
 		}
 	}

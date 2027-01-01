@@ -7,6 +7,7 @@ import { patchingAPI } from "../../utils/patchingApi";
 import LoadError from "../LoadError";
 import { CompactPackageSummary } from "../PackageListDisplay";
 import { PatchRunStatusBadge } from "../PatchRunStatusBadge";
+import Tooltip from "../ui/Tooltip";
 import OverviewCard from "./OverviewCard";
 
 const SHOWN = 4;
@@ -17,6 +18,13 @@ export const hostRunsPath = (hostId, status) => {
 	if (status) params.set("status", status);
 	return `/patching?${params}`;
 };
+
+const packageNames = (run) =>
+	run.patch_type === "patch_package"
+		? (run.package_names?.length ? run.package_names : [run.package_name])
+				.filter(Boolean)
+				.join(", ")
+		: null;
 
 const HostRunsCard = ({ hostId, actions, className }) => {
 	const recent = useQuery({
@@ -79,13 +87,18 @@ const HostRunsCard = ({ hostId, actions, className }) => {
 								<span className="text-xs text-secondary-600 dark:text-secondary-300">
 									{at ? formatDate(at) : "-"}
 								</span>
-								<Link
-									to={`/patching/runs/${run.id}`}
-									aria-label={`View run details, ${at ? formatDate(at) : run.id}`}
-									className="inline-flex items-center min-h-[44px] md:min-h-0 font-medium text-primary-600 dark:text-primary-400 hover:underline"
+								<Tooltip
+									content={packageNames(run)}
+									className="[overflow-wrap:anywhere]"
 								>
-									View
-								</Link>
+									<Link
+										to={`/patching/runs/${run.id}`}
+										aria-label={`View run details, ${at ? formatDate(at) : run.id}`}
+										className="inline-flex items-center min-h-[44px] md:min-h-0 font-medium text-primary-600 dark:text-primary-400 hover:underline"
+									>
+										View
+									</Link>
+								</Tooltip>
 							</li>
 						);
 					})}
