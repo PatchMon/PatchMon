@@ -13,13 +13,13 @@
 
 </div>
 
-PatchMon is an open source patch management platform for Linux servers. It shows you what every server needs, then patches it when you say so. Install a small agent on each host and you get one place to see updates, plan maintenance windows, approve runs and check compliance.
+PatchMon is an open source [patch management platform for Linux servers](https://patchmon.net/linux-patch-management). It shows you what every server needs, then patches it when you say so. Install a small agent on each host and you get one place to see updates, plan maintenance windows, approve runs and check compliance.
 
 It is built for Linux first: Ubuntu, Debian, Red Hat, Rocky, AlmaLinux, SUSE, Alpine, Arch and more. Windows, macOS and FreeBSD hosts sit in the same view. Agents connect out to your server, so monitoring and patching need no inbound ports on your hosts.
 
 Patch management is open source and free to self-host, with no host limit. Enterprise features, such as CVE scanning, the macOS agent and MSP Mode, are available under licence.
 
-![PatchMon Overview with favourite hosts, update counts, package trends and operating systems](docs/images/readme/overview.png)
+![A tour of PatchMon: Overview, Host Policies, calendar, a patch run, compliance and vulnerabilities](docs/images/readme/tour.gif)
 
 ## What's new in 2.2
 
@@ -87,7 +87,7 @@ Put a policy on a group of hosts and PatchMon patches them in their window. You 
 
 ![A Host Policy that installs security updates in a window two days after Patch Tuesday](docs/images/readme/host-policies.png)
 
-Patching by hand works too. Pick the packages, [see what a dry run would change](https://patchmon.net/docs/patchmon-admin-guide#running-a-patch), then approve it and watch the output live. The history shows how each run went, and a failed one tells you what went wrong.
+[Patching](https://patchmon.net/features/patch-management) by hand works too. Pick the packages, [see what a dry run would change](https://patchmon.net/docs/patchmon-admin-guide#running-a-patch), then approve it and watch the output live. The history shows how each run went, and a failed one tells you what went wrong.
 
 ![A finished patch run with its steps and the output from the host](docs/images/readme/patch-run.png)
 
@@ -95,11 +95,11 @@ The [calendar](https://patchmon.net/docs/patchmon-admin-guide#calendar) shows pa
 
 ![Calendar with policy windows, patch runs, reboots and reports for the month](docs/images/readme/calendar.png)
 
-On [Proxmox](https://patchmon.net/docs/patchmon-admin-guide#proxmox-patching), PatchMon runs the full upgrade that Proxmox recommends and links guests to their node. Once you allow it on the node, it can also [take a snapshot](https://patchmon.net/docs/patchmon-admin-guide#snapshot-before-patching) before it patches a guest.
+On [Proxmox](https://patchmon.net/integrations/proxmox), PatchMon runs the full upgrade that Proxmox recommends and links guests to their node. Once you allow it on the node, it can also [take a snapshot](https://patchmon.net/docs/patchmon-admin-guide#snapshot-before-patching) before it patches a guest.
 
 ### Know where you stand
 
-[Compliance scans](https://patchmon.net/docs/patchmon-admin-guide#compliance-overview) check Linux hosts against CIS Benchmarks with OpenSCAP, container hosts with Docker Bench, and Windows Server against Microsoft's Azure security baseline. You see the result of every rule, and can fix many failed OpenSCAP rules from PatchMon.
+[Compliance scans](https://patchmon.net/features/compliance) check Linux hosts against CIS Benchmarks with OpenSCAP, container hosts with Docker Bench, and Windows Server against Microsoft's Azure security baseline. You see the result of every rule, and can fix many failed OpenSCAP rules from PatchMon.
 
 ![Compliance page with the latest scan result for each host](docs/images/readme/compliance.png)
 
@@ -109,16 +109,16 @@ CVE scanning for Linux and macOS hosts shows which vulnerabilities affect you an
 
 ### Connect your tools
 
-- **[API credentials](https://patchmon.net/docs/patchmon-api-integrations-guide#integration-api-documentation):** let scripts read your data and start dry runs, patch runs and reboots, only on the host groups you choose. Host Policies and second approvers still apply.
+- **[API credentials](https://patchmon.net/integrations/rest-api):** let scripts read your data and start dry runs, patch runs and reboots, only on the host groups you choose. Host Policies and second approvers still apply.
 - **[AI assistants (MCP)](https://patchmon.net/docs/patchmon-admin-guide#ai-assistant-access-mcp):** connect Claude and others, and ask what needs attention or why a run failed. They act with your permissions, and access is off until you turn it on.
-- **[Alerts](https://patchmon.net/docs/patchmon-admin-guide#notification-destinations):** send them by email, ntfy or webhook, including Slack and Discord.
-- **More integrations:** [Ansible](https://patchmon.net/docs/patchmon-api-integrations-guide#ansible-dynamic-inventory) inventory and a [gethomepage](https://patchmon.net/docs/patchmon-api-integrations-guide#gethomepage-dashboard-card) card.
+- **[Alerts](https://patchmon.net/features/alerting):** send them by email, ntfy or webhook, including Slack and Discord.
+- **[More integrations](https://patchmon.net/integrations):** [Ansible](https://patchmon.net/integrations/ansible) inventory and a [gethomepage](https://patchmon.net/integrations/gethomepage) card.
 
 ### And the daily work
 
-- Package, repository and [Docker](https://patchmon.net/docs/patchmon-admin-guide#docker-inventory-tour) inventory
-- An [SSH terminal](https://patchmon.net/docs/patchmon-admin-guide#web-ssh-terminal) in the browser, with an optional [AI assistant](https://patchmon.net/docs/patchmon-admin-guide#ai-terminal-assistant) that uses your own API key
-- [Single sign-on](https://patchmon.net/docs/patchmon-operator-guide#setting-up-oidc-sso), [custom roles](https://patchmon.net/docs/patchmon-admin-guide#users-and-roles-rbac) and two-factor authentication
+- Package, repository and [Docker](https://patchmon.net/features/docker-monitoring) inventory
+- An [SSH terminal](https://patchmon.net/features/remote-access) in the browser, with an optional [AI assistant](https://patchmon.net/integrations/claude) that uses your own API key
+- [Single sign-on](https://patchmon.net/features/rbac-security), custom roles and two-factor authentication
 - Your own logo, and light and dark themes
 
 ## Editions
@@ -126,7 +126,7 @@ CVE scanning for Linux and macOS hosts shows which vulnerabilities affect you an
 - **Community:** patching, Host Policies, compliance and everything else above, on as many hosts as you like.
 - **Community Registered:** also free. Register your server to unlock CVE scanning and the macOS agent on up to 25 hosts.
 - **PRO:** a licence for CVE scanning and the macOS agent on more hosts.
-- **MSP Mode:** client logins and a fleet view for IT providers, with its own licence.
+- **[MSP Mode](https://patchmon.net/msp):** client logins and a fleet view for IT providers, with its own licence.
 
 [Compare editions](https://patchmon.net/pricing), including what each Cloud plan covers.
 
