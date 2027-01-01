@@ -29,5 +29,28 @@ export const timeInBothZones = (value) => {
 export const zoneWhereItDiffers = (value) =>
 	value && timeInBothZones(value) ? zoneLabel(getGlobalTimezone()) : undefined;
 
+// Written as the server writes a time in the text of an alert: "31 March 2027, 15:04 London time".
+export const formatAlertTime = (value, zone) => {
+	const timeZone = zone || getGlobalTimezone() || "UTC";
+	try {
+		const part = Object.fromEntries(
+			new Intl.DateTimeFormat("en-GB", {
+				day: "numeric",
+				month: "long",
+				year: "numeric",
+				hour: "2-digit",
+				minute: "2-digit",
+				hourCycle: "h23",
+				timeZone,
+			})
+				.formatToParts(new Date(value))
+				.map(({ type, value }) => [type, value]),
+		);
+		return `${part.day} ${part.month} ${part.year}, ${part.hour}:${part.minute} ${zoneLabel(timeZone)}`;
+	} catch {
+		return formatDate(value);
+	}
+};
+
 export const formatPlannedTime = (value) =>
 	timeInBothZones(value) ?? formatDate(value);

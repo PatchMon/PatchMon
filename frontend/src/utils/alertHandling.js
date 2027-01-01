@@ -1,6 +1,7 @@
 import { formatDate } from "./api";
 import { humaniseIdentifier } from "./humanise";
 import { describeClientSource } from "./mcpApi";
+import { formatAlertTime } from "./plannedTime";
 
 export const HANDLING_GROUPS = {
 	urgent: "Urgent: critical or error, not acknowledged",
@@ -225,6 +226,16 @@ const displayValue = (value) => {
 	return String(value);
 };
 
+const metadataValue = (key, metadata) => {
+	if (key === "source")
+		return describeClientSource(displayValue(metadata.source));
+	if (key === "expires_at" && metadata.credential_id && metadata.expires_at)
+		return formatAlertTime(metadata.expires_at, metadata.expires_at_timezone);
+	return displayValue(metadata[key]);
+};
+
+const HIDDEN_METADATA = new Set(["system_action", "expires_at_timezone"]);
+
 const METADATA_LABELS = {
 	host_id: "Host ID",
 	api_id: "API ID",
@@ -247,15 +258,12 @@ export const metadataRows = (metadata) => {
 		return i === -1 ? METADATA_ORDER.length : i;
 	};
 	return Object.keys(metadata)
-		.filter((k) => k !== "system_action")
+		.filter((k) => !HIDDEN_METADATA.has(k))
 		.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b))
 		.map((key) => ({
 			key,
 			label: METADATA_LABELS[key] || humaniseIdentifier(key),
-			value:
-				key === "source"
-					? describeClientSource(displayValue(metadata[key]))
-					: displayValue(metadata[key]),
+			value: metadataValue(key, metadata),
 			machine: key.endsWith("_id") || key === "ip_address",
 		}))
 		.filter((row) => row.value !== "");

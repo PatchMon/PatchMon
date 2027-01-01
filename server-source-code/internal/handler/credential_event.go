@@ -47,7 +47,7 @@ func (a *credentialAlert) created(ctx context.Context, p db.CreateAutoEnrollment
 		ExpiresAt: p.ExpiresAt, Metadata: p.Metadata, Scopes: p.Scopes, AllowedHostGroupIds: p.AllowedHostGroupIds,
 	}
 	a.raise(ctx, stringPtrValue(t.CreatedByUserID), func(ctx context.Context, actor string) notifications.Event {
-		return credentialCreatedEvent(describeCredential(t, a.h.credentialReach(ctx, t)), actor)
+		return credentialCreatedEvent(describeCredential(t, a.h.credentialReach(ctx, t), orgTimezone(ctx, a.h.settings, a.h.cfg, a.h.log)), actor)
 	})
 }
 
@@ -95,7 +95,8 @@ type credentialFacts struct {
 	meta                map[string]interface{}
 }
 
-func describeCredential(t db.AutoEnrollmentToken, reach string) credentialFacts {
+// describeCredential gives times in zone, an IANA name.
+func describeCredential(t db.AutoEnrollmentToken, reach, zone string) credentialFacts {
 	f := credentialFacts{id: t.ID, name: notifications.SafeName(t.TokenName)}
 	var access string
 	switch store.TokenIntegrationType(t.Metadata) {
@@ -135,9 +136,10 @@ func describeCredential(t db.AutoEnrollmentToken, reach string) credentialFacts 
 	}
 	expiry := "never"
 	if t.ExpiresAt.Valid {
-		at := t.ExpiresAt.Time.UTC()
-		expiry = at.Format("2 January 2006, 15:04 UTC")
+		at, zone := timeInZone(t.ExpiresAt.Time, zone)
+		expiry = at.Format("2 January 2006, 15:04 ") + zoneLabel(zone)
 		f.meta["expires_at"] = at.Format(time.RFC3339)
+		f.meta["expires_at_timezone"] = zone
 	}
 	f.lines = append(f.lines, "Expires: "+expiry)
 	if len(addresses) == 0 {
@@ -148,6 +150,27 @@ func describeCredential(t db.AutoEnrollmentToken, reach string) credentialFacts 
 	}
 	f.meta["created_by_id"] = stringPtrValue(t.CreatedByUserID)
 	return f
+}
+
+// timeInZone uses UTC when zone cannot be loaded, and for a time that has no four-digit year in zone.
+func timeInZone(at time.Time, zone string) (time.Time, string) {
+	if loc, err := time.LoadLocation(zone); err == nil {
+		if local := at.In(loc); local.Year() >= 1 && local.Year() <= 9999 {
+			return local, zone
+		}
+	}
+	return at.UTC(), "UTC"
+}
+
+// zoneLabel names a zone as zoneLabel in plannedTime.js does.
+func zoneLabel(zone string) string {
+	switch {
+	case slices.Contains([]string{"", "UTC", "Etc/UTC", "GMT", "Etc/GMT"}, zone):
+		return "UTC"
+	case !strings.Contains(zone, "/") || strings.HasPrefix(zone, "Etc/"):
+		return zone
+	}
+	return strings.ReplaceAll(zone[strings.LastIndex(zone, "/")+1:], "_", " ") + " time"
 }
 
 func credentialCreatedEvent(f credentialFacts, actor string) notifications.Event {

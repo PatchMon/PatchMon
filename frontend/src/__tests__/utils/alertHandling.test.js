@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
 	alertAge,
 	applyAction,
@@ -8,6 +8,7 @@ import {
 	metadataRows,
 	withServerReason,
 } from "../../utils/alertHandling";
+import { formatDate, setGlobalTimezone } from "../../utils/api";
 
 const ctx = {
 	meId: "me",
@@ -108,6 +109,8 @@ describe("alertAge", () => {
 });
 
 describe("metadataRows", () => {
+	afterEach(() => setGlobalTimezone(null));
+
 	it("shows labelled rows with Yes and No instead of raw JSON", () => {
 		const rows = metadataRows({
 			threshold: 5,
@@ -173,6 +176,60 @@ describe("metadataRows", () => {
 			user_id: "User ID",
 			username: "Username",
 		});
+	});
+
+	// The same moments and texts as in credential_event_test.go.
+	it.each([
+		[
+			"Europe/London",
+			"2027-03-28T00:30:00Z",
+			"28 March 2027, 00:30 London time",
+		],
+		[
+			"America/New_York",
+			"2027-03-27T20:30:00-04:00",
+			"27 March 2027, 20:30 New York time",
+		],
+		[
+			"Europe/London",
+			"2027-03-28T02:30:00+01:00",
+			"28 March 2027, 02:30 London time",
+		],
+		[
+			"America/New_York",
+			"2027-12-31T18:59:00-05:00",
+			"31 December 2027, 18:59 New York time",
+		],
+		["UTC", "2027-07-01T12:00:00Z", "1 July 2027, 12:00 UTC"],
+		[
+			"Europe/London",
+			"2027-01-01T00:05:00Z",
+			"1 January 2027, 00:05 London time",
+		],
+	])(
+		"shows a credential's expiry in %s as its message does",
+		(zone, at, text) => {
+			setGlobalTimezone("Asia/Tokyo");
+			const rows = metadataRows({
+				credential_id: "c-1",
+				expires_at: at,
+				expires_at_timezone: zone,
+			});
+			expect(rows.map((r) => [r.label, r.value])).toEqual([
+				["Credential ID", "c-1"],
+				["Expires at", text],
+			]);
+		},
+	);
+
+	it("uses the organisation's zone for an older alert, and leaves other alerts alone", () => {
+		setGlobalTimezone("Asia/Tokyo");
+		const at = "2027-07-01T12:00:00Z";
+		expect(
+			metadataRows({ credential_id: "c-1", expires_at: at }).at(-1).value,
+		).toBe("1 July 2027, 21:00 Tokyo time");
+		expect(metadataRows({ expires_at: at })[0].value).toBe(formatDate(at));
+		expect(metadataRows({ credential_id: "c-1" })).toHaveLength(1);
 	});
 
 	it.each([
