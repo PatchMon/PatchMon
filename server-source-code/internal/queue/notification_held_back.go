@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"time"
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
@@ -17,6 +18,9 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/redis/go-redis/v9"
 )
+
+// summaryRetry is when a summary that used up its tries is tried again, also if no other alert is held back by then.
+const summaryRetry = time.Hour
 
 // HeldBackHandler reports the alerts that the limit kept from a destination: one delivery log entry and one message.
 type HeldBackHandler struct {
@@ -34,13 +38,18 @@ func (h *HeldBackHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 		return err
 	}
 	rdb := h.deliver.rdb
-	if rdb == nil {
+	if rdb == nil || h.emit == nil {
 		return nil
 	}
-	if p.Alert != nil {
-		h.emit.CountDelayed(ctx, p)
-		return nil
+	err := h.summarise(ctx, rdb, p)
+	if err == nil || triesLeft(ctx) || !isFailure(err) {
+		return err
 	}
+	h.emit.QueueSummary(context.WithoutCancel(ctx), p, summaryRetry)
+	return errors.Join(err, notifications.PutBackHeld(ctx, rdb, p))
+}
+
+func (h *HeldBackHandler) summarise(ctx context.Context, rdb *redis.Client, p notifications.HeldBackPayload) error {
 	ctx, d, err := resolveDBForHost(ctx, p.Host, h.deliver.defaultDB, h.deliver.poolCache)
 	if err != nil {
 		return err
@@ -53,19 +62,21 @@ func (h *HeldBackHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 		return err
 	}
 	if wait > 0 {
-		return &waitError{reason: "the last summary for this destination is recent", after: wait}
+		h.emit.QueueSummary(ctx, p, wait)
+		return nil
 	}
 	if held == nil {
 		return nil
 	}
-	err = h.report(ctx, d, p, held)
-	if err == nil || !triesLeft(ctx) && isFailure(err) {
-		return errors.Join(err, notifications.FinishHeldBack(ctx, rdb, p))
+	if !held.Sent && !held.Empty() {
+		if err := h.report(ctx, d, rdb, p, held); err != nil {
+			return err
+		}
 	}
-	return err
+	return notifications.FinishHeldBack(ctx, rdb, p)
 }
 
-func (h *HeldBackHandler) report(ctx context.Context, d *database.DB, p notifications.HeldBackPayload, held *notifications.HeldBack) error {
+func (h *HeldBackHandler) report(ctx context.Context, d *database.DB, rdb *redis.Client, p notifications.HeldBackPayload, held *notifications.HeldBack) error {
 	dest, err := d.Queries.GetNotificationDestinationByID(ctx, p.DestinationID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -73,18 +84,22 @@ func (h *HeldBackHandler) report(ctx context.Context, d *database.DB, p notifica
 	if err != nil {
 		return err
 	}
-	text := held.LogText()
-	_, err = d.Queries.InsertNotificationDeliveryLog(ctx, db.InsertNotificationDeliveryLogParams{
-		ID:               held.ID,
-		EventFingerprint: held.ID,
-		DestinationID:    p.DestinationID,
-		EventType:        notifications.EventHeldBack,
-		Status:           notifications.StatusHeldBack,
-		ErrorMessage:     &text,
-		AttemptCount:     1,
-	})
-	if err != nil && !isUniqueViolation(err) {
-		return err
+	if text := held.LogText(); text != "" && !held.Logged {
+		_, err = d.Queries.InsertNotificationDeliveryLog(ctx, db.InsertNotificationDeliveryLogParams{
+			ID:               held.ID,
+			EventFingerprint: held.ID,
+			DestinationID:    p.DestinationID,
+			EventType:        notifications.EventHeldBack,
+			Status:           notifications.StatusHeldBack,
+			ErrorMessage:     &text,
+			AttemptCount:     1,
+		})
+		if err != nil && !isUniqueViolation(err) {
+			return err
+		}
+		if err := notifications.MarkHeldBack(ctx, rdb, p, notifications.StepLogged); err != nil {
+			return err
+		}
 	}
 	if !dest.Enabled || strings.EqualFold(dest.ChannelType, "internal") {
 		return nil
@@ -93,7 +108,10 @@ func (h *HeldBackHandler) report(ctx context.Context, d *database.DB, p notifica
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
-	return h.deliver.send(ctx, d, dest, held.Summary(p, settings.ServerUrl))
+	if err := h.deliver.send(ctx, d, dest, held.Summary(p, settings.ServerUrl)); err != nil {
+		return err
+	}
+	return notifications.MarkHeldBack(ctx, rdb, p, notifications.StepSent)
 }
 
 func isUniqueViolation(err error) bool {

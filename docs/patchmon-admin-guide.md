@@ -5543,22 +5543,21 @@ The queue worker then dispatches the delivery according to the destination's cha
 
 An alert over the cap of 60 a minute is not sent to that destination one by one. Shortly after the next minute starts, the destination gets one message about all of them, for example:
 
-> **198 alerts were held back, including new API credentials**
+> **198 alerts were held back, including 198 new API credentials, 1 of which can start patching or reboot hosts**
 >
 > PatchMon sends at most 60 messages a minute to one destination, so it held back 198 alerts for this one.
 > Held back: API credential created (198).
-> Includes 198 new API credentials: check that you expected each of them.
-> If PatchMon raises one of these alerts again, it arrives as a message of its own.
+> Includes 198 new API credentials, 1 of which can start patching or reboot hosts: check that you expected each of them.
 
-- The summary names the kinds of alert with a count for each, new API credentials and MCP clients first. Its link opens the **Delivery Log**.
+- The summary names the kinds of alert with a count for each, new API credentials and MCP clients first, and says how many of the new API credentials can start patching or reboot hosts. Its link opens the **Delivery Log**.
 - It comes on top of the 60 messages. A destination gets at most one summary a minute, so in a longer burst each summary covers what was held back since the last one.
-- Its severity is the highest among the alerts it counts, and at least **warning**. Generic webhooks receive it with the event type `alerts_held_back`, and with `held_back_count` and `held_back_types` in `metadata`.
+- Its severity is the highest among the alerts it counts, and at least **warning**. Generic webhooks receive it with the event type `alerts_held_back`, and with `held_back_count`, `held_back_at_least`, `held_back_types`, `held_back_can_start_patching` and `held_back_can_reboot_hosts` in `metadata`.
 - It goes to the destination itself, whatever its event rules say. You cannot choose it in an event rule.
-- Some alerts are raised again until they have been sent, such as reminders about pending updates. One that arrives before the summary is not counted in it.
-- A delayed alert is counted when its delay has passed, and not at all if the host or container has recovered by then.
-- Several alerts of the same kind about the same host, user or other item count as one within a summary.
+- Alerts of the same kind about the same host, user or other item count once in a summary, and one that gets through before the summary is taken out of the count. PatchMon keeps track of up to 5,000 alerts for each destination this way and only counts those above it. The summary says **at least** when there were repeats or more than that.
+- An alert that PatchMon raises again is sent or counted again. Alerts about a new API credential or MCP client are not raised again, so check those in PatchMon.
+- Alerts with a delay that a recovery can cancel, such as **Host agent down**, are counted apart if the limit held them back. They may have resolved since.
 - **Internal Alerts** gets no summary, only the entry in the delivery log. A destination that was disabled in the meantime also gets only the entry.
-- While a summary cannot be delivered it is retried like any other message, and alerts held back during that time are counted for the next one.
+- A summary that cannot be delivered is retried like any other message. After the last try, its alerts go into the next summary, which PatchMon sends about an hour later, or sooner if more alerts are held back. They are kept for 24 hours after the last alert was held back.
 
 ### The Delivery Log
 
@@ -5601,7 +5600,7 @@ If an expected entry is missing, check that the route is enabled, the destinatio
 
 #### Deduplication and rate-limiting in the log
 
-Duplicates suppressed by the 2-minute dedup window do **not** appear in the delivery log; they are silently skipped before a delivery task is created. Alerts held back by the per-minute limit appear as one **Alerts held back** entry for each summary, with their number and kinds, not as an entry for each alert. The summary sent to the destination has an entry of its own. If a destination suddenly stops receiving events, check:
+Duplicates suppressed by the 2-minute dedup window do **not** appear in the delivery log; they are silently skipped before a delivery task is created. Alerts held back by the per-minute limit appear as one **Alerts held back** entry with the status `held back`, their number and kinds, not as an entry for each alert. Each try to send the summary has an entry of its own, `sent` or `failed`. Alerts that go into a later summary are not counted in a second `held back` entry. If a destination suddenly stops receiving events, check:
 
 1. The destination is enabled.
 2. No route has been deleted.

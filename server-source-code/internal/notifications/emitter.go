@@ -231,7 +231,7 @@ func (e *Emitter) emit(ctx context.Context, d *database.DB, tenantHost string, e
 		if e.rdb != nil && !e.tryDedup(tenantHost, fp) {
 			continue
 		}
-		held := HeldBackPayload{Host: tenantHost, ContextID: hostctx.ContextID(ctx), DestinationID: row.DestinationID}
+		held := heldFor(ctx, tenantHost, row.DestinationID)
 		unlimited := alwaysOnAlertsPage[ev.Type] && strings.EqualFold(row.ChannelType, "internal")
 		if e.rdb != nil && !unlimited && !e.allowRate(tenantHost, row.DestinationID) {
 			if e.log != nil {
@@ -239,7 +239,7 @@ func (e *Emitter) emit(ctx context.Context, d *database.DB, tenantHost string, e
 			}
 			delivered = false
 			e.releaseDedup(tenantHost, fp)
-			e.holdBack(ctx, held, HeldAlert{Type: ev.Type, Rank: evSev, Subject: heldSubject(ev), CancelKey: cancelKey, EmittedAt: emittedAt}, alertDelay)
+			e.holdBack(ctx, held, ev, alertDelay > 0)
 			continue
 		}
 		payload := NotificationDeliverPayload{
@@ -287,7 +287,7 @@ func (e *Emitter) emit(ctx context.Context, d *database.DB, tenantHost string, e
 			continue
 		}
 		if e.rdb != nil {
-			e.gotThrough(ctx, held, heldSubject(ev))
+			e.gotThrough(ctx, held, ev)
 		}
 	}
 	return delivered

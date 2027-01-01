@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -121,7 +122,11 @@ func (l *heldLab) webhook(id, events string) {
 	l.destination(l.d, id, "webhook", `{"url":"`+l.url+`/`+id+`"}`, events)
 }
 
-func (l *heldLab) raise(ctx context.Context, d *database.DB, host, typ, prefix string, n int) {
+func (l *heldLab) raise(ctx context.Context, d *database.DB, host, typ, prefix string, n int, powers ...string) {
+	meta := map[string]any{}
+	for _, p := range powers {
+		meta[p] = true
+	}
 	var wg sync.WaitGroup
 	turns := make(chan struct{}, 8)
 	for i := range n {
@@ -129,7 +134,7 @@ func (l *heldLab) raise(ctx context.Context, d *database.DB, host, typ, prefix s
 		wg.Go(func() {
 			defer func() { <-turns }()
 			ref := fmt.Sprintf("%s-%d", prefix, i)
-			l.emit.EmitEvent(ctx, d, host, notifications.Event{Type: typ, Severity: "warning", Title: typ + " " + ref, ReferenceType: "host", ReferenceID: ref})
+			l.emit.EmitEvent(ctx, d, host, notifications.Event{Type: typ, Severity: "warning", Title: typ + " " + ref, ReferenceType: "host", ReferenceID: ref, Metadata: meta})
 		})
 	}
 	wg.Wait()
@@ -188,7 +193,8 @@ func counts(summaries []map[string]any) []int {
 func TestABurstOfCredentialsEndsInOneSummary(t *testing.T) {
 	l := newHeldLab(t)
 	l.webhook("hook", `["*"]`)
-	l.raise(t.Context(), l.d, "", "api_credential_created", "cred", 258)
+	l.raise(t.Context(), l.d, "", "api_credential_created", "harmless", 257)
+	l.raise(t.Context(), l.d, "", "api_credential_created", "powerful", 1, "can_start_patching")
 	scheduled, err := l.tasks.ListScheduledTasks(notifications.QueueNotifications)
 	if err != nil || len(scheduled) != 1 {
 		t.Fatalf("%d summaries queued, want one: %v", len(scheduled), err)
@@ -207,13 +213,13 @@ func TestABurstOfCredentialsEndsInOneSummary(t *testing.T) {
 		return err == nil && q.Size == 0
 	})
 	s := l.hook.at("/hook", true)[0]
-	if s["title"] != "198 alerts were held back, including new API credentials" || !strings.Contains(s["message"].(string), "Held back: API credential created (198).") {
+	if s["title"] != "198 alerts were held back, including 198 new API credentials, 1 of which can start patching or reboot hosts" || !strings.Contains(s["message"].(string), "Held back: API credential created (198).") {
 		t.Errorf("%v\n%v", s["title"], s["message"])
 	}
 	if n := len(l.hook.at("/hook", false)); n != 60 {
 		t.Errorf("%d alerts", n)
 	}
-	if rows := l.heldRows(l.d, "hook"); len(rows) != 1 || rows[0] != "198 alerts held back by the limit of 60 messages a minute: API credential created (198)." {
+	if rows := l.heldRows(l.d, "hook"); len(rows) != 1 || rows[0] != "198 alerts held back by the limit of 60 messages a minute, including 198 new API credentials, 1 of which can start patching or reboot hosts: API credential created (198)." {
 		t.Errorf("log: %q", rows)
 	}
 	var sent int
@@ -314,10 +320,8 @@ func TestALongBurstGivesOneSummaryAMinute(t *testing.T) {
 		}
 		if minute == 0 {
 			l.raise(t.Context(), l.d, "", "user_login", "late", 10)
-			errs := l.run()
-			var wait *waitError
-			if len(errs) != 1 || !errors.As(errs[0], &wait) || wait.after <= 0 || wait.after > time.Minute {
-				t.Fatalf("a second summary in the same minute: %v", errs)
+			if errs := l.run(); len(errs) != 1 || errs[0] != nil || len(l.hook.at("/hook", true)) != 1 || len(l.summaries()) != 1 {
+				t.Fatalf("a second summary in the same minute, or none to come: %v", errs)
 			}
 		}
 		l.now = l.now.Add(time.Minute)
@@ -355,21 +359,259 @@ func TestDestinationsThatChangedBeforeTheSummary(t *testing.T) {
 	}
 }
 
-func TestADelayedAlertIsReportedOnlyIfItWouldHaveBeenSent(t *testing.T) {
+func TestADelayedAlertIsCountedApart(t *testing.T) {
 	l := newHeldLab(t)
 	l.webhook("hook", `["*"]`)
-	l.exec(l.d, `UPDATE alert_config SET alert_delay_seconds = 300 WHERE alert_type = 'host_down'`)
+	l.exec(l.d, `UPDATE alert_config SET alert_delay_seconds = 300 WHERE alert_type IN ('host_down', 'user_created')`)
 	l.raise(t.Context(), l.d, "", "user_login", "u", 60)
-	l.raise(t.Context(), l.d, "", "host_down", "h", 2)
-	l.emit.CancelPending(t.Context(), "", "host_down", map[string]time.Time{"h-0": time.Now().Add(time.Second)})
-	l.run()
-	if n := len(l.hook.at("/hook", true)); n != 0 {
-		t.Fatal("a summary before the delay has passed")
-	}
+	l.raise(t.Context(), l.d, "", "host_down", "h", 3)
+	l.raise(t.Context(), l.d, "", "user_created", "n", 1)
 	l.run()
 	s := l.hook.at("/hook", true)
-	if got := fmt.Sprint(counts(s)); got != "[1]" || !strings.Contains(s[0]["message"].(string), "Host agent down (1)") {
-		t.Errorf("summaries %v", s)
+	if got := fmt.Sprint(counts(s)); got != "[4]" {
+		t.Fatalf("summaries %s", got)
+	}
+	for _, want := range []string{"Held back: User created (1).", "Also held back before their delay had passed: Host agent down (3). They may have resolved since."} {
+		if !strings.Contains(s[0]["message"].(string), want) {
+			t.Errorf("no %q in %s", want, s[0]["message"])
+		}
+	}
+}
+
+// summaries are the queued jobs that report held back alerts.
+func (l *heldLab) summaries() []*asynq.TaskInfo {
+	l.t.Helper()
+	scheduled, err := l.tasks.ListScheduledTasks(notifications.QueueNotifications, asynq.PageSize(1000))
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	return slices.DeleteFunc(scheduled, func(i *asynq.TaskInfo) bool { return i.Type != notifications.TypeNotificationHeldBack })
+}
+
+func (l *heldLab) runJob(id string) {
+	l.t.Helper()
+	if err := l.tasks.RunTask(notifications.QueueNotifications, id); err != nil {
+		l.t.Fatal(err)
+	}
+}
+
+func TestASummaryThatIsNeverDeliveredGoesIntoTheNext(t *testing.T) {
+	l := newHeldLab(t)
+	l.webhook("hook", `["*"]`)
+	l.raise(t.Context(), l.d, "", "user_login", "u", 61)
+	l.raise(t.Context(), l.d, "", "api_credential_created", "c", 1, "can_reboot_hosts")
+	first := l.summaries()
+	if len(first) != 1 {
+		t.Fatalf("%d jobs", len(first))
+	}
+	quietWorkers(t, l.mr.Addr(), l.handler())
+	waitFor(t, "the alerts", func() bool { return len(l.hook.at("/hook", false)) == 60 })
+	l.hook.setFail(true)
+	for try := range 6 {
+		l.runJob(first[0].ID)
+		waitFor(t, "a failed try", func() bool {
+			info, err := l.tasks.GetTaskInfo(notifications.QueueNotifications, first[0].ID)
+			return err == nil && (info.State == asynq.TaskStateRetry && info.Retried == try+1 || info.State == asynq.TaskStateArchived)
+		})
+	}
+	l.hook.setFail(false)
+	if jobs := l.summaries(); len(jobs) != 1 {
+		t.Fatalf("%d jobs follow, want one", len(jobs))
+	}
+	l.now = l.now.Add(time.Minute)
+	l.raise(t.Context(), l.d, "", "user_login", "v", 62)
+	for _, job := range l.summaries() {
+		l.runJob(job.ID)
+	}
+	waitFor(t, "the summary", func() bool { return len(l.hook.at("/hook", true)) == 1 })
+	s := l.hook.at("/hook", true)[0]
+	if s["title"] != "4 alerts were held back, including 1 new API credential, which can start patching or reboot hosts" || !strings.Contains(s["message"].(string), "From an earlier summary that could not be delivered: 2.") {
+		t.Errorf("%v\n%v", s["title"], s["message"])
+	}
+	rows := l.heldRows(l.d, "hook")
+	if len(rows) != 2 || !strings.HasPrefix(rows[0], "2 alerts") || !strings.Contains(rows[0], "1 new API credential, which") || rows[1] != "2 alerts held back by the limit of 60 messages a minute: User login (2)." {
+		t.Errorf("log: %q", rows)
+	}
+	var failed int
+	if err := l.d.RawQueryRow(t.Context(), `SELECT count(*) FROM notification_delivery_log WHERE status = 'failed' AND event_type = 'alerts_held_back'`).Scan(&failed); err != nil || failed != 6 {
+		t.Errorf("%d failed tries in the log, %v", failed, err)
+	}
+}
+
+func TestAnAlertThatArrivedAfterAFailedSummaryIsNotReported(t *testing.T) {
+	l := newHeldLab(t)
+	l.webhook("hook", `["*"]`)
+	l.raise(t.Context(), l.d, "", "user_login", "u", 60)
+	l.raise(t.Context(), l.d, "", "host_security_updates_exceeded", "h", 1)
+	job := l.summaries()[0]
+	var p notifications.HeldBackPayload
+	if err := json.Unmarshal(job.Payload, &p); err != nil {
+		t.Fatal(err)
+	}
+	quietWorkers(t, l.mr.Addr(), l.handler())
+	waitFor(t, "the alerts", func() bool { return len(l.hook.at("/hook", false)) == 60 })
+	l.hook.setFail(true)
+	l.runJob(job.ID)
+	waitFor(t, "the failed try", func() bool {
+		info, err := l.tasks.GetTaskInfo(notifications.QueueNotifications, job.ID)
+		return err == nil && info.State == asynq.TaskStateRetry
+	})
+	l.hook.setFail(false)
+	l.now = l.now.Add(time.Minute)
+	l.raise(t.Context(), l.d, "", "host_security_updates_exceeded", "h", 1)
+	waitFor(t, "the alert", func() bool { return len(l.hook.at("/hook", false)) == 61 })
+	if err := notifications.PutBackHeld(t.Context(), l.rdb, p); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.handler().ProcessTask(t.Context(), asynq.NewTask(job.Type, job.Payload)); err != nil {
+		t.Fatal(err)
+	}
+	if n, rows := len(l.hook.at("/hook", true)), l.heldRows(l.d, "hook"); n != 0 || len(rows) != 1 {
+		t.Errorf("%d summaries, log %q, want only the entry of the failed one", n, rows)
+	}
+}
+
+func TestAnEmptyBatchEndsWithoutAMessage(t *testing.T) {
+	for name, step := range map[string]string{"got through": "", "expired after the log entry": notifications.StepLogged, "expired during the send": notifications.StepSent} {
+		t.Run(name, func(t *testing.T) {
+			l := newHeldLab(t)
+			l.webhook("hook", `["*"]`)
+			l.raise(t.Context(), l.d, "", "user_login", "u", 60)
+			l.raise(t.Context(), l.d, "", "host_security_updates_exceeded", "h", 1)
+			job := l.summaries()[0]
+			var p notifications.HeldBackPayload
+			if err := json.Unmarshal(job.Payload, &p); err != nil {
+				t.Fatal(err)
+			}
+			if b, _, err := notifications.TakeHeldBack(t.Context(), l.rdb, p); err != nil || b == nil {
+				t.Fatal(b, err)
+			}
+			if step == "" {
+				l.now = l.now.Add(time.Minute)
+				l.raise(t.Context(), l.d, "", "host_security_updates_exceeded", "h", 1)
+			} else {
+				l.mr.FastForward(25 * time.Hour)
+				if err := notifications.MarkHeldBack(t.Context(), l.rdb, p, step); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := l.handler().ProcessTask(t.Context(), asynq.NewTask(job.Type, job.Payload)); err != nil {
+				t.Fatal(err)
+			}
+			if n, rows := len(l.hook.at("/hook", true)), l.heldRows(l.d, "hook"); n != 0 || len(rows) != 0 {
+				t.Errorf("%d summaries, log %q", n, rows)
+			}
+			for _, key := range l.mr.Keys() {
+				if strings.Contains(key, "notif:held:") || strings.Contains(key, "notif:heldbatch:") {
+					t.Errorf("%s is left", key)
+				}
+			}
+		})
+	}
+}
+
+func TestALaterJobTakesOverTheBatchOfADeadOne(t *testing.T) {
+	l := newHeldLab(t)
+	l.webhook("hook", `["*"]`)
+	l.raise(t.Context(), l.d, "", "user_login", "u", 62)
+	if b, _, err := notifications.TakeHeldBack(t.Context(), l.rdb, notifications.HeldBackPayload{DestinationID: "hook", Slot: 1}); err != nil || b == nil {
+		t.Fatal(b, err)
+	}
+	l.run()
+	if n := len(l.hook.at("/hook", true)); n != 0 {
+		t.Fatal("a job took the batch of a living one")
+	}
+	l.now = l.now.Add(16 * time.Minute)
+	l.mr.FastForward(16 * time.Minute)
+	l.run()
+	if got := fmt.Sprint(counts(l.hook.at("/hook", true))); got != "[2]" || len(l.heldRows(l.d, "hook")) != 1 {
+		t.Errorf("summaries %s, log %q", got, l.heldRows(l.d, "hook"))
+	}
+}
+
+type failOnce struct {
+	goredis.Hook
+	failed bool
+}
+
+func (*failOnce) DialHook(next goredis.DialHook) goredis.DialHook          { return next }
+func (*failOnce) ProcessHook(next goredis.ProcessHook) goredis.ProcessHook { return next }
+func (f *failOnce) ProcessPipelineHook(next goredis.ProcessPipelineHook) goredis.ProcessPipelineHook {
+	return func(ctx context.Context, cmds []goredis.Cmder) error {
+		if !f.failed {
+			f.failed = true
+			return errors.New("stopped")
+		}
+		return next(ctx, cmds)
+	}
+}
+
+func TestAStopAfterSendingDoesNotSendTwice(t *testing.T) {
+	l := newHeldLab(t)
+	l.webhook("hook", `["*"]`)
+	l.raise(t.Context(), l.d, "", "user_login", "u", 62)
+	job := l.summaries()[0]
+	quietWorkers(t, l.mr.Addr(), l.handler())
+	waitFor(t, "the alerts", func() bool { return len(l.hook.at("/hook", false)) == 60 })
+	l.rdb.AddHook(&failOnce{})
+	l.runJob(job.ID)
+	waitFor(t, "the stop", func() bool {
+		info, err := l.tasks.GetTaskInfo(notifications.QueueNotifications, job.ID)
+		return err == nil && info.State == asynq.TaskStateRetry
+	})
+	l.runJob(job.ID)
+	waitFor(t, "the end of the job", func() bool {
+		_, err := l.tasks.GetTaskInfo(notifications.QueueNotifications, job.ID)
+		return errors.Is(err, asynq.ErrTaskNotFound)
+	})
+	if n := len(l.hook.at("/hook", true)); n != 1 {
+		t.Errorf("%d messages", n)
+	}
+}
+
+func TestOneContextHasOneCountWhateverTheHost(t *testing.T) {
+	l := newHeldLab(t)
+	l.webhook("hook", `["*"]`)
+	l.raise(t.Context(), l.d, "", "user_login", "request", 63)
+	l.raise(t.Context(), l.d, "proxy.example", "patch_run_failed", "job", 64)
+	if n := len(l.summaries()); n != 1 {
+		t.Errorf("%d jobs", n)
+	}
+	l.run()
+	if got := fmt.Sprint(counts(l.hook.at("/hook", true))); got != "[7]" {
+		t.Errorf("summaries %s", got)
+	}
+}
+
+func TestRepeatsLeaveOneJob(t *testing.T) {
+	l := newHeldLab(t)
+	l.webhook("hook", `["*"]`)
+	l.exec(l.d, `UPDATE alert_config SET alert_delay_seconds = 300 WHERE alert_type = 'container_stopped'`)
+	l.raise(t.Context(), l.d, "", "user_login", "u", 60)
+	for range 300 {
+		l.raise(t.Context(), l.d, "", "container_stopped", "same", 1)
+	}
+	if n := len(l.summaries()); n != 1 {
+		t.Errorf("%d jobs", n)
+	}
+	l.run()
+	if s := l.hook.at("/hook", true); len(s) != 1 || s[0]["title"] != "At least 1 alert was held back" {
+		t.Errorf("%v", s)
+	}
+}
+
+func TestAPowerfulCredentialStandsOutAboveTheCap(t *testing.T) {
+	l := newHeldLab(t)
+	l.webhook("hook", `["*"]`)
+	l.raise(t.Context(), l.d, "", "user_login", "u", 5070)
+	l.raise(t.Context(), l.d, "", "api_credential_created", "c", 1, "can_start_patching", "can_reboot_hosts")
+	l.run()
+	s := l.hook.at("/hook", true)
+	if len(s) != 1 || s[0]["title"] != "At least 5011 alerts were held back, including 1 new API credential, which can start patching or reboot hosts" {
+		t.Fatalf("%v", s)
+	}
+	if rows := l.heldRows(l.d, "hook"); len(rows) != 1 || !strings.Contains(rows[0], "which can start patching or reboot hosts") {
+		t.Errorf("log: %q", rows)
 	}
 }
 
@@ -421,7 +663,7 @@ func TestTwoServersTakeTheRecordOnce(t *testing.T) {
 			if err != nil {
 				t.Error(err)
 			} else if b != nil {
-				total += b.Total
+				total += b.Summary(notifications.HeldBackPayload{}, "").Metadata["held_back_count"].(int)
 				batches[b.ID] = true
 			}
 		})
@@ -438,11 +680,13 @@ func TestTheSummaryInEveryFormat(t *testing.T) {
 	l.webhook("generic", `["*"]`)
 	l.webhook("hooks/abcdefghijklmnopqrst", `["*"]`)
 	l.destination(l.d, "push", "ntfy", `{"server_url":"`+l.url+`/ntfy","topic":"t"}`, `["*"]`)
-	l.raise(t.Context(), l.d, "", "api_credential_created", "c", 62)
+	l.raise(t.Context(), l.d, "", "api_credential_created", "c", 61)
+	l.raise(t.Context(), l.d, "", "api_credential_created", "strong", 1, "can_start_patching")
+	l.raise(t.Context(), l.d, "", "user_login", "u", 1)
 	l.run()
 
-	const title = "2 alerts were held back, including new API credentials"
-	lines := []string{"Held back: API credential created (2).", "Includes 2 new API credentials: check that you expected each of them.", "arrives as a message of its own."}
+	const title = "3 alerts were held back, including 2 new API credentials, 1 of which can start patching or reboot hosts"
+	lines := []string{"Held back: API credential created (2), User login (1).", "1 of which can start patching or reboot hosts: check that you expected each of them.", "that alert is sent or counted again."}
 	check := func(name, body string) {
 		t.Helper()
 		for _, want := range append([]string{title}, lines...) {
