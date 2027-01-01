@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -439,6 +440,7 @@ func (c *Client) SendPatchOutput(ctx context.Context, patchRunID, stage, output,
 }
 
 // SendPatchFinal sends a terminal patch stage, with the run's restart state when it is known.
+// Nothing else reports how a run ended, so it retries through a server restart until ctx ends.
 func (c *Client) SendPatchFinal(ctx context.Context, patchRunID, stage, output, errorMessage string, rebootRequired *bool) error {
 	body := map[string]interface{}{"stage": stage}
 	if output != "" {
@@ -451,17 +453,23 @@ func (c *Client) SendPatchFinal(ctx context.Context, patchRunID, stage, output, 
 		body["reboot_required"] = *rebootRequired
 	}
 	url := fmt.Sprintf("%s/api/%s/patching/runs/%s/output", c.config.PatchmonServer, c.config.APIVersion, patchRunID)
-	return c.postPatchJSON(ctx, url, body, "patch output")
+	retrying := c.client.Clone().
+		SetRetryCount(60).
+		SetRetryMaxWaitTime(10 * time.Second).
+		AddRetryCondition(func(r *resty.Response, err error) bool {
+			return err != nil || r.StatusCode() == http.StatusTooManyRequests || r.StatusCode() >= 500
+		})
+	return c.postPatchJSON(ctx, retrying, url, body, "patch output")
 }
 
 // SendPatchRunItems reports per-update and per-app results for a patch run.
 func (c *Client) SendPatchRunItems(ctx context.Context, patchRunID string, items []models.PatchRunItem) error {
 	url := fmt.Sprintf("%s/api/%s/patching/runs/%s/items", c.config.PatchmonServer, c.config.APIVersion, patchRunID)
-	return c.postPatchJSON(ctx, url, map[string]interface{}{"items": items}, "patch items")
+	return c.postPatchJSON(ctx, c.client, url, map[string]interface{}{"items": items}, "patch items")
 }
 
-func (c *Client) postPatchJSON(ctx context.Context, url string, body interface{}, what string) error {
-	resp, err := c.client.R().
+func (c *Client) postPatchJSON(ctx context.Context, httpClient *resty.Client, url string, body interface{}, what string) error {
+	resp, err := httpClient.R().
 		SetContext(ctx).
 		SetHeader("Content-Type", "application/json").
 		SetHeader("X-API-ID", c.credentials.APIID).
