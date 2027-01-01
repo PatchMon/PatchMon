@@ -540,7 +540,7 @@ func TestComplianceCountsAndCredentialsOfScans(t *testing.T) {
 		}
 	}
 	name := "robot"
-	if err := compliance.CreateRunningScan(ctx, host, profile, &c.id, &name); err != nil {
+	if _, err := compliance.RecordRunningScans(ctx, host, []string{profile}, &c.id, &name); err != nil {
 		t.Fatal(err)
 	}
 	submit("scheduled")
@@ -559,9 +559,7 @@ func TestComplianceCountsAndCredentialsOfScans(t *testing.T) {
 	ask := func(id, name *string) {
 		t.Helper()
 		time.Sleep(5 * time.Millisecond)
-		if err := compliance.CreateRunningScan(ctx, host, profile, id, name); err != nil {
-			t.Fatal(err)
-		}
+		w.exec(`INSERT INTO compliance_scans (id, host_id, profile_id, started_at, status, api_credential_id, api_credential_name, updated_at) VALUES (gen_random_uuid()::text, $1, $2, NOW() AT TIME ZONE 'UTC', 'running', $3, $4, NOW())`, host, profile, id, name)
 	}
 	for what, c := range map[string]struct {
 		asked       [2]bool

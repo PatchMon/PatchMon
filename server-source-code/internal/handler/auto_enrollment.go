@@ -141,6 +141,7 @@ func (h *AutoEnrollmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
+	req.AllowedHostGroupIDs = withoutEmptyList(req.AllowedHostGroupIDs, req.AllHosts)
 	if req.TokenName == "" || len(req.TokenName) > 255 {
 		Error(w, http.StatusBadRequest, "Token name is required (max 255 characters)")
 		return
@@ -305,6 +306,7 @@ func (h *AutoEnrollmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 			"scopes":             item.Scopes,
 
 			"allowed_host_group_ids": item.AllowedHostGroupIDs,
+			"all_hosts":              item.AllHosts,
 		},
 		"warning": "Save the token_secret now - it cannot be retrieved later!",
 	})
@@ -346,6 +348,7 @@ func (h *AutoEnrollmentHandler) Update(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
+	req.AllowedHostGroupIDs = withoutEmptyList(req.AllowedHostGroupIDs, req.AllHosts)
 	if req.TokenName != nil && (*req.TokenName == "" || len(*req.TokenName) > 255) {
 		Error(w, http.StatusBadRequest, "Token name must be between 1 and 255 characters")
 		return

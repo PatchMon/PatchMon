@@ -619,8 +619,8 @@ func (h *ComplianceScanCleanupHandler) ProcessTask(ctx context.Context, t *asynq
 }
 
 func (h *ComplianceScanCleanupHandler) cleanupDB(ctx context.Context, d *database.DB) error {
-	pgThreshold := pgtime.From(time.Now().Add(-3 * time.Hour))
-	msg := "Scan terminated automatically after running for more than 3 hours"
+	pgThreshold := pgtime.From(time.Now().Add(-store.StaleScanAfter))
+	msg := store.ScanTimedOutMessage
 	scansErr := d.Queries.UpdateStalledComplianceScans(ctx, db.UpdateStalledComplianceScansParams{
 		StartedAt:    pgThreshold,
 		ErrorMessage: &msg,

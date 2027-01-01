@@ -456,7 +456,7 @@ func TestATokenCannotLeaveAStricterPolicyBehind(t *testing.T) {
 							}
 							return
 						}
-						if code != http.StatusForbidden || !strings.Contains(body, tc.refused) || !strings.Contains(body, `"group_name":"strict`) || !kept() {
+						if code != http.StatusForbidden || !strings.Contains(body, tc.refused) || !strings.Contains(body, `"group_name":"strict`) || strings.Contains(body, `"group_deleted":true`) != (way == "deleting the group") || !kept() {
 							t.Errorf("%d %s, want %s", code, body, tc.refused)
 						}
 						f.as("superadmin")

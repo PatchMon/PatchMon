@@ -41,6 +41,14 @@ func groupChoiceProblem(sent *[]string, allHosts bool) error {
 	return nil
 }
 
+// withoutEmptyList drops the empty list that a credential for every host is read with, so that it can be sent back.
+func withoutEmptyList(sent *[]string, allHosts bool) *[]string {
+	if allHosts && sent != nil && len(*sent) == 0 {
+		return nil
+	}
+	return sent
+}
+
 // newGroupLimit checks the host groups of a new credential. nil means every host.
 func (h *AutoEnrollmentHandler) newGroupLimit(w http.ResponseWriter, r *http.Request, integrationType string, sent *[]string, allHosts bool) ([]string, bool) {
 	if integrationType == store.IntegrationTypeAPI {
