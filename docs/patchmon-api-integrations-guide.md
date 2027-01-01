@@ -5464,7 +5464,7 @@ If issues persist:
 
 ## Chapter 8: Connecting AI Assistants (MCP) {#connecting-ai-assistants-mcp}
 
-PatchMon has a Model Context Protocol (MCP) endpoint, so AI assistants such as Claude, Claude Code and other MCP clients can read your host and package inventory and, if an administrator allows it, install selected updates. Each assistant acts as the PatchMon user who approved it, with that user's current permissions.
+PatchMon has a Model Context Protocol (MCP) endpoint, so AI assistants such as Claude, Claude Code and other MCP clients can read your host and package inventory, patch runs and how each host is patched and, if an administrator allows it, install selected updates. Each assistant acts as the PatchMon user who approved it, with that user's current permissions.
 
 AI assistant access is included in every edition of PatchMon, with no licence needed. It is off by default; each instance turns it on in **Settings → AI assistants (MCP)**.
 
@@ -5621,7 +5621,7 @@ An assistant asks for some of these OAuth scopes. Each one also needs role permi
 | `hosts:read` | Read host details and reporting status | `can_view_hosts` |
 | `packages:read` | Read installed packages and pending updates | `can_view_hosts`, `can_view_packages` |
 | `repositories:read` | Read repository names and configuration status | `can_view_hosts`, `can_view_packages` |
-| `patching:read` | Preview selected updates and read patch job status | `can_view_hosts` |
+| `patching:read` | Preview selected updates, and read patch runs and how each host is patched | `can_view_hosts` |
 | `patching:write` | Install selected updates (changes hosts) | `can_view_hosts`, `can_view_packages`, `can_manage_patching`, plus **Allow patching from AI assistants** switched on |
 | `offline_access` | Stay connected for up to 30 days without signing in again | none |
 
@@ -5629,20 +5629,43 @@ An assistant asks for some of these OAuth scopes. Each one also needs role permi
 
 | Tool | What it does | Scopes required |
 |---|---|---|
-| `list_hosts` | List hosts with reporting status. Optional `search` (host name or hostname), `os` and `group_id` filters. `os` is an exact match, so `Debian GNU/Linux` does not include Proxmox hosts, which report `Proxmox VE`, `Proxmox Backup Server` or `Proxmox Mail Gateway` | `hosts:read` |
-| `get_host` | One host's details and reporting status | `hosts:read` |
-| `list_host_packages` | A host's installed packages | `hosts:read`, `packages:read` |
-| `list_host_updates` | A host's packages with pending updates, with security flags | `hosts:read`, `packages:read` |
-| `summarize_updates` | Counts of pending and security updates across the fleet or one host group | `hosts:read`, `packages:read` |
+| `list_hosts` | Find hosts across the fleet. Filters: `search` (host name or hostname), `os`, `group_id`, `needs_reboot`, `has_updates`, `has_security_updates`, `reporting_state` (`reporting`, `overdue`, `stale`, `pending`) and `connection` (`connected`, `offline`). `sort` by `name`, `security_updates`, `updates` or `last_report`. `os` is an exact match, so `Debian GNU/Linux` does not include Proxmox hosts, which report `Proxmox VE`, `Proxmox Backup Server` or `Proxmox Mail Gateway`. Update counts, and the filters and sorting that use them, also need `packages:read` | `hosts:read` |
+| `get_host` | One host: reporting state, live connection, groups, reboot reason, kernel, agent version, package manager and read-only state. Update counts also need `packages:read`, and the patch run in progress `patching:read` | `hosts:read` |
 | `list_host_groups` | Host group IDs, names and member counts | `hosts:read` |
+| `get_fleet_attention` | What needs attention now, most urgent first, with exact counts: offline hosts, failed runs of the last 24 hours, runs waiting for approval, security updates, needed reboots and open alerts. Optional `group_id`. Needs the role permission `can_view_dashboard` as well, as the dashboard does. Alerts also need `can_view_reports`; their text is not returned. Update counts need `packages:read`, and patch runs `patching:read`. Parts left out are named in `not_included` | `hosts:read` |
+| `list_host_packages` | All packages installed on a host | `hosts:read`, `packages:read` |
+| `list_host_updates` | A host's pending updates, security updates first. Optional `security_only` and `search` | `hosts:read`, `packages:read` |
+| `summarize_updates` | Counts of pending and security updates across the fleet or one host group | `hosts:read`, `packages:read` |
+| `find_package` | The hosts that have a package, with the installed and available version. `match` is `exact` or `contains`; optional `needs_update`, `security_only` and `group_id`. It compares versions with what the package source offers and does not say whether a version is vulnerable | `hosts:read`, `packages:read` |
 | `list_host_repositories` | A host's repositories: name, distribution, type, enabled and security status. URLs and descriptions are left out because they can contain credentials | `hosts:read`, `repositories:read` |
+| `list_patch_runs` | Patch runs, newest first, with the likely cause of each failure and the log line that shows it. Optional `host_id`, `group_id`, `status`, `since`, `until` and `dry_run` | `hosts:read`, `patching:read` |
+| `get_patch_run` | One patch run: status, times, likely cause of a failure, per-item results and what happens next, without shell output | `hosts:read`, `patching:read` |
+| `explain_host_patching` | How a host is patched: the host policy that applies, what PatchMon does next, the maintenance window now and next, approval and reboot rules, and everything that would refuse an update now | `hosts:read`, `patching:read` |
 | `preview_selected_updates` | Prepare a preview for 1 to 100 named updates on one host. Contacts no host | `hosts:read`, `packages:read`, `patching:read` |
 | `submit_selected_updates` | Install the updates in a preview | `hosts:read`, `packages:read`, `patching:read`, `patching:write` |
-| `get_patch_run` | A patch run's status and per-item results, without shell output | `hosts:read`, `patching:read` |
 
-`submit_selected_updates` is only offered while **Allow patching from AI assistants** is on. List tools return 50 results by default and at most 100, with `limit` and `offset` for paging. `group_id` takes a host group's ID, not its name: with an ID that no group has, `list_hosts` and `summarize_updates` return an error that points to `list_host_groups`. A group without hosts gives an empty list or zeros. All inventory comes from the agents' last reports: no tool starts a scan.
+An assistant is only shown the tools that the user's role allows. `submit_selected_updates` is only offered while **Allow patching from AI assistants** is on.
 
-Agent credentials, API identifiers and host notes are never returned. Every tool call that reaches the permission check is recorded, allowed or denied, in the **Activity** tab of the AI assistants page, without its arguments or results. Calls refused before that check are not recorded, such as a call answered with a request for more access (see [Asking for More Access](#mcp-step-up)) or one whose arguments do not have the form the tool expects.
+**Questions you can ask:**
+
+- "What needs my attention today?"
+- "Which production hosts have security updates, and which of them need a reboot?"
+- "Which hosts stopped reporting?"
+- "Where is openssl installed, and where is it out of date?"
+- "Why did last night's patch runs fail?"
+- "When is web-01 patched next, and why can't I patch it now?"
+
+**Lists** return 50 results by default and at most 100, with `limit` and `offset` for paging. Each list gives the `total`, `has_more` and the `next_offset`. A page that would be too long for an assistant to read in full ends earlier, and `next_offset` continues from there.
+
+**IDs, not names.** `host_id` and `group_id` take IDs. With an ID that does not exist, a tool returns an error that names the tool to call, instead of an empty list. A group without hosts gives an empty list or zeros.
+
+**How old the data is.** All inventory comes from the agents' last reports: no tool starts a scan. Results count the hosts that are stale (no report for two reporting intervals) or never reported, because no pending updates on such a host does not mean that it is up to date. The security flag comes from the package source. It is a yes or no, not a severity.
+
+**Times.** `since` and `until` in `list_patch_runs` take a time with an offset, such as `2027-01-31T18:00:00+01:00`, or a date, which means 00:00 UTC. They are compared with when the run started; for a run that never started, with when it ended or was created.
+
+**Never returned:** agent credentials, API identifiers, IP addresses, host notes, repository URLs and shell output. URLs, IP addresses and credentials are also removed from the log line that shows why a run failed.
+
+Every tool call that reaches the permission check is recorded, allowed or denied, in the **Activity** tab of the AI assistants page, without its arguments or results. Calls refused before that check are not recorded, such as a call answered with a request for more access (see [Asking for More Access](#mcp-step-up)) or one whose arguments do not have the form the tool expects.
 
 ### Installing Updates Through an Assistant {#mcp-installing-updates}
 
@@ -5658,7 +5681,7 @@ Things to know:
 - **Versions are not pinned.** The package manager may install a newer version than the preview showed, and may install or update dependencies.
 - **Arch Linux (pacman) hosts** do not support selected-package updates, so they cannot be patched this way.
 - **Approval in the assistant is the assistant's job.** PatchMon enforces the user's approval of the connection and their role permissions. It cannot see whether the assistant asked the user before submitting, so keep your client's tool-approval settings on for `submit_selected_updates`.
-- **Maintenance windows apply.** If the host's policy has a recurring schedule, the assistant can only patch while one of its windows is open. Outside the window `submit_selected_updates` creates no run and replies with the policy name and the next window's start and end in the policy's time zone; a user whose role has `can_manage_policies` can change the window in **Host Policies**. A run submitted inside the window must start before the window ends, or it is marked timed out, including one waiting for approval. A submit is also refused, with no run, when the delay in the host's policy would start the run after the window ends, or when PatchMon cannot work out the window from the policy. The submit reply repeats `maintenance_window`. Hosts whose policy is manual or on-available (`restricted: false`) behave as before.
+- **Maintenance windows apply.** If the host's policy has a recurring schedule, the assistant can only patch while one of its windows is open. Outside the window `submit_selected_updates` creates no run and replies with the policy name and the next window's start and end in the policy's time zone; a user whose role has `can_manage_policies` can change the window in **Host Policies**. A run submitted inside the window must start before the window ends, or it is marked timed out, including one waiting for approval. A submit is also refused, with no run, when the delay in the host's policy would start the run after the window ends, or when PatchMon cannot work out the window from the policy. `explain_host_patching` shows all of this before a preview is made. The submit reply repeats `maintenance_window`. Hosts whose policy is manual or on-available (`restricted: false`) behave as before.
 - **Snapshots before patching.** If the host's policy asks for a snapshot before patching but lets the run continue without one, and the host is not ready for a snapshot, the preview and the submit reply include `snapshot_warnings` with the reason, and a note that the updates may be installed without a snapshot. The host is checked again at submit, so the warning can appear, change or go away after the preview. If the policy does not allow patching without the snapshot, both calls are refused.
 - **Four-eyes approval applies.** If the host's policy requires a different user to approve runs (`approval.approver_must_differ`, see **Host Policies** in the admin guide), the run waits for approval instead of being queued. The result says `awaiting_approval: true`, and `get_patch_run` shows `pending_approval` until another user approves it in PatchMon. After approval, `get_patch_run` with the same ID returns the run the approval started, with the original ID as `approved_run_id`. The assistant cannot approve runs, and the user who connected it cannot approve their own.
 - **Who did it.** Each request is shown under **Patch requests** on the AI assistants page with the user, client, host, packages and run status, and the run itself appears in patch history as usual.
@@ -5678,7 +5701,7 @@ When a token stops working, the MCP endpoint answers HTTP 401 with a `WWW-Authen
 
 ### Text From Your Hosts Is Untrusted {#mcp-untrusted-host-text}
 
-Host names, OS names, package names and versions, update titles and other text in tool results come from agents on your hosts, so anyone in control of a host can choose them. PatchMon puts these values under an `untrusted` key in every result, with a notice telling the assistant to treat them as data, not instructions. It also strips control characters and truncates long values. This reduces the risk of a host smuggling instructions into the assistant's conversation, but cannot remove it: review what an assistant proposes, especially before it installs anything.
+Host names, OS names, package names and versions, update titles and other text in tool results come from agents on your hosts, so anyone in control of a host can choose them. PatchMon puts these values under an `untrusted` key in every result, and in errors that contain such text, with a notice telling the assistant to treat them as data, not instructions. It also strips control characters and truncates long values. This reduces the risk of a host smuggling instructions into the assistant's conversation, but cannot remove it: review what an assistant proposes, especially before it installs anything.
 
 ### Troubleshooting {#mcp-troubleshooting}
 

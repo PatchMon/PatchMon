@@ -3,6 +3,7 @@ WITH security AS (
     SELECT hp.host_id, COUNT(*)::int AS updates
     FROM host_packages hp
     WHERE hp.needs_update = true AND hp.is_security_update = true
+      AND (sqlc.arg('group_id')::text = '' OR hp.host_id IN (SELECT g.host_id FROM host_group_memberships g WHERE g.host_group_id = sqlc.arg('group_id')::text))
     GROUP BY hp.host_id
 ),
 down AS (
@@ -21,17 +22,18 @@ down AS (
       )
 )
 SELECT
-    (SELECT COUNT(*) FROM hosts)::int AS total_hosts,
+    (SELECT COUNT(*) FROM hosts h WHERE (sqlc.arg('group_id')::text = '' OR h.id IN (SELECT g.host_id FROM host_group_memberships g WHERE g.host_group_id = sqlc.arg('group_id')::text)))::int AS total_hosts,
     (SELECT COUNT(*) FROM hosts h
         WHERE h.status = 'active'
           AND (h.last_update < sqlc.arg('stale_before')::timestamp OR h.id IN (SELECT host_id FROM down))
           AND NOT (h.api_id = ANY(sqlc.arg('connected_api_ids')::text[]))
+          AND (sqlc.arg('group_id')::text = '' OR h.id IN (SELECT g.host_id FROM host_group_memberships g WHERE g.host_group_id = sqlc.arg('group_id')::text))
     )::int AS offline_hosts,
-    (SELECT COUNT(*) FROM hosts h WHERE h.needs_reboot = true)::int AS reboot_hosts,
-    (SELECT COUNT(*) FROM hosts h WHERE EXISTS (
+    (SELECT COUNT(*) FROM hosts h WHERE h.needs_reboot = true AND (sqlc.arg('group_id')::text = '' OR h.id IN (SELECT g.host_id FROM host_group_memberships g WHERE g.host_group_id = sqlc.arg('group_id')::text)))::int AS reboot_hosts,
+    (SELECT COUNT(*) FROM hosts h WHERE (sqlc.arg('group_id')::text = '' OR h.id IN (SELECT g.host_id FROM host_group_memberships g WHERE g.host_group_id = sqlc.arg('group_id')::text)) AND EXISTS (
         SELECT 1 FROM host_packages hp WHERE hp.host_id = h.id AND hp.needs_update = true
     ))::int AS hosts_needing_updates,
-    (SELECT COUNT(*) FROM hosts h WHERE NOT EXISTS (
+    (SELECT COUNT(*) FROM hosts h WHERE (sqlc.arg('group_id')::text = '' OR h.id IN (SELECT g.host_id FROM host_group_memberships g WHERE g.host_group_id = sqlc.arg('group_id')::text)) AND NOT EXISTS (
         SELECT 1 FROM host_packages hp WHERE hp.host_id = h.id
     ))::int AS hosts_awaiting_data,
     (SELECT COUNT(*) FROM security)::int AS security_hosts,
@@ -60,6 +62,7 @@ LEFT JOIN down d ON d.host_id = h.id
 WHERE h.status = 'active'
   AND (h.last_update < sqlc.arg('stale_before')::timestamp OR d.host_id IS NOT NULL)
   AND NOT (h.api_id = ANY(sqlc.arg('connected_api_ids')::text[]))
+  AND (sqlc.arg('group_id')::text = '' OR h.id IN (SELECT g.host_id FROM host_group_memberships g WHERE g.host_group_id = sqlc.arg('group_id')::text))
 ORDER BY (d.host_id IS NOT NULL) DESC, h.last_update DESC, h.id
 LIMIT sqlc.arg('row_limit');
 
@@ -69,6 +72,7 @@ FROM (
     SELECT hp.host_id, COUNT(*)::int AS security_count
     FROM host_packages hp
     WHERE hp.needs_update = true AND hp.is_security_update = true
+      AND (sqlc.arg('group_id')::text = '' OR hp.host_id IN (SELECT g.host_id FROM host_group_memberships g WHERE g.host_group_id = sqlc.arg('group_id')::text))
     GROUP BY hp.host_id
     ORDER BY security_count DESC, hp.host_id
     LIMIT sqlc.arg('row_limit')
@@ -80,6 +84,7 @@ ORDER BY s.security_count DESC, h.id;
 SELECT id, friendly_name, hostname, reboot_reason
 FROM hosts
 WHERE needs_reboot = true
+  AND (sqlc.arg('group_id')::text = '' OR id IN (SELECT g.host_id FROM host_group_memberships g WHERE g.host_group_id = sqlc.arg('group_id')::text))
 ORDER BY last_update DESC, id
 LIMIT sqlc.arg('row_limit');
 
@@ -99,7 +104,8 @@ SELECT
           )
     )::int AS failed_recent
 FROM patch_runs r
-WHERE r.status IN ('pending_approval', 'failed', 'timed_out', 'agent_disconnected');
+WHERE r.status IN ('pending_approval', 'failed', 'timed_out', 'agent_disconnected')
+  AND (sqlc.arg('group_id')::text = '' OR r.host_id IN (SELECT g.host_id FROM host_group_memberships g WHERE g.host_group_id = sqlc.arg('group_id')::text));
 
 -- name: ListAttentionPendingApprovalRuns :many
 SELECT r.id, r.host_id, h.friendly_name, h.hostname, r.created_at,
@@ -111,6 +117,7 @@ JOIN hosts h ON h.id = r.host_id
 LEFT JOIN users u ON u.id = r.triggered_by_user_id
 WHERE r.status = 'pending_approval'
   AND (r.dispatch_deadline IS NULL OR r.dispatch_deadline > sqlc.arg('now')::timestamp)
+  AND (sqlc.arg('group_id')::text = '' OR r.host_id IN (SELECT g.host_id FROM host_group_memberships g WHERE g.host_group_id = sqlc.arg('group_id')::text))
 ORDER BY r.created_at DESC, r.id
 LIMIT sqlc.arg('row_limit');
 
@@ -126,6 +133,7 @@ WHERE r.status IN ('failed', 'timed_out', 'agent_disconnected')
       WHERE later.host_id = r.host_id AND later.status = 'completed' AND NOT later.dry_run
         AND later.created_at > r.created_at
   )
+  AND (sqlc.arg('group_id')::text = '' OR r.host_id IN (SELECT g.host_id FROM host_group_memberships g WHERE g.host_group_id = sqlc.arg('group_id')::text))
 ORDER BY COALESCE(r.completed_at, r.updated_at) DESC, r.id
 LIMIT sqlc.arg('row_limit');
 
@@ -142,7 +150,8 @@ WHERE a.is_active = true
       WHERE ah.alert_id = a.id
         AND ah.user_id IS NOT NULL
         AND LOWER(ah.action) IN ('acknowledged', 'investigating', 'escalated', 'silenced', 'done', 'resolved')
-  );
+  )
+  AND (sqlc.arg('group_id')::text = '' OR (a.metadata ->> 'host_id') IN (SELECT g.host_id FROM host_group_memberships g WHERE g.host_group_id = sqlc.arg('group_id')::text));
 
 -- name: ListAttentionUnacknowledgedAlerts :many
 SELECT a.id, a.type, LOWER(a.severity)::text AS severity, a.title, a.created_at,
@@ -157,5 +166,6 @@ WHERE a.is_active = true
         AND ah.user_id IS NOT NULL
         AND LOWER(ah.action) IN ('acknowledged', 'investigating', 'escalated', 'silenced', 'done', 'resolved')
   )
+  AND (sqlc.arg('group_id')::text = '' OR (a.metadata ->> 'host_id') IN (SELECT g.host_id FROM host_group_memberships g WHERE g.host_group_id = sqlc.arg('group_id')::text))
 ORDER BY CASE LOWER(a.severity) WHEN 'critical' THEN 2 ELSE 1 END DESC, a.created_at DESC, a.id
 LIMIT sqlc.arg('row_limit');

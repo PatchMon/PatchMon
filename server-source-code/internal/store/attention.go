@@ -98,9 +98,14 @@ type AttentionParams struct {
 	ViewerID        string
 	IncludeHosts    bool
 	IncludeAlerts   bool
-	CanApprove      bool
-	MustDiffer      func(ctx context.Context, hostID string) bool
-	Cap             int
+	// OmitPackages and OmitRuns leave out package counts and patch runs of the included hosts.
+	OmitPackages bool
+	OmitRuns     bool
+	// GroupID limits everything to one host group; empty means all hosts.
+	GroupID    string
+	CanApprove bool
+	MustDiffer func(ctx context.Context, hostID string) bool
+	Cap        int
 }
 
 // AttentionStore builds the dashboard's ranked Needs attention list.
@@ -178,14 +183,14 @@ func (s *AttentionStore) read(ctx context.Context, p AttentionParams) (*Attentio
 	truncated := false
 
 	if p.IncludeAlerts {
-		counts, err := q.CountUnacknowledgedAlerts(ctx)
+		counts, err := q.CountUnacknowledgedAlerts(ctx, p.GroupID)
 		if err != nil {
 			return nil, f, nil, err
 		}
 		out.Summary.UnacknowledgedAlerts = intPtr(int(counts.Unacknowledged))
 		out.Summary.UnacknowledgedCritical = intPtr(int(counts.Critical))
 		out.Summary.UnacknowledgedError = intPtr(int(counts.Error))
-		if f.alerts, err = q.ListAttentionUnacknowledgedAlerts(ctx, attentionAlertRowLimit+1); err != nil {
+		if f.alerts, err = q.ListAttentionUnacknowledgedAlerts(ctx, db.ListAttentionUnacknowledgedAlertsParams{GroupID: p.GroupID, RowLimit: attentionAlertRowLimit + 1}); err != nil {
 			return nil, f, nil, err
 		}
 		f.alerts = capRows(f.alerts, attentionAlertRowLimit, &truncated)
@@ -193,46 +198,53 @@ func (s *AttentionStore) read(ctx context.Context, p AttentionParams) (*Attentio
 
 	if p.IncludeHosts {
 		counts, err := q.CountAttentionHosts(ctx, db.CountAttentionHostsParams{
-			StaleBefore: pgtime.From(p.StaleBefore), ConnectedApiIds: connected, IncludeAlerts: p.IncludeAlerts,
+			StaleBefore: pgtime.From(p.StaleBefore), ConnectedApiIds: connected, IncludeAlerts: p.IncludeAlerts, GroupID: p.GroupID,
 		})
 		if err != nil {
 			return nil, f, nil, err
 		}
 		out.Summary.TotalHosts = intPtr(int(counts.TotalHosts))
 		out.Summary.OfflineHosts = intPtr(int(counts.OfflineHosts))
-		out.Summary.HostsNeedingUpdates = intPtr(int(counts.HostsNeedingUpdates))
-		out.Summary.HostsAwaitingData = intPtr(int(counts.HostsAwaitingData))
 		out.Summary.HostsNeedingReboot = intPtr(int(counts.RebootHosts))
-		out.Summary.HostsWithSecurity = intPtr(int(counts.SecurityHosts))
-		out.Summary.SecurityUpdates = intPtr(int(counts.SecurityUpdates))
+		if !p.OmitPackages {
+			out.Summary.HostsNeedingUpdates = intPtr(int(counts.HostsNeedingUpdates))
+			out.Summary.HostsAwaitingData = intPtr(int(counts.HostsAwaitingData))
+			out.Summary.HostsWithSecurity = intPtr(int(counts.SecurityHosts))
+			out.Summary.SecurityUpdates = intPtr(int(counts.SecurityUpdates))
+		}
 
 		if f.offline, err = q.ListAttentionOfflineHosts(ctx, db.ListAttentionOfflineHostsParams{
-			StaleBefore: pgtime.From(p.StaleBefore), ConnectedApiIds: connected, IncludeAlerts: p.IncludeAlerts, RowLimit: attentionRowLimit + 1,
+			StaleBefore: pgtime.From(p.StaleBefore), ConnectedApiIds: connected, IncludeAlerts: p.IncludeAlerts, GroupID: p.GroupID, RowLimit: attentionRowLimit + 1,
 		}); err != nil {
 			return nil, f, nil, err
 		}
 		f.offline = capRows(f.offline, attentionRowLimit, &truncated)
-		if f.security, err = q.ListAttentionSecurityHosts(ctx, attentionRowLimit+1); err != nil {
-			return nil, f, nil, err
+		if !p.OmitPackages {
+			if f.security, err = q.ListAttentionSecurityHosts(ctx, db.ListAttentionSecurityHostsParams{GroupID: p.GroupID, RowLimit: attentionRowLimit + 1}); err != nil {
+				return nil, f, nil, err
+			}
+			f.security = capRows(f.security, attentionRowLimit, &truncated)
 		}
-		f.security = capRows(f.security, attentionRowLimit, &truncated)
-		if f.reboot, err = q.ListAttentionRebootHosts(ctx, attentionRowLimit+1); err != nil {
+		if f.reboot, err = q.ListAttentionRebootHosts(ctx, db.ListAttentionRebootHostsParams{GroupID: p.GroupID, RowLimit: attentionRowLimit + 1}); err != nil {
 			return nil, f, nil, err
 		}
 		f.reboot = capRows(f.reboot, attentionRowLimit, &truncated)
 
+	}
+
+	if p.IncludeHosts && !p.OmitRuns {
 		now := pgtime.From(p.Now)
-		runs, err := q.CountAttentionRuns(ctx, db.CountAttentionRunsParams{Now: now, FailedSince: pgtime.From(p.FailedSince)})
+		runs, err := q.CountAttentionRuns(ctx, db.CountAttentionRunsParams{Now: now, FailedSince: pgtime.From(p.FailedSince), GroupID: p.GroupID})
 		if err != nil {
 			return nil, f, nil, err
 		}
 		out.Summary.FailedRuns = intPtr(int(runs.FailedRecent))
 		out.Summary.AwaitingApproval = intPtr(int(runs.PendingApproval))
-		if f.failed, err = q.ListAttentionFailedRuns(ctx, db.ListAttentionFailedRunsParams{FailedSince: pgtime.From(p.FailedSince), RowLimit: attentionRowLimit + 1}); err != nil {
+		if f.failed, err = q.ListAttentionFailedRuns(ctx, db.ListAttentionFailedRunsParams{FailedSince: pgtime.From(p.FailedSince), GroupID: p.GroupID, RowLimit: attentionRowLimit + 1}); err != nil {
 			return nil, f, nil, err
 		}
 		f.failed = capRows(f.failed, attentionRowLimit, &truncated)
-		if pending, err = q.ListAttentionPendingApprovalRuns(ctx, db.ListAttentionPendingApprovalRunsParams{Now: now, RowLimit: attentionRowLimit + 1}); err != nil {
+		if pending, err = q.ListAttentionPendingApprovalRuns(ctx, db.ListAttentionPendingApprovalRunsParams{Now: now, GroupID: p.GroupID, RowLimit: attentionRowLimit + 1}); err != nil {
 			return nil, f, nil, err
 		}
 		pending = capRows(pending, attentionRowLimit, &truncated)

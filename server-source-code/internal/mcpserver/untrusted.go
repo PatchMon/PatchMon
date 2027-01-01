@@ -2,6 +2,8 @@ package mcpserver
 
 import (
 	"encoding/json"
+	"net/netip"
+	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -35,6 +37,47 @@ func clean(s string, limit int) string {
 		cut--
 	}
 	return s[:cut] + "…[truncated]"
+}
+
+var (
+	anyURL     = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^\s"'<>]*`)
+	secretPair = regexp.MustCompile(`(?i)\b([a-z0-9_-]*(?:password|passwd|passphrase|token|secret|api[_-]?key|access[_-]?key))(["']?\s*[=:]\s*)("[^"]*"|'[^']*'|\S+)`)
+	authHeader = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[a-z0-9+/=._~-]{8,}`)
+	addressish = regexp.MustCompile(`[0-9A-Za-z:._%\[\]-]+`)
+	dottedQuad = regexp.MustCompile(`\b\d{1,3}(?:\.\d{1,3}){3}\b`)
+)
+
+const (
+	urlRemoved     = "[URL removed]"
+	addressRemoved = "[IP address removed]"
+	secretRemoved  = "[secret removed]"
+)
+
+func cleanLine(s string, limit int) string {
+	s = clean(s, len(s)+utf8.UTFMax*len(s))
+	s = anyURL.ReplaceAllString(s, urlRemoved)
+	s = authHeader.ReplaceAllString(s, "$1 "+secretRemoved)
+	s = secretPair.ReplaceAllString(s, "$1$2"+secretRemoved)
+	s = addressish.ReplaceAllStringFunc(s, func(word string) string {
+		for _, candidate := range []string{strings.TrimRight(word, ".:-"), strings.Trim(word, ".:-[]")} {
+			if _, err := netip.ParseAddr(candidate); err == nil {
+				return addressRemoved
+			}
+			if _, err := netip.ParseAddrPort(candidate); err == nil {
+				return addressRemoved
+			}
+		}
+		return dottedQuad.ReplaceAllString(word, addressRemoved)
+	})
+	return clean(s, limit)
+}
+
+func cleanLinePtr(s *string, limit int) *string {
+	if s == nil || *s == "" {
+		return nil
+	}
+	v := cleanLine(*s, limit)
+	return &v
 }
 
 func cleanPtr(s *string, limit int) *string {

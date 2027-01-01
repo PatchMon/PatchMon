@@ -6932,9 +6932,11 @@ When an assistant asks for access, the approval page lists what it will be able 
 | Read host details and reporting status | `hosts:read` | `can_view_hosts` |
 | Read installed packages and pending updates | `packages:read` | `can_view_hosts` and `can_view_packages` |
 | Read repository names and configuration status | `repositories:read` | `can_view_hosts` and `can_view_packages` |
-| Preview selected updates and read patch job status | `patching:read` | `can_view_hosts` |
+| Preview selected updates, and read patch runs and how each host is patched | `patching:read` | `can_view_hosts` |
 | Install selected updates on hosts using your patching permissions (changes hosts) | `patching:write` | `can_view_hosts`, `can_view_packages` and `can_manage_patching`, and **Allow patching from AI assistants** switched on |
 | Stay connected for up to 30 days without signing in again | `offline_access` | Any user |
+
+Some tools need more than this: the overview of what needs attention also needs `can_view_dashboard`, and its alert counts need `can_view_reports`. An assistant never sees more than the user does in PatchMon.
 
 Role permissions are checked again on every request, so removing a permission from a role takes effect for connected assistants immediately. If an assistant later needs a permission it was not given, for example to install updates after only reading, PatchMon tells it which permission is missing, and an assistant that supports this asks the user to approve again in the browser.
 

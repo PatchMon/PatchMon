@@ -25,6 +25,7 @@ const maxCredentialLength = 512
 
 type Server struct {
 	patching  PatchExecutor
+	sources   sources
 	config    Config
 	db        database.DBProvider
 	log       *slog.Logger

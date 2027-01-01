@@ -178,8 +178,25 @@ func selectedError(e *runRequestError) error {
 	if message == "" {
 		message = "Patch request refused"
 	}
-	return errors.New(message)
+	out := &selectedRefusal{message: message, details: map[string]interface{}{}}
+	for _, k := range []string{"code", "rejected", "hosts"} {
+		if v, ok := e.Body[k]; ok {
+			out.details[k] = v
+		}
+	}
+	return out
 }
+
+// selectedRefusal is a refused selected-package run, with the packages or hosts that caused it.
+type selectedRefusal struct {
+	message string
+	details map[string]interface{}
+}
+
+func (e *selectedRefusal) Error() string { return e.message }
+
+// RefusalDetails returns what caused the refusal. It can hold text from hosts.
+func (e *selectedRefusal) RefusalDetails() map[string]interface{} { return e.details }
 
 type selectedWindow struct {
 	restricted bool

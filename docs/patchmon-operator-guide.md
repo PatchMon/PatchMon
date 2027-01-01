@@ -3288,7 +3288,7 @@ The server needs outbound HTTPS to `CVEAPI_URL`. Agents send their inventory to 
 
 ### 19. AI Assistant Access (MCP)
 
-PatchMon can let AI assistants that speak the Model Context Protocol (MCP), such as Claude and Claude Code, read host and package inventory on behalf of a signed-in user and, if you allow it, install selected updates. The server provides the MCP endpoint at `/mcp` and its own OAuth sign-in for it; no AI model runs inside PatchMon. Connecting clients and the list of tools are covered in the API & Integrations Guide, *Connecting AI Assistants (MCP)*; the settings page and connection management are in the Admin Guide, *AI Assistant Access (MCP)*.
+PatchMon can let AI assistants that speak the Model Context Protocol (MCP), such as Claude and Claude Code, read host and package inventory, patch runs and how hosts are patched on behalf of a signed-in user and, if you allow it, install selected updates. The server provides the MCP endpoint at `/mcp` and its own OAuth sign-in for it; no AI model runs inside PatchMon. Connecting clients and the list of tools are covered in the API & Integrations Guide, *Connecting AI Assistants (MCP)*; the settings page and connection management are in the Admin Guide, *AI Assistant Access (MCP)*.
 
 AI assistant access is included in every edition of PatchMon, with no licence needed. It is off by default: set the variables below, then turn it on for the instance in **Settings → AI assistants (MCP)**.
 

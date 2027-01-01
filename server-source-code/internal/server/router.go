@@ -424,6 +424,11 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	}
 	if mcp != nil {
 		mcp.SetPatchExecutor(patchingHandler)
+		mcp.SetPatchExplainer(handler.NewPatchExplainer(dbProvider, patchingHandler))
+		mcp.SetPolicies(policyResolver)
+		if registry != nil {
+			mcp.SetConnectedAgents(registry)
+		}
 		mcp.SetLicence(func(ctx context.Context) bool { return lic.Has(ctx, mcpserver.ModuleKey) == license.ModuleActive })
 		mcp.SetMultiContext(poolCache != nil)
 		browserAuth := chi.Chain(middleware.AuthWithSessionCheck(cfg, store.NewSessionsStore(dbProvider), cfgResolver, log), middleware.ClientScope(clientscope.Installed(), normalDB)).Handler

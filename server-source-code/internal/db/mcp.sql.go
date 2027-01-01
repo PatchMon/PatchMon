@@ -65,6 +65,190 @@ func (q *Queries) ConsumeMCPOAuthConsent(ctx context.Context, arg ConsumeMCPOAut
 	return request_query, err
 }
 
+const countMCPHostGroups = `-- name: CountMCPHostGroups :one
+SELECT count(*)::int FROM host_groups
+`
+
+func (q *Queries) CountMCPHostGroups(ctx context.Context) (int32, error) {
+	row := q.db.QueryRow(ctx, countMCPHostGroups)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const countMCPHostPackages = `-- name: CountMCPHostPackages :one
+SELECT count(*)::int AS total, (count(*) FILTER (WHERE hp.needs_update AND hp.is_security_update))::int AS security
+FROM host_packages hp JOIN packages p ON p.id = hp.package_id
+WHERE hp.host_id = $1 AND (NOT $2::boolean OR hp.needs_update)
+  AND (NOT $3::boolean OR (hp.needs_update AND hp.is_security_update))
+  AND ($4::text = '' OR p.name ILIKE '%' || $4::text || '%')
+`
+
+type CountMCPHostPackagesParams struct {
+	HostID       string `json:"host_id"`
+	UpdatesOnly  bool   `json:"updates_only"`
+	SecurityOnly bool   `json:"security_only"`
+	Search       string `json:"search"`
+}
+
+type CountMCPHostPackagesRow struct {
+	Total    int32 `json:"total"`
+	Security int32 `json:"security"`
+}
+
+func (q *Queries) CountMCPHostPackages(ctx context.Context, arg CountMCPHostPackagesParams) (CountMCPHostPackagesRow, error) {
+	row := q.db.QueryRow(ctx, countMCPHostPackages,
+		arg.HostID,
+		arg.UpdatesOnly,
+		arg.SecurityOnly,
+		arg.Search,
+	)
+	var i CountMCPHostPackagesRow
+	err := row.Scan(&i.Total, &i.Security)
+	return i, err
+}
+
+const countMCPHostRepositories = `-- name: CountMCPHostRepositories :one
+SELECT count(*)::int FROM host_repositories WHERE host_id = $1
+`
+
+func (q *Queries) CountMCPHostRepositories(ctx context.Context, hostID string) (int32, error) {
+	row := q.db.QueryRow(ctx, countMCPHostRepositories, hostID)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const countMCPHosts = `-- name: CountMCPHosts :one
+SELECT count(*)::int AS total,
+    (count(*) FILTER (WHERE h.status = 'pending'))::int AS never_reported,
+    (count(*) FILTER (WHERE h.status <> 'pending' AND h.last_update < $1::timestamp))::int AS stale
+FROM hosts h
+WHERE ($2::text = '' OR h.friendly_name ILIKE '%' || $2::text || '%' OR h.hostname ILIKE '%' || $2::text || '%')
+  AND ($3::text = '' OR h.os_type = $3::text)
+  AND ($4::text = '' OR EXISTS (SELECT 1 FROM host_group_memberships g WHERE g.host_id = h.id AND g.host_group_id = $4::text))
+  AND ($5::boolean IS NULL OR COALESCE(h.needs_reboot, false) = $5::boolean)
+  AND ($6::boolean IS NULL OR (h.api_id = ANY($7::text[])) = $6::boolean)
+  AND ($8::text = '' OR $8::text = CASE
+        WHEN h.status = 'pending' THEN 'pending'
+        WHEN h.last_update < $1::timestamp THEN 'stale'
+        WHEN h.last_update < $9::timestamp THEN 'overdue'
+        ELSE 'reporting' END)
+  AND ($10::boolean IS NULL
+        OR (h.id IN (SELECT u.host_id FROM host_packages u WHERE u.needs_update)) = $10::boolean)
+  AND ($11::boolean IS NULL
+        OR (h.id IN (SELECT u.host_id FROM host_packages u WHERE u.needs_update AND u.is_security_update)) = $11::boolean)
+`
+
+type CountMCPHostsParams struct {
+	StaleBefore        pgtype.Timestamp `json:"stale_before"`
+	Search             string           `json:"search"`
+	OsType             string           `json:"os_type"`
+	GroupID            string           `json:"group_id"`
+	NeedsReboot        *bool            `json:"needs_reboot"`
+	Connected          *bool            `json:"connected"`
+	ConnectedApiIds    []string         `json:"connected_api_ids"`
+	ReportingState     string           `json:"reporting_state"`
+	OverdueBefore      pgtype.Timestamp `json:"overdue_before"`
+	HasUpdates         *bool            `json:"has_updates"`
+	HasSecurityUpdates *bool            `json:"has_security_updates"`
+}
+
+type CountMCPHostsRow struct {
+	Total         int32 `json:"total"`
+	NeverReported int32 `json:"never_reported"`
+	Stale         int32 `json:"stale"`
+}
+
+func (q *Queries) CountMCPHosts(ctx context.Context, arg CountMCPHostsParams) (CountMCPHostsRow, error) {
+	row := q.db.QueryRow(ctx, countMCPHosts,
+		arg.StaleBefore,
+		arg.Search,
+		arg.OsType,
+		arg.GroupID,
+		arg.NeedsReboot,
+		arg.Connected,
+		arg.ConnectedApiIds,
+		arg.ReportingState,
+		arg.OverdueBefore,
+		arg.HasUpdates,
+		arg.HasSecurityUpdates,
+	)
+	var i CountMCPHostsRow
+	err := row.Scan(&i.Total, &i.NeverReported, &i.Stale)
+	return i, err
+}
+
+const countMCPPackageHosts = `-- name: CountMCPPackageHosts :one
+SELECT count(*)::int AS total, count(DISTINCT hp.host_id)::int AS hosts,
+    (count(DISTINCT hp.host_id) FILTER (WHERE h.last_update < $1::timestamp))::int AS stale
+FROM host_packages hp JOIN hosts h ON h.id = hp.host_id
+WHERE hp.package_id = ANY($2::text[])
+  AND ($3::boolean IS NULL OR hp.needs_update = $3::boolean)
+  AND (NOT $4::boolean OR (hp.needs_update AND hp.is_security_update))
+  AND ($5::text = '' OR EXISTS (SELECT 1 FROM host_group_memberships g WHERE g.host_id = hp.host_id AND g.host_group_id = $5::text))
+`
+
+type CountMCPPackageHostsParams struct {
+	StaleBefore  pgtype.Timestamp `json:"stale_before"`
+	PackageIds   []string         `json:"package_ids"`
+	NeedsUpdate  *bool            `json:"needs_update"`
+	SecurityOnly bool             `json:"security_only"`
+	GroupID      string           `json:"group_id"`
+}
+
+type CountMCPPackageHostsRow struct {
+	Total int32 `json:"total"`
+	Hosts int32 `json:"hosts"`
+	Stale int32 `json:"stale"`
+}
+
+func (q *Queries) CountMCPPackageHosts(ctx context.Context, arg CountMCPPackageHostsParams) (CountMCPPackageHostsRow, error) {
+	row := q.db.QueryRow(ctx, countMCPPackageHosts,
+		arg.StaleBefore,
+		arg.PackageIds,
+		arg.NeedsUpdate,
+		arg.SecurityOnly,
+		arg.GroupID,
+	)
+	var i CountMCPPackageHostsRow
+	err := row.Scan(&i.Total, &i.Hosts, &i.Stale)
+	return i, err
+}
+
+const countMCPPatchRuns = `-- name: CountMCPPatchRuns :one
+SELECT count(*)::int FROM patch_runs r
+WHERE ($1::text = '' OR r.host_id = $1::text)
+  AND ($2::text = '' OR EXISTS (SELECT 1 FROM host_group_memberships g WHERE g.host_id = r.host_id AND g.host_group_id = $2::text))
+  AND (COALESCE(cardinality($3::text[]), 0) = 0 OR r.status = ANY($3::text[]))
+  AND ($4::boolean IS NULL OR r.dry_run = $4::boolean)
+  AND ($5::timestamp IS NULL OR COALESCE(r.started_at, r.completed_at, r.created_at) >= $5::timestamp)
+  AND ($6::timestamp IS NULL OR COALESCE(r.started_at, r.completed_at, r.created_at) < $6::timestamp)
+`
+
+type CountMCPPatchRunsParams struct {
+	HostID   string           `json:"host_id"`
+	GroupID  string           `json:"group_id"`
+	Statuses []string         `json:"statuses"`
+	DryRun   *bool            `json:"dry_run"`
+	Since    pgtype.Timestamp `json:"since"`
+	Until    pgtype.Timestamp `json:"until"`
+}
+
+func (q *Queries) CountMCPPatchRuns(ctx context.Context, arg CountMCPPatchRunsParams) (int32, error) {
+	row := q.db.QueryRow(ctx, countMCPPatchRuns,
+		arg.HostID,
+		arg.GroupID,
+		arg.Statuses,
+		arg.DryRun,
+		arg.Since,
+		arg.Until,
+	)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const deactivateMCPOAuthGrantAccess = `-- name: DeactivateMCPOAuthGrantAccess :exec
 UPDATE mcp_oauth_sessions SET active = false WHERE kind = 'access' AND grant_id = $1 AND active
 `
@@ -132,6 +316,59 @@ WHERE updated_at < now() - interval '30 days' AND (state IN ('submitted', 'faile
 func (q *Queries) DeleteOldMCPPatchRequests(ctx context.Context) error {
 	_, err := q.db.Exec(ctx, deleteOldMCPPatchRequests)
 	return err
+}
+
+const findMCPPackage = `-- name: FindMCPPackage :many
+SELECT id FROM packages WHERE name = $1::text
+`
+
+func (q *Queries) FindMCPPackage(ctx context.Context, name string) ([]string, error) {
+	rows, err := q.db.Query(ctx, findMCPPackage, name)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const findMCPPackages = `-- name: FindMCPPackages :many
+SELECT id FROM packages WHERE name ILIKE '%' || $1::text || '%' LIMIT $2
+`
+
+type FindMCPPackagesParams struct {
+	Search string `json:"search"`
+	Lim    int32  `json:"lim"`
+}
+
+func (q *Queries) FindMCPPackages(ctx context.Context, arg FindMCPPackagesParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, findMCPPackages, arg.Search, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const finishMCPPatchRequest = `-- name: FinishMCPPatchRequest :exec
@@ -499,6 +736,55 @@ func (q *Queries) InvalidateMCPOAuthCode(ctx context.Context, signature string) 
 	return result.RowsAffected(), nil
 }
 
+const listMCPGroupsOfHosts = `-- name: ListMCPGroupsOfHosts :many
+SELECT t.host_id, t.id, t.name, t.total FROM (
+    SELECT m.host_id, g.id, g.name,
+        row_number() OVER (PARTITION BY m.host_id ORDER BY g.name, g.id) AS position,
+        (count(*) OVER (PARTITION BY m.host_id))::int AS total
+    FROM host_group_memberships m JOIN host_groups g ON g.id = m.host_group_id
+    WHERE m.host_id = ANY($1::text[])
+) t
+WHERE t.position <= $2::int
+ORDER BY t.host_id, t.position
+`
+
+type ListMCPGroupsOfHostsParams struct {
+	HostIds []string `json:"host_ids"`
+	PerHost int32    `json:"per_host"`
+}
+
+type ListMCPGroupsOfHostsRow struct {
+	HostID string `json:"host_id"`
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Total  int32  `json:"total"`
+}
+
+func (q *Queries) ListMCPGroupsOfHosts(ctx context.Context, arg ListMCPGroupsOfHostsParams) ([]ListMCPGroupsOfHostsRow, error) {
+	rows, err := q.db.Query(ctx, listMCPGroupsOfHosts, arg.HostIds, arg.PerHost)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListMCPGroupsOfHostsRow
+	for rows.Next() {
+		var i ListMCPGroupsOfHostsRow
+		if err := rows.Scan(
+			&i.HostID,
+			&i.ID,
+			&i.Name,
+			&i.Total,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listMCPHostGroups = `-- name: ListMCPHostGroups :many
 SELECT g.id, g.name, count(m.host_id) AS hosts FROM host_groups g
 LEFT JOIN host_group_memberships m ON m.host_group_id = g.id
@@ -540,14 +826,18 @@ const listMCPHostPackages = `-- name: ListMCPHostPackages :many
 SELECT p.name, hp.current_version, hp.available_version, hp.needs_update, hp.is_security_update, hp.last_checked
 FROM host_packages hp JOIN packages p ON p.id = hp.package_id
 WHERE hp.host_id = $1 AND (NOT $2::boolean OR hp.needs_update)
-ORDER BY p.name, hp.id LIMIT $4 OFFSET $3
+  AND (NOT $3::boolean OR (hp.needs_update AND hp.is_security_update))
+  AND ($4::text = '' OR p.name ILIKE '%' || $4::text || '%')
+ORDER BY ($2::boolean AND hp.is_security_update) DESC, p.name, hp.id LIMIT $6 OFFSET $5
 `
 
 type ListMCPHostPackagesParams struct {
-	HostID      string `json:"host_id"`
-	UpdatesOnly bool   `json:"updates_only"`
-	Off         int32  `json:"off"`
-	Lim         int32  `json:"lim"`
+	HostID       string `json:"host_id"`
+	UpdatesOnly  bool   `json:"updates_only"`
+	SecurityOnly bool   `json:"security_only"`
+	Search       string `json:"search"`
+	Off          int32  `json:"off"`
+	Lim          int32  `json:"lim"`
 }
 
 type ListMCPHostPackagesRow struct {
@@ -563,6 +853,8 @@ func (q *Queries) ListMCPHostPackages(ctx context.Context, arg ListMCPHostPackag
 	rows, err := q.db.Query(ctx, listMCPHostPackages,
 		arg.HostID,
 		arg.UpdatesOnly,
+		arg.SecurityOnly,
+		arg.Search,
 		arg.Off,
 		arg.Lim,
 	)
@@ -642,36 +934,96 @@ func (q *Queries) ListMCPHostRepositories(ctx context.Context, arg ListMCPHostRe
 }
 
 const listMCPHosts = `-- name: ListMCPHosts :many
-SELECT h.id, h.friendly_name, h.hostname, h.os_type, h.os_version, h.last_update, h.status FROM hosts h
-WHERE ($1::text = '' OR h.friendly_name ILIKE '%' || $1::text || '%' OR h.hostname ILIKE '%' || $1::text || '%')
-  AND ($2::text = '' OR h.os_type = $2::text)
-  AND ($3::text = '' OR EXISTS (SELECT 1 FROM host_group_memberships g WHERE g.host_id = h.id AND g.host_group_id = $3::text))
-ORDER BY h.friendly_name, h.id LIMIT $5 OFFSET $4
+WITH counts AS (
+    SELECT hp.host_id, count(*) AS updates, count(*) FILTER (WHERE hp.is_security_update) AS security
+    FROM host_packages hp
+    WHERE hp.needs_update AND $3::text IN ('updates', 'security_updates')
+    GROUP BY hp.host_id
+), page AS (
+    SELECT h.id, h.friendly_name, h.hostname, h.os_type, h.os_version, h.last_update, h.status, h.api_id,
+        COALESCE(h.needs_reboot, false)::boolean AS needs_reboot,
+        row_number() OVER (ORDER BY
+            CASE $3::text WHEN 'updates' THEN COALESCE(c.updates, 0) WHEN 'security_updates' THEN COALESCE(c.security, 0) END DESC,
+            CASE WHEN $3::text = 'last_report' THEN h.last_update END,
+            h.friendly_name, h.id) AS position
+    FROM hosts h LEFT JOIN counts c ON c.host_id = h.id
+    WHERE ($4::text = '' OR h.friendly_name ILIKE '%' || $4::text || '%' OR h.hostname ILIKE '%' || $4::text || '%')
+      AND ($5::text = '' OR h.os_type = $5::text)
+      AND ($6::text = '' OR EXISTS (SELECT 1 FROM host_group_memberships g WHERE g.host_id = h.id AND g.host_group_id = $6::text))
+      AND ($7::boolean IS NULL OR COALESCE(h.needs_reboot, false) = $7::boolean)
+      AND ($8::boolean IS NULL OR (h.api_id = ANY($1::text[])) = $8::boolean)
+      AND ($9::text = '' OR $9::text = CASE
+            WHEN h.status = 'pending' THEN 'pending'
+            WHEN h.last_update < $10::timestamp THEN 'stale'
+            WHEN h.last_update < $11::timestamp THEN 'overdue'
+            ELSE 'reporting' END)
+      AND ($12::boolean IS NULL
+            OR (h.id IN (SELECT u.host_id FROM host_packages u WHERE u.needs_update)) = $12::boolean)
+      AND ($13::boolean IS NULL
+            OR (h.id IN (SELECT u.host_id FROM host_packages u WHERE u.needs_update AND u.is_security_update)) = $13::boolean)
+    ORDER BY position LIMIT $15 OFFSET $14
+)
+SELECT p.id, p.friendly_name, p.hostname, p.os_type, p.os_version, p.last_update, p.status, p.needs_reboot,
+    (p.api_id = ANY($1::text[]))::boolean AS is_connected,
+    ($2::boolean AND EXISTS (SELECT 1 FROM host_packages hp WHERE hp.host_id = p.id))::boolean AS has_package_data,
+    COALESCE(n.updates, 0)::int AS updates, COALESCE(n.security, 0)::int AS security_updates
+FROM page p
+LEFT JOIN LATERAL (
+    SELECT count(*) AS updates, count(*) FILTER (WHERE hp.is_security_update) AS security
+    FROM host_packages hp WHERE $2::boolean AND hp.host_id = p.id AND hp.needs_update
+) n ON true
+ORDER BY p.position
 `
 
 type ListMCPHostsParams struct {
-	Search  string `json:"search"`
-	OsType  string `json:"os_type"`
-	GroupID string `json:"group_id"`
-	Off     int32  `json:"off"`
-	Lim     int32  `json:"lim"`
+	ConnectedApiIds    []string         `json:"connected_api_ids"`
+	WithPackages       bool             `json:"with_packages"`
+	SortKey            string           `json:"sort_key"`
+	Search             string           `json:"search"`
+	OsType             string           `json:"os_type"`
+	GroupID            string           `json:"group_id"`
+	NeedsReboot        *bool            `json:"needs_reboot"`
+	Connected          *bool            `json:"connected"`
+	ReportingState     string           `json:"reporting_state"`
+	StaleBefore        pgtype.Timestamp `json:"stale_before"`
+	OverdueBefore      pgtype.Timestamp `json:"overdue_before"`
+	HasUpdates         *bool            `json:"has_updates"`
+	HasSecurityUpdates *bool            `json:"has_security_updates"`
+	Off                int32            `json:"off"`
+	Lim                int32            `json:"lim"`
 }
 
 type ListMCPHostsRow struct {
-	ID           string           `json:"id"`
-	FriendlyName string           `json:"friendly_name"`
-	Hostname     *string          `json:"hostname"`
-	OsType       string           `json:"os_type"`
-	OsVersion    string           `json:"os_version"`
-	LastUpdate   pgtype.Timestamp `json:"last_update"`
-	Status       string           `json:"status"`
+	ID              string           `json:"id"`
+	FriendlyName    string           `json:"friendly_name"`
+	Hostname        *string          `json:"hostname"`
+	OsType          string           `json:"os_type"`
+	OsVersion       string           `json:"os_version"`
+	LastUpdate      pgtype.Timestamp `json:"last_update"`
+	Status          string           `json:"status"`
+	NeedsReboot     bool             `json:"needs_reboot"`
+	IsConnected     bool             `json:"is_connected"`
+	HasPackageData  bool             `json:"has_package_data"`
+	Updates         int32            `json:"updates"`
+	SecurityUpdates int32            `json:"security_updates"`
 }
 
+// Keep the filters of ListMCPHosts and CountMCPHosts the same.
 func (q *Queries) ListMCPHosts(ctx context.Context, arg ListMCPHostsParams) ([]ListMCPHostsRow, error) {
 	rows, err := q.db.Query(ctx, listMCPHosts,
+		arg.ConnectedApiIds,
+		arg.WithPackages,
+		arg.SortKey,
 		arg.Search,
 		arg.OsType,
 		arg.GroupID,
+		arg.NeedsReboot,
+		arg.Connected,
+		arg.ReportingState,
+		arg.StaleBefore,
+		arg.OverdueBefore,
+		arg.HasUpdates,
+		arg.HasSecurityUpdates,
 		arg.Off,
 		arg.Lim,
 	)
@@ -690,6 +1042,185 @@ func (q *Queries) ListMCPHosts(ctx context.Context, arg ListMCPHostsParams) ([]L
 			&i.OsVersion,
 			&i.LastUpdate,
 			&i.Status,
+			&i.NeedsReboot,
+			&i.IsConnected,
+			&i.HasPackageData,
+			&i.Updates,
+			&i.SecurityUpdates,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listMCPPackageHosts = `-- name: ListMCPPackageHosts :many
+SELECT h.id, h.friendly_name, h.hostname, h.os_type, h.os_version, h.last_update, h.status,
+    p.name, hp.current_version, hp.available_version, hp.needs_update, hp.is_security_update
+FROM host_packages hp JOIN hosts h ON h.id = hp.host_id JOIN packages p ON p.id = hp.package_id
+WHERE hp.package_id = ANY($1::text[])
+  AND ($2::boolean IS NULL OR hp.needs_update = $2::boolean)
+  AND (NOT $3::boolean OR (hp.needs_update AND hp.is_security_update))
+  AND ($4::text = '' OR EXISTS (SELECT 1 FROM host_group_memberships g WHERE g.host_id = hp.host_id AND g.host_group_id = $4::text))
+ORDER BY h.friendly_name, h.id, p.name LIMIT $6 OFFSET $5
+`
+
+type ListMCPPackageHostsParams struct {
+	PackageIds   []string `json:"package_ids"`
+	NeedsUpdate  *bool    `json:"needs_update"`
+	SecurityOnly bool     `json:"security_only"`
+	GroupID      string   `json:"group_id"`
+	Off          int32    `json:"off"`
+	Lim          int32    `json:"lim"`
+}
+
+type ListMCPPackageHostsRow struct {
+	ID               string           `json:"id"`
+	FriendlyName     string           `json:"friendly_name"`
+	Hostname         *string          `json:"hostname"`
+	OsType           string           `json:"os_type"`
+	OsVersion        string           `json:"os_version"`
+	LastUpdate       pgtype.Timestamp `json:"last_update"`
+	Status           string           `json:"status"`
+	Name             string           `json:"name"`
+	CurrentVersion   string           `json:"current_version"`
+	AvailableVersion *string          `json:"available_version"`
+	NeedsUpdate      bool             `json:"needs_update"`
+	IsSecurityUpdate bool             `json:"is_security_update"`
+}
+
+func (q *Queries) ListMCPPackageHosts(ctx context.Context, arg ListMCPPackageHostsParams) ([]ListMCPPackageHostsRow, error) {
+	rows, err := q.db.Query(ctx, listMCPPackageHosts,
+		arg.PackageIds,
+		arg.NeedsUpdate,
+		arg.SecurityOnly,
+		arg.GroupID,
+		arg.Off,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListMCPPackageHostsRow
+	for rows.Next() {
+		var i ListMCPPackageHostsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.FriendlyName,
+			&i.Hostname,
+			&i.OsType,
+			&i.OsVersion,
+			&i.LastUpdate,
+			&i.Status,
+			&i.Name,
+			&i.CurrentVersion,
+			&i.AvailableVersion,
+			&i.NeedsUpdate,
+			&i.IsSecurityUpdate,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listMCPPatchRuns = `-- name: ListMCPPatchRuns :many
+WITH page AS (
+    SELECT r.id, COALESCE(r.started_at, r.completed_at, r.created_at) AS at FROM patch_runs r
+    WHERE ($1::text = '' OR r.host_id = $1::text)
+      AND ($2::text = '' OR EXISTS (SELECT 1 FROM host_group_memberships g WHERE g.host_id = r.host_id AND g.host_group_id = $2::text))
+      AND (COALESCE(cardinality($3::text[]), 0) = 0 OR r.status = ANY($3::text[]))
+      AND ($4::boolean IS NULL OR r.dry_run = $4::boolean)
+      AND ($5::timestamp IS NULL OR COALESCE(r.started_at, r.completed_at, r.created_at) >= $5::timestamp)
+      AND ($6::timestamp IS NULL OR COALESCE(r.started_at, r.completed_at, r.created_at) < $6::timestamp)
+    ORDER BY at DESC, r.id LIMIT $8 OFFSET $7
+)
+SELECT r.id, r.host_id, h.friendly_name, h.hostname, r.patch_type, r.status, r.dry_run, r.created_at, r.scheduled_at, r.started_at, r.completed_at,
+    r.reboot_required, r.failure_cause, r.failure_evidence,
+    COALESCE(ru.username, r.requested_by_username_snapshot, '')::text AS requested_by, COALESCE(au.username, '')::text AS approved_by
+FROM page p
+JOIN patch_runs r ON r.id = p.id
+JOIN hosts h ON h.id = r.host_id
+LEFT JOIN users ru ON ru.id = r.triggered_by_user_id
+LEFT JOIN users au ON au.id = r.approved_by_user_id
+ORDER BY p.at DESC, r.id
+`
+
+type ListMCPPatchRunsParams struct {
+	HostID   string           `json:"host_id"`
+	GroupID  string           `json:"group_id"`
+	Statuses []string         `json:"statuses"`
+	DryRun   *bool            `json:"dry_run"`
+	Since    pgtype.Timestamp `json:"since"`
+	Until    pgtype.Timestamp `json:"until"`
+	Off      int32            `json:"off"`
+	Lim      int32            `json:"lim"`
+}
+
+type ListMCPPatchRunsRow struct {
+	ID              string           `json:"id"`
+	HostID          string           `json:"host_id"`
+	FriendlyName    string           `json:"friendly_name"`
+	Hostname        *string          `json:"hostname"`
+	PatchType       string           `json:"patch_type"`
+	Status          string           `json:"status"`
+	DryRun          bool             `json:"dry_run"`
+	CreatedAt       pgtype.Timestamp `json:"created_at"`
+	ScheduledAt     pgtype.Timestamp `json:"scheduled_at"`
+	StartedAt       pgtype.Timestamp `json:"started_at"`
+	CompletedAt     pgtype.Timestamp `json:"completed_at"`
+	RebootRequired  *bool            `json:"reboot_required"`
+	FailureCause    *string          `json:"failure_cause"`
+	FailureEvidence *string          `json:"failure_evidence"`
+	RequestedBy     string           `json:"requested_by"`
+	ApprovedBy      string           `json:"approved_by"`
+}
+
+// No MCP query reads patch_runs.shell_output or error_message: both can hold raw output.
+func (q *Queries) ListMCPPatchRuns(ctx context.Context, arg ListMCPPatchRunsParams) ([]ListMCPPatchRunsRow, error) {
+	rows, err := q.db.Query(ctx, listMCPPatchRuns,
+		arg.HostID,
+		arg.GroupID,
+		arg.Statuses,
+		arg.DryRun,
+		arg.Since,
+		arg.Until,
+		arg.Off,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListMCPPatchRunsRow
+	for rows.Next() {
+		var i ListMCPPatchRunsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.HostID,
+			&i.FriendlyName,
+			&i.Hostname,
+			&i.PatchType,
+			&i.Status,
+			&i.DryRun,
+			&i.CreatedAt,
+			&i.ScheduledAt,
+			&i.StartedAt,
+			&i.CompletedAt,
+			&i.RebootRequired,
+			&i.FailureCause,
+			&i.FailureEvidence,
+			&i.RequestedBy,
+			&i.ApprovedBy,
 		); err != nil {
 			return nil, err
 		}

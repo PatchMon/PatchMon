@@ -64,9 +64,9 @@ func TestPackageInventoryFilteringAndPagination(t *testing.T) {
 		want          []string
 	}{
 		{"all packages", "list_host_packages", 0, 0, []string{"a-current", "b-update", "c-security"}},
-		{"pending only", "list_host_updates", 0, 0, []string{"b-update", "c-security"}},
+		{"pending only", "list_host_updates", 0, 0, []string{"c-security", "b-update"}},
 		{"inventory page", "list_host_packages", 1, 1, []string{"b-update"}},
-		{"updates page", "list_host_updates", 1, 1, []string{"c-security"}},
+		{"updates page", "list_host_updates", 1, 1, []string{"b-update"}},
 		{"past last page", "list_host_updates", 1, 2, []string{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

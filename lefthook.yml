@@ -27,7 +27,7 @@ pre-commit:
       fail_text: "Server checks failed (fmt-check, vet, lint, or test). Fix in server-source-code/ and try again."
       skip:
         - merge
-        - run: git diff --cached --quiet -- :/server-source-code :/docker/backend.docker-entrypoint.sh :/tools/intune :/lefthook.yml
+        - run: git diff --cached --quiet -- :/server-source-code :/docker/backend.docker-entrypoint.sh :/tools/intune :/docs/patchmon-api-integrations-guide.md :/lefthook.yml
 
     agent-check:
       run: |

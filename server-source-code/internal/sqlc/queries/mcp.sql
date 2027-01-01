@@ -115,12 +115,78 @@ WHERE id = $1 AND (state = 'submitting'
 -- name: RecordMCPPatchRequestBeforeRun :execrows
 UPDATE mcp_patch_requests SET result = $2 WHERE id = $1 AND state = 'submitting';
 
+-- Keep the filters of ListMCPHosts and CountMCPHosts the same.
 -- name: ListMCPHosts :many
-SELECT h.id, h.friendly_name, h.hostname, h.os_type, h.os_version, h.last_update, h.status FROM hosts h
+WITH counts AS (
+    SELECT hp.host_id, count(*) AS updates, count(*) FILTER (WHERE hp.is_security_update) AS security
+    FROM host_packages hp
+    WHERE hp.needs_update AND @sort_key::text IN ('updates', 'security_updates')
+    GROUP BY hp.host_id
+), page AS (
+    SELECT h.id, h.friendly_name, h.hostname, h.os_type, h.os_version, h.last_update, h.status, h.api_id,
+        COALESCE(h.needs_reboot, false)::boolean AS needs_reboot,
+        row_number() OVER (ORDER BY
+            CASE @sort_key::text WHEN 'updates' THEN COALESCE(c.updates, 0) WHEN 'security_updates' THEN COALESCE(c.security, 0) END DESC,
+            CASE WHEN @sort_key::text = 'last_report' THEN h.last_update END,
+            h.friendly_name, h.id) AS position
+    FROM hosts h LEFT JOIN counts c ON c.host_id = h.id
+    WHERE (@search::text = '' OR h.friendly_name ILIKE '%' || @search::text || '%' OR h.hostname ILIKE '%' || @search::text || '%')
+      AND (@os_type::text = '' OR h.os_type = @os_type::text)
+      AND (@group_id::text = '' OR EXISTS (SELECT 1 FROM host_group_memberships g WHERE g.host_id = h.id AND g.host_group_id = @group_id::text))
+      AND (sqlc.narg('needs_reboot')::boolean IS NULL OR COALESCE(h.needs_reboot, false) = sqlc.narg('needs_reboot')::boolean)
+      AND (sqlc.narg('connected')::boolean IS NULL OR (h.api_id = ANY(@connected_api_ids::text[])) = sqlc.narg('connected')::boolean)
+      AND (@reporting_state::text = '' OR @reporting_state::text = CASE
+            WHEN h.status = 'pending' THEN 'pending'
+            WHEN h.last_update < @stale_before::timestamp THEN 'stale'
+            WHEN h.last_update < @overdue_before::timestamp THEN 'overdue'
+            ELSE 'reporting' END)
+      AND (sqlc.narg('has_updates')::boolean IS NULL
+            OR (h.id IN (SELECT u.host_id FROM host_packages u WHERE u.needs_update)) = sqlc.narg('has_updates')::boolean)
+      AND (sqlc.narg('has_security_updates')::boolean IS NULL
+            OR (h.id IN (SELECT u.host_id FROM host_packages u WHERE u.needs_update AND u.is_security_update)) = sqlc.narg('has_security_updates')::boolean)
+    ORDER BY position LIMIT @lim OFFSET @off
+)
+SELECT p.id, p.friendly_name, p.hostname, p.os_type, p.os_version, p.last_update, p.status, p.needs_reboot,
+    (p.api_id = ANY(@connected_api_ids::text[]))::boolean AS is_connected,
+    (@with_packages::boolean AND EXISTS (SELECT 1 FROM host_packages hp WHERE hp.host_id = p.id))::boolean AS has_package_data,
+    COALESCE(n.updates, 0)::int AS updates, COALESCE(n.security, 0)::int AS security_updates
+FROM page p
+LEFT JOIN LATERAL (
+    SELECT count(*) AS updates, count(*) FILTER (WHERE hp.is_security_update) AS security
+    FROM host_packages hp WHERE @with_packages::boolean AND hp.host_id = p.id AND hp.needs_update
+) n ON true
+ORDER BY p.position;
+
+-- name: CountMCPHosts :one
+SELECT count(*)::int AS total,
+    (count(*) FILTER (WHERE h.status = 'pending'))::int AS never_reported,
+    (count(*) FILTER (WHERE h.status <> 'pending' AND h.last_update < @stale_before::timestamp))::int AS stale
+FROM hosts h
 WHERE (@search::text = '' OR h.friendly_name ILIKE '%' || @search::text || '%' OR h.hostname ILIKE '%' || @search::text || '%')
   AND (@os_type::text = '' OR h.os_type = @os_type::text)
   AND (@group_id::text = '' OR EXISTS (SELECT 1 FROM host_group_memberships g WHERE g.host_id = h.id AND g.host_group_id = @group_id::text))
-ORDER BY h.friendly_name, h.id LIMIT @lim OFFSET @off;
+  AND (sqlc.narg('needs_reboot')::boolean IS NULL OR COALESCE(h.needs_reboot, false) = sqlc.narg('needs_reboot')::boolean)
+  AND (sqlc.narg('connected')::boolean IS NULL OR (h.api_id = ANY(@connected_api_ids::text[])) = sqlc.narg('connected')::boolean)
+  AND (@reporting_state::text = '' OR @reporting_state::text = CASE
+        WHEN h.status = 'pending' THEN 'pending'
+        WHEN h.last_update < @stale_before::timestamp THEN 'stale'
+        WHEN h.last_update < @overdue_before::timestamp THEN 'overdue'
+        ELSE 'reporting' END)
+  AND (sqlc.narg('has_updates')::boolean IS NULL
+        OR (h.id IN (SELECT u.host_id FROM host_packages u WHERE u.needs_update)) = sqlc.narg('has_updates')::boolean)
+  AND (sqlc.narg('has_security_updates')::boolean IS NULL
+        OR (h.id IN (SELECT u.host_id FROM host_packages u WHERE u.needs_update AND u.is_security_update)) = sqlc.narg('has_security_updates')::boolean);
+
+-- name: ListMCPGroupsOfHosts :many
+SELECT t.host_id, t.id, t.name, t.total FROM (
+    SELECT m.host_id, g.id, g.name,
+        row_number() OVER (PARTITION BY m.host_id ORDER BY g.name, g.id) AS position,
+        (count(*) OVER (PARTITION BY m.host_id))::int AS total
+    FROM host_group_memberships m JOIN host_groups g ON g.id = m.host_group_id
+    WHERE m.host_id = ANY(@host_ids::text[])
+) t
+WHERE t.position <= @per_host::int
+ORDER BY t.host_id, t.position;
 
 -- name: GetMCPUpdateSummary :one
 SELECT count(DISTINCT hp.host_id) AS hosts, count(*) AS updates,
@@ -133,6 +199,9 @@ SELECT g.id, g.name, count(m.host_id) AS hosts FROM host_groups g
 LEFT JOIN host_group_memberships m ON m.host_group_id = g.id
 GROUP BY g.id, g.name ORDER BY g.name, g.id LIMIT @lim OFFSET @off;
 
+-- name: CountMCPHostGroups :one
+SELECT count(*)::int FROM host_groups;
+
 -- name: MCPHostExists :one
 SELECT EXISTS (SELECT 1 FROM hosts WHERE id = $1);
 
@@ -141,13 +210,81 @@ SELECT r.id, r.name, r.distribution, r.repo_type, hr.is_enabled, r.is_secure, hr
 FROM host_repositories hr JOIN repositories r ON r.id = hr.repository_id
 WHERE hr.host_id = @host_id ORDER BY r.name, r.id LIMIT @lim OFFSET @off;
 
+-- name: CountMCPHostRepositories :one
+SELECT count(*)::int FROM host_repositories WHERE host_id = @host_id;
+
 -- name: ListMCPHostPackages :many
 SELECT p.name, hp.current_version, hp.available_version, hp.needs_update, hp.is_security_update, hp.last_checked
 FROM host_packages hp JOIN packages p ON p.id = hp.package_id
 WHERE hp.host_id = @host_id AND (NOT @updates_only::boolean OR hp.needs_update)
-ORDER BY p.name, hp.id LIMIT @lim OFFSET @off;
+  AND (NOT @security_only::boolean OR (hp.needs_update AND hp.is_security_update))
+  AND (@search::text = '' OR p.name ILIKE '%' || @search::text || '%')
+ORDER BY (@updates_only::boolean AND hp.is_security_update) DESC, p.name, hp.id LIMIT @lim OFFSET @off;
+
+-- name: CountMCPHostPackages :one
+SELECT count(*)::int AS total, (count(*) FILTER (WHERE hp.needs_update AND hp.is_security_update))::int AS security
+FROM host_packages hp JOIN packages p ON p.id = hp.package_id
+WHERE hp.host_id = @host_id AND (NOT @updates_only::boolean OR hp.needs_update)
+  AND (NOT @security_only::boolean OR (hp.needs_update AND hp.is_security_update))
+  AND (@search::text = '' OR p.name ILIKE '%' || @search::text || '%');
+
+-- name: FindMCPPackage :many
+SELECT id FROM packages WHERE name = @name::text;
+
+-- name: FindMCPPackages :many
+SELECT id FROM packages WHERE name ILIKE '%' || @search::text || '%' LIMIT @lim;
+
+-- name: ListMCPPackageHosts :many
+SELECT h.id, h.friendly_name, h.hostname, h.os_type, h.os_version, h.last_update, h.status,
+    p.name, hp.current_version, hp.available_version, hp.needs_update, hp.is_security_update
+FROM host_packages hp JOIN hosts h ON h.id = hp.host_id JOIN packages p ON p.id = hp.package_id
+WHERE hp.package_id = ANY(@package_ids::text[])
+  AND (sqlc.narg('needs_update')::boolean IS NULL OR hp.needs_update = sqlc.narg('needs_update')::boolean)
+  AND (NOT @security_only::boolean OR (hp.needs_update AND hp.is_security_update))
+  AND (@group_id::text = '' OR EXISTS (SELECT 1 FROM host_group_memberships g WHERE g.host_id = hp.host_id AND g.host_group_id = @group_id::text))
+ORDER BY h.friendly_name, h.id, p.name LIMIT @lim OFFSET @off;
+
+-- name: CountMCPPackageHosts :one
+SELECT count(*)::int AS total, count(DISTINCT hp.host_id)::int AS hosts,
+    (count(DISTINCT hp.host_id) FILTER (WHERE h.last_update < @stale_before::timestamp))::int AS stale
+FROM host_packages hp JOIN hosts h ON h.id = hp.host_id
+WHERE hp.package_id = ANY(@package_ids::text[])
+  AND (sqlc.narg('needs_update')::boolean IS NULL OR hp.needs_update = sqlc.narg('needs_update')::boolean)
+  AND (NOT @security_only::boolean OR (hp.needs_update AND hp.is_security_update))
+  AND (@group_id::text = '' OR EXISTS (SELECT 1 FROM host_group_memberships g WHERE g.host_id = hp.host_id AND g.host_group_id = @group_id::text));
 
 -- name: ListSelectedHostUpdates :many
 SELECT p.name, hp.current_version, hp.available_version, hp.needs_update
 FROM host_packages hp JOIN packages p ON p.id = hp.package_id
 WHERE hp.host_id = @host_id AND p.name = ANY(@names::text[]) ORDER BY p.name;
+
+-- No MCP query reads patch_runs.shell_output or error_message: both can hold raw output.
+-- name: ListMCPPatchRuns :many
+WITH page AS (
+    SELECT r.id, COALESCE(r.started_at, r.completed_at, r.created_at) AS at FROM patch_runs r
+    WHERE (@host_id::text = '' OR r.host_id = @host_id::text)
+      AND (@group_id::text = '' OR EXISTS (SELECT 1 FROM host_group_memberships g WHERE g.host_id = r.host_id AND g.host_group_id = @group_id::text))
+      AND (COALESCE(cardinality(@statuses::text[]), 0) = 0 OR r.status = ANY(@statuses::text[]))
+      AND (sqlc.narg('dry_run')::boolean IS NULL OR r.dry_run = sqlc.narg('dry_run')::boolean)
+      AND (sqlc.narg('since')::timestamp IS NULL OR COALESCE(r.started_at, r.completed_at, r.created_at) >= sqlc.narg('since')::timestamp)
+      AND (sqlc.narg('until')::timestamp IS NULL OR COALESCE(r.started_at, r.completed_at, r.created_at) < sqlc.narg('until')::timestamp)
+    ORDER BY at DESC, r.id LIMIT @lim OFFSET @off
+)
+SELECT r.id, r.host_id, h.friendly_name, h.hostname, r.patch_type, r.status, r.dry_run, r.created_at, r.scheduled_at, r.started_at, r.completed_at,
+    r.reboot_required, r.failure_cause, r.failure_evidence,
+    COALESCE(ru.username, r.requested_by_username_snapshot, '')::text AS requested_by, COALESCE(au.username, '')::text AS approved_by
+FROM page p
+JOIN patch_runs r ON r.id = p.id
+JOIN hosts h ON h.id = r.host_id
+LEFT JOIN users ru ON ru.id = r.triggered_by_user_id
+LEFT JOIN users au ON au.id = r.approved_by_user_id
+ORDER BY p.at DESC, r.id;
+
+-- name: CountMCPPatchRuns :one
+SELECT count(*)::int FROM patch_runs r
+WHERE (@host_id::text = '' OR r.host_id = @host_id::text)
+  AND (@group_id::text = '' OR EXISTS (SELECT 1 FROM host_group_memberships g WHERE g.host_id = r.host_id AND g.host_group_id = @group_id::text))
+  AND (COALESCE(cardinality(@statuses::text[]), 0) = 0 OR r.status = ANY(@statuses::text[]))
+  AND (sqlc.narg('dry_run')::boolean IS NULL OR r.dry_run = sqlc.narg('dry_run')::boolean)
+  AND (sqlc.narg('since')::timestamp IS NULL OR COALESCE(r.started_at, r.completed_at, r.created_at) >= sqlc.narg('since')::timestamp)
+  AND (sqlc.narg('until')::timestamp IS NULL OR COALESCE(r.started_at, r.completed_at, r.created_at) < sqlc.narg('until')::timestamp);

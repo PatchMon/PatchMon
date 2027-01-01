@@ -29,17 +29,29 @@ type unavailableError struct{ err error }
 func (e unavailableError) Error() string { return "storage unavailable: " + e.err.Error() }
 func (e unavailableError) Unwrap() error { return e.err }
 
-var toolScopes = map[string][]string{
-	"list_hosts":               {HostsRead},
-	"get_host":                 {HostsRead},
-	"list_host_packages":       {HostsRead, PackagesRead},
-	"list_host_updates":        {HostsRead, PackagesRead},
-	"summarize_updates":        {HostsRead, PackagesRead},
-	"list_host_groups":         {HostsRead},
-	"list_host_repositories":   {HostsRead, RepositoriesRead},
-	"preview_selected_updates": {HostsRead, PackagesRead, PatchingRead},
-	"submit_selected_updates":  {HostsRead, PackagesRead, PatchingRead, PatchingWrite},
-	"get_patch_run":            {HostsRead, PatchingRead},
+var scopePermissions = map[string][]string{
+	OfflineAccess:    {},
+	HostsRead:        {"can_view_hosts"},
+	PatchingRead:     {"can_view_hosts"},
+	PackagesRead:     {"can_view_hosts", "can_view_packages"},
+	RepositoriesRead: {"can_view_hosts", "can_view_packages"},
+	PatchingWrite:    {"can_view_hosts", "can_view_packages", "can_manage_patching"},
+}
+
+func hasPermission(p db.RolePermission, name string) bool {
+	switch name {
+	case "can_view_dashboard":
+		return p.CanViewDashboard
+	case "can_view_hosts":
+		return p.CanViewHosts
+	case "can_view_packages":
+		return p.CanViewPackages
+	case "can_view_reports":
+		return p.CanViewReports
+	case "can_manage_patching":
+		return p.CanManagePatching
+	}
+	return false
 }
 
 func authorize(ctx context.Context, db database.DBProvider, userID string, granted []string, required ...string) (*models.User, error) {
@@ -69,17 +81,13 @@ func userPermissions(ctx context.Context, queries store.MCPOAuthQueries, userID 
 }
 
 func rolePermits(p db.RolePermission, scope string) bool {
-	switch scope {
-	case OfflineAccess:
-		return true
-	case HostsRead, PatchingRead:
-		return p.CanViewHosts
-	case PackagesRead, RepositoriesRead:
-		return p.CanViewHosts && p.CanViewPackages
-	case PatchingWrite:
-		return p.CanViewHosts && p.CanViewPackages && p.CanManagePatching
+	needed, known := scopePermissions[scope]
+	for _, name := range needed {
+		if !hasPermission(p, name) {
+			return false
+		}
 	}
-	return false
+	return known
 }
 
 func authorizeQueries(ctx context.Context, queries store.MCPOAuthQueries, userID string, granted []string, required ...string) (*models.User, error) {
