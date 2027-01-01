@@ -2,6 +2,8 @@ import { useLayoutEffect, useRef, useState } from "react";
 import Tooltip from "./Tooltip";
 
 // className cuts the text. A cut text becomes a button, so that focus or a tap shows all of it.
+export const ONE_LINE = "[overflow-wrap:anywhere] lg:block lg:truncate";
+
 const CutText = ({ text, className = "" }) => {
 	const ref = useRef(null);
 	const [cut, setCut] = useState(false);
@@ -32,7 +34,7 @@ const CutText = ({ text, className = "" }) => {
 		<Tooltip content={text} className="[overflow-wrap:anywhere]">
 			<button
 				type="button"
-				className="min-w-0 cursor-default rounded text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-500"
+				className="min-w-0 max-w-full cursor-default rounded text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-500"
 			>
 				{shown}
 			</button>
