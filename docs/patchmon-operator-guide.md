@@ -318,6 +318,19 @@ docker compose up -d
 
 Check the [GitHub releases page](https://github.com/PatchMon/PatchMon/releases) for version-specific changes and migration notes before upgrading.
 
+#### Before you go back to an older version {#before-you-go-back-to-an-older-version}
+
+Going back needs the backup you made before the upgrade. For versions before 2.2.0, follow [Going Back to Your Old Version](#going-back-from-2-2-0).
+
+**API credentials with a host group limit.** Versions before 2.2.2 do not know this limit. Such a credential would reach **every host** there: its script could read all hosts and, with **Delete** under **Hosts**, delete any of them. Switch these credentials off first:
+
+1. Open **Settings → API integrations → Scoped credentials** and write down every credential that shows **Only host groups**.
+2. Click **Disable** on each of them, and stop the scripts that use them.
+3. Go back to the older version.
+4. Look at the list again before you start any script. A restored backup brings each credential back as it was when you made the backup. One that existed then can be active again, without its limit. Disable it again.
+
+Switch them on again only after you have upgraded to 2.2.2 or later and have checked their host groups.
+
 #### Before you upgrade to 2.2.0 {#before-you-upgrade-to-2-2-0}
 
 PatchMon 2.2.0 changes the database the first time it starts, and an earlier version will not start against the upgraded database. Do steps 1 to 9 while your current version is still running. Agents with auto-update on follow by themselves within about 10 minutes of the server, so prepare the hosts first too. Steps that do not apply to you take a minute to rule out:
@@ -357,6 +370,8 @@ This must print `complete`. If it prints nothing, the file is empty or cut off, 
 **Do not run the backup command above again.** You need the backup you made before the upgrade. One made with 2.2.0 does not work with an older version.
 
 Switching back to the old image alone is not a way back: the old server refuses to start against the upgraded database and Docker restarts it in a loop. Going back means pinning the image tag to the version you were running (for example `ghcr.io/patchmon/patchmon-server:2.1.8`; `latest` now pulls 2.2.0), putting back your old compose file if you changed it, restoring this backup into an empty database, and starting the stack.
+
+**If you limited API credentials to host groups,** switch them off first and check them again afterwards: see [Before you go back to an older version](#before-you-go-back-to-an-older-version).
 
 **If you have a PatchMon PRO licence, remove it before you go back,** while 2.2.0 is still running: **Remove licence** under **Settings → Licence** (see [Licence](https://patchmon.net/docs/patchmon-admin-guide#licence) in the admin guide). This releases the licence, and works only while the licence service can be reached. After you upgrade again, enter your licence key. If you don't have it, if PatchMon says the licence is in use on another server, or if 2.2.0 no longer starts, contact us at support@patchmon.net.
 
@@ -740,7 +755,7 @@ Most hosts start as before. During the upgrade PatchMon compares the old and the
   - The trigger of the policy is **When updates are available, after a delay**. Its number of minutes is now also the delay of manual runs.
   - The host was moved to a host policy that sets no manual timing. Its runs now start immediately.
   - The host is in several groups whose old patch policies differed. Which one applied was not defined.
-- **Manual patch runs are refused until a start time is set.** The policy editor in 2.1.55 to 2.2.1 dropped the number of minutes of a delay when a policy was saved. The upgrade puts the number back from the old patch policy, except where it is not certain or where it would also delay automatic runs. If one host of the policy has the trigger **When updates are available, after a delay** in its own override, the upgrade writes the delay its automatic runs have now into that override, so that they stay the same. On those hosts a run starts only with **Run immediately** until you enter the number.
+- **Manual patch runs are refused until a start time is set.** The policy editor in 2.1.55 to 2.2.1 dropped the number of minutes of a delay when a policy was saved. The upgrade puts the number back from the old patch policy, except where it is not certain or where it would also delay automatic runs. Where it is missing, a run starts only with **Run immediately** until you enter the number. If one host of the policy has the trigger **When updates are available, after a delay** in its own override, the upgrade writes the delay its automatic runs have now into that override, so that they stay the same. That host then keeps its own delay: a later change to the Default policy no longer reaches it.
 
 To change a start time, open the policy or the host override, set **Manual patch runs start** and save. Then click **Acknowledge** in the banner. The button names how many hosts it covers and clears the list for all of them.
 
@@ -2769,7 +2784,7 @@ Rate limits protect the API from abuse. Limits are applied per IP address, split
 | `PASSWORD_RATE_LIMIT_WINDOW_MS` | `900000` | No | Time window for changing a password, linking Discord, turning off two-factor authentication and generating new backup codes (default: 15 minutes). |
 | `PASSWORD_RATE_LIMIT_MAX` | `5` | No | Maximum attempts at these per window and client IP address, all counted together. Kept deliberately low to limit brute-force attacks on password reset flows. |
 
-Credentials of the Integration API have fixed limits for each credential, which these variables do not change: 3,000 `GET` requests and 60 other requests a minute, and 60 failed sign-ins in 5 minutes from one IP address. See [Rate Limits](https://patchmon.net/docs/patchmon-api-integrations-guide#integration-api-rate-limits) in the API & Integrations Guide.
+Credentials of the Integration API have fixed limits for each credential, which these variables do not change: 3,000 `GET` requests a minute, of which 60 large ones, and 60 other requests a minute. Failed sign-ins are limited to 60 in 5 minutes for one key from one address, and to 300 from one address. Without Redis, requests of these credentials that change something are answered with `503`, and reads go on. See [Rate Limits](https://patchmon.net/docs/patchmon-api-integrations-guide#integration-api-rate-limits) in the API & Integrations Guide.
 
 The AI assistant sign-in endpoints have their own limit, `MCP_OAUTH_RATE_LIMIT_WINDOW_MS` and `MCP_OAUTH_RATE_LIMIT_MAX`, listed under [AI Assistant Access (MCP)](#19-ai-assistant-access-mcp).
 
