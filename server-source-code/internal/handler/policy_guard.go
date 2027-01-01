@@ -48,17 +48,19 @@ type policyPermissionError struct {
 	record func()
 	// group is the name of the group whose later hosts the refusal is about.
 	group string
+	// groupGoes says that the group would be deleted, so that only hosts of its enrolment tokens come later.
+	groupGoes bool
 }
 
 func (e *policyPermissionError) Error() string { return e.msg }
 
 var (
 	errAutoPatchPermission = &policyPermissionError{code: "patching_permission_required",
-		msg: `Starting or changing automatic patch runs needs the "Manage Patching" permission`}
+		msg: `Starting patch runs automatically, or changing how a host with automatic runs is patched, needs the "Manage Patching" permission`}
 	errAutoRebootPermission = &policyPermissionError{code: "reboot_permission_required",
 		msg: "Patching that reboots hosts on its own needs the can_reboot_hosts permission"}
 	errAutoPatchScope = &policyPermissionError{code: "patching_permission_required",
-		msg: `Starting or changing automatic patch runs needs the scope patching:run on this API key`}
+		msg: `Starting patch runs automatically, or changing how a host with automatic runs is patched, needs the scope patching:run on this API key`}
 	errAutoRebootScope = &policyPermissionError{code: "reboot_permission_required",
 		msg: `Patching that reboots hosts on its own needs the scope reboot:run on this API key`}
 	errIntegrationsPermission = &policyPermissionError{code: "integrations_permission_required",
@@ -97,6 +99,22 @@ func forGroup(ctx context.Context, q *db.Queries, err error, groupID string) err
 	return &named
 }
 
+// forDeletedGroup is forGroup for a group that the refused write deletes.
+func forDeletedGroup(ctx context.Context, q *db.Queries, err error, groupID string) error {
+	var pe *policyPermissionError
+	if !errors.As(err, &pe) {
+		return err
+	}
+	g, lookup := q.GetHostGroupByID(ctx, groupID)
+	if lookup != nil {
+		return err
+	}
+	named := *pe
+	named.group, named.groupGoes = g.Name, true
+	named.msg = fmt.Sprintf("%s. New hosts from the enrolment tokens of the group %q would be affected", pe.msg, g.Name)
+	return &named
+}
+
 // writePolicyPermissionError writes a 403 for a guard refusal and reports whether err was one.
 func writePolicyPermissionError(w http.ResponseWriter, err error) bool {
 	var pe *policyPermissionError
@@ -112,6 +130,9 @@ func writePolicyPermissionError(w http.ResponseWriter, err error) bool {
 	}
 	if pe.group != "" {
 		body["group_name"] = pe.group
+		if pe.groupGoes {
+			body["group_deleted"] = true
+		}
 	}
 	JSON(w, http.StatusForbidden, body)
 	return true
@@ -242,7 +263,7 @@ func (c *groupDeleteCheck) Before(ctx context.Context, q *db.Queries) error {
 	}
 	if pointedAt {
 		if err := c.tokens.Moves(ctx, q, c.groupID, ""); err != nil {
-			return forGroup(ctx, q, err, c.groupID)
+			return forDeletedGroup(ctx, q, err, c.groupID)
 		}
 	}
 	return c.PolicyWriteCheck.Before(ctx, q)

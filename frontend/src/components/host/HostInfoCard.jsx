@@ -1,5 +1,6 @@
 import { OSIcon } from "../../utils/osIcons.jsx";
 import InlineEdit from "../InlineEdit";
+import CutText, { ONE_LINE } from "../ui/CutText";
 import OverviewCard, { Field } from "./OverviewCard";
 import UpgradeMethodField from "./UpgradeMethodField";
 
@@ -22,12 +23,11 @@ const validateIp = (value) => {
 };
 
 const VALUE = "w-full text-sm [overflow-wrap:anywhere]";
-const TWO_LINES = "lg:line-clamp-2";
 
 const HostInfoCard = ({ host, canManage, onRename, onConnectionChange }) => (
 	<OverviewCard
 		title="Host information"
-		bodyClassName="grid grid-cols-2 content-start gap-x-4 gap-y-3"
+		bodyClassName="grid grid-cols-2 content-start gap-x-4 gap-y-3 lg:gap-y-2"
 	>
 		<Field label="Friendly Name">
 			<InlineEdit
@@ -38,7 +38,7 @@ const HostInfoCard = ({ host, canManage, onRename, onConnectionChange }) => (
 				maxLength={100}
 				validate={validateName}
 				className={VALUE}
-				cutClassName={TWO_LINES}
+				cutClassName={ONE_LINE}
 			/>
 		</Field>
 		<Field label="Hostname">
@@ -51,13 +51,16 @@ const HostInfoCard = ({ host, canManage, onRename, onConnectionChange }) => (
 				placeholder="No hostname set (click to add)"
 				maxLength={255}
 				className={`font-mono ${VALUE}`}
-				cutClassName={TWO_LINES}
+				cutClassName={ONE_LINE}
 			/>
 		</Field>
 		<Field label="Operating System">
 			<span className="flex items-center gap-2">
-				<OSIcon osType={host.os_type} className="h-4 w-4" />
-				{host.os_type} {host.os_version}
+				<OSIcon osType={host.os_type} className="h-4 w-4 flex-shrink-0" />
+				<CutText
+					text={[host.os_type, host.os_version].filter(Boolean).join(" ")}
+					className={ONE_LINE}
+				/>
 			</span>
 		</Field>
 		<Field
@@ -78,10 +81,11 @@ const HostInfoCard = ({ host, canManage, onRename, onConnectionChange }) => (
 				placeholder="No IP set (click to add)"
 				disabled={!canManage || !!host.primary_interface}
 				validate={validateIp}
-				className={`w-full text-sm font-mono [overflow-wrap:anywhere] ${host.ip?.length > 20 ? "[&>span]:text-xs" : ""}`}
+				className={`font-mono ${VALUE}`}
+				cutClassName={ONE_LINE}
 			/>
 		</Field>
-		<UpgradeMethodField host={host} className="col-span-2" />
+		<UpgradeMethodField host={host} />
 	</OverviewCard>
 );
 

@@ -14,8 +14,10 @@ import PageHeader from "../../components/layout/PageHeader";
 import ModalPortal from "../../components/ui/ModalPortal";
 import TableShell from "../../components/ui/TableShell";
 import { useDialogFocus } from "../../components/ui/useDialogFocus";
+import { useToast } from "../../contexts/ToastContext";
 import { hostGroupsAPI } from "../../utils/api";
 import { failedToLoad } from "../../utils/loadErrors";
+import { refusalMessage } from "../../utils/policiesApi";
 
 const SettingsHostGroups = ({ groupClients = { shown: false } }) => {
 	const [showCreateModal, setShowCreateModal] = useState(false);
@@ -25,6 +27,7 @@ const SettingsHostGroups = ({ groupClients = { shown: false } }) => {
 	const [groupToDelete, setGroupToDelete] = useState(null);
 
 	const queryClient = useQueryClient();
+	const toast = useToast();
 	const navigate = useNavigate();
 	const [searchParams, setSearchParams] = useSearchParams();
 	const searchParam = searchParams.get("search");
@@ -72,7 +75,7 @@ const SettingsHostGroups = ({ groupClients = { shown: false } }) => {
 			setShowCreateModal(false);
 		},
 		onError: (error) => {
-			console.error("Failed to create host group:", error);
+			toast.error(refusalMessage(error, "Could not create the host group"));
 		},
 	});
 
@@ -85,7 +88,7 @@ const SettingsHostGroups = ({ groupClients = { shown: false } }) => {
 			setSelectedGroup(null);
 		},
 		onError: (error) => {
-			console.error("Failed to update host group:", error);
+			toast.error(refusalMessage(error, "Could not save the host group"));
 		},
 	});
 
@@ -98,7 +101,7 @@ const SettingsHostGroups = ({ groupClients = { shown: false } }) => {
 			setGroupToDelete(null);
 		},
 		onError: (error) => {
-			console.error("Failed to delete host group:", error);
+			toast.error(refusalMessage(error, "Could not delete the host group"));
 		},
 	});
 

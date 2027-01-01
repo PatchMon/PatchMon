@@ -96,7 +96,7 @@ func TestTheHostGroupLimitOfACredential(t *testing.T) {
 		{"api", map[string]any{"allowed_host_group_ids": nil}, 400, ""},
 		{"api", map[string]any{"allowed_host_group_ids": nil, "all_hosts": false}, 400, ""},
 		{"api", map[string]any{"allowed_host_group_ids": []string{}}, 400, ""},
-		{"api", map[string]any{"allowed_host_group_ids": []string{}, "all_hosts": true}, 400, ""},
+		{"api", map[string]any{"allowed_host_group_ids": []string{}, "all_hosts": true}, 201, ""},
 		{"api", map[string]any{"allowed_host_group_ids": []string{a}, "all_hosts": true}, 400, ""},
 		{"api", map[string]any{"allowed_host_group_ids": []string{a}, "all_hosts": false}, 201, "{" + a + "}"},
 		{"gethomepage", nil, 201, ""},
@@ -156,6 +156,7 @@ func TestTheHostGroupLimitOfACredential(t *testing.T) {
 		{"groups and every host", boss, map[string]any{"allowed_host_group_ids": []string{b}, "all_hosts": true}, 400, only(b), "3"},
 		{"not every host", boss, map[string]any{"all_hosts": false, "token_name": "kept"}, 200, only(b), "3"},
 		{"every host", boss, map[string]any{"all_hosts": true}, 200, "", "4"},
+		{"every host as it is read", boss, map[string]any{"all_hosts": true, "allowed_host_group_ids": []string{}}, 200, "", "4"},
 		{"another field of one without groups", boss, map[string]any{"token_name": "renamed"}, 200, "", "4"},
 	} {
 		rec := c.who.do(http.MethodPatch, "/api/v1/auto-enrollment/tokens/"+tok.id, c.body)

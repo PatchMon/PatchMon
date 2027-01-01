@@ -44,7 +44,7 @@ const HostGroupLimit = ({
 				ariaLabelledby={titleId}
 				ariaDescribedby={error ? `${noteId} ${errorId}` : noteId}
 				invalid={Boolean(error)}
-				value={limited ? "groups" : "all"}
+				value={limited === null ? null : limited ? "groups" : "all"}
 				onChange={(value) => onLimitedChange(value === "groups")}
 				options={[
 					{ value: "all", label: "All hosts" },
@@ -57,7 +57,7 @@ const HostGroupLimit = ({
 			>
 				{limited
 					? "The credential sees and changes only hosts in the chosen groups."
-					: "Includes hosts you add later."}
+					: "All hosts includes hosts you add later."}
 			</p>
 			{error && (
 				<p

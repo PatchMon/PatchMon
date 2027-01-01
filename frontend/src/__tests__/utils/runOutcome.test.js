@@ -475,11 +475,17 @@ describe("approval of a run that a credential started", () => {
 	};
 
 	it("names the credential and its owner", () => {
-		expect(approvalReview(run, "bob")).toContain(
-			"Started by API credential Nightly job of alice.",
+		expect(approvalReview(run, "bob")[0]).toBe(
+			"API credential Nightly job of alice asked to patch web-1.",
 		);
-		expect(approvalReview({ ...run, triggered_by_username: null })).toContain(
-			"Started by API credential Nightly job.",
+		expect(approvalReview(run, "alice")[0]).toBe(
+			"API credential Nightly job of alice asked to patch web-1.",
+		);
+		expect(approvalReview({ ...run, triggered_by_username: null })[0]).toBe(
+			"API credential Nightly job asked to patch web-1.",
+		);
+		expect(runSummaryText(run, "alice")).toContain(
+			"Asked for by: API credential Nightly job of alice",
 		);
 	});
 

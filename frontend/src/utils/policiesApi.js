@@ -193,13 +193,16 @@ const REFUSALS = {
 	legacy_patch_policies_read_only:
 		"The old patch policies are read-only. Change patch schedules in Host Policies.",
 	patching_permission_required:
-		'Starting or changing automatic patch runs needs the "Manage Patching" permission.',
+		'Starting patch runs automatically, or changing how a host with automatic runs is patched, needs the "Manage Patching" permission.',
 };
 
 export const refusalMessage = (error, fallback = "Something went wrong") => {
 	const code = apiErrorCode(error);
 	if (code && REFUSALS[code]) {
-		const group = error.response?.data?.group_name;
+		const { group_name: group, group_deleted: deleted } =
+			error.response?.data || {};
+		if (group && deleted)
+			return `${REFUSALS[code]} New hosts from the enrolment tokens of the group "${group}" would be affected.`;
 		return group
 			? `${REFUSALS[code]} Hosts that join the group "${group}" later would be affected.`
 			: REFUSALS[code];

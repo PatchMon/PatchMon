@@ -337,7 +337,10 @@ const ScanHistoryTab = ({ scanned_hosts }) => {
 														{scan.error_message || "Scan failed"}
 													</span>
 												) : scan.status === "cancelled" ? (
-													<span className="text-sm text-secondary-500 dark:text-white">
+													<span
+														className="text-sm text-secondary-500 dark:text-white max-w-[280px] truncate block"
+														title={scan.error_message || ""}
+													>
 														{scan.error_message || "Scan cancelled"}
 													</span>
 												) : (

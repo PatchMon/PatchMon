@@ -1,6 +1,7 @@
 import { isGuestStuck, stepCode } from "./hypervisorText";
 import { isProxmox } from "./proxmox";
 import {
+	credentialOf,
 	failedStep,
 	isPreparing,
 	isUsedDryRun,
@@ -552,21 +553,20 @@ const relativeAgo = (value, now) => {
 	return `${roughSpan(ms)} ago`;
 };
 
-export const startedByCredential = (run) =>
-	`Started by API credential ${run.api_credential_name}${run.triggered_by_username ? ` of ${run.triggered_by_username}` : ""}`;
+export const startedByCredential = (run) => `Started by ${credentialOf(run)}`;
 
 export const approvalReview = (run, viewer, now = Date.now()) => {
 	if (!run) return [];
 	const host = runHostName(run);
 	const lines = [];
-	const who = run.triggered_by_username
+	const person = run.triggered_by_username
 		? isViewer(run.triggered_by_username, viewer)
 			? "You"
 			: run.triggered_by_username
 		: "The schedule";
+	const who = run.api_credential_name ? credentialOf(run) : person;
 	const ago = relativeAgo(run.created_at, now);
 	lines.push(`${who} asked to patch ${host}${ago ? ` ${ago}` : ""}.`);
-	if (run.api_credential_name) lines.push(`${startedByCredential(run)}.`);
 	const names = requestedNames(run);
 	const checked =
 		run.status === "validated" || run.status === "dry_run_completed";
@@ -657,7 +657,10 @@ export const runSummaryText = (run, viewer, { url, now = Date.now() } = {}) => {
 			isUsedDryRun(run) ? USED_DRY_RUN : STATUS_WORDS[run.status] || run.status,
 		],
 		["What", what],
-		["Asked for by", run.triggered_by_username],
+		[
+			"Asked for by",
+			run.api_credential_name ? credentialOf(run) : run.triggered_by_username,
+		],
 		["Approved by", run.approved_by_username],
 		["Declined by", run.declined_by_username],
 		["Started", run.started_at],
