@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
@@ -29,6 +30,12 @@ func (s *Server) reserveClientEvent(ctx context.Context) (added func(c Client, s
 			return clientAddedEvent(c, source, user, actor)
 		})
 	}, release, ok
+}
+
+// savingContext is for a write that an event reports: a caller who leaves during the commit must not turn a stored client into an
+// error without an event.
+func savingContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 }
 
 func clientAddedEvent(c Client, source, actorID, actor string) notifications.Event {

@@ -329,7 +329,9 @@ func (s *Server) CreateClient(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusTooManyRequests, "Too many clients are being added at once. This one was not added. Try again in a few seconds")
 		return
 	}
-	created, err := s.admin().CreateClient(r.Context(), store.MCPAdminClient{ID: req.ID, Name: req.Name, RedirectURIs: req.RedirectURIs}, actorID(r), requestIP(r))
+	saving, saved := savingContext(r.Context())
+	defer saved()
+	created, err := s.admin().CreateClient(saving, store.MCPAdminClient{ID: req.ID, Name: req.Name, RedirectURIs: req.RedirectURIs}, actorID(r), requestIP(r))
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "Failed to register client")
 		return

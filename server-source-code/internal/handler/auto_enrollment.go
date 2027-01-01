@@ -258,7 +258,10 @@ func (h *AutoEnrollmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer alert.release()
-	err = h.tokens.Create(r.Context(), created, func(q *db.Queries) error { return guard.Moves(r.Context(), q, "", strDeref(hostGroupID)) })
+	// A caller who leaves during the commit must not turn a saved credential into an error without an alert.
+	saving, saved := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Second)
+	defer saved()
+	err = h.tokens.Create(saving, created, func(q *db.Queries) error { return guard.Moves(saving, q, "", strDeref(hostGroupID)) })
 	if writePolicyPermissionError(w, err) {
 		return
 	}

@@ -132,7 +132,7 @@ func (s *storage) metadataClient(ctx context.Context, id string) (Client, error)
 		}
 		return Client{}, clientError{refusal}
 	}
-	announce := func(Client, string) {}
+	announce, saving := func(Client, string) {}, ctx
 	if !cached && s.reserve != nil {
 		added, release, ok := s.reserve(ctx)
 		defer release()
@@ -144,9 +144,12 @@ func (s *storage) metadataClient(ctx context.Context, id string) (Client, error)
 				return Client{}, lookupError(err)
 			}
 		}
+		var saved context.CancelFunc
+		saving, saved = savingContext(ctx)
+		defer saved()
 		announce = added
 	}
-	enabled, added, err := s.q(ctx).UpsertMetadataClient(ctx, id, c.Name, c.RedirectURIs, time.Now().Add(ttl))
+	enabled, added, err := s.q(ctx).UpsertMetadataClient(saving, id, c.Name, c.RedirectURIs, time.Now().Add(ttl))
 	if errors.Is(err, pgx.ErrNoRows) {
 		r, err := s.q(ctx).Client(ctx, id)
 		if err != nil {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -481,6 +482,45 @@ func TestEveryCredentialOfABurstHasItsAlert(t *testing.T) {
 				t.Error("nothing was refused")
 			}
 		})
+	}
+}
+
+type leaveKey struct{}
+
+// leavingProvider ends the request of ctx shortly after it asks for the database.
+type leavingProvider struct{ d *database.DB }
+
+func (p leavingProvider) DB(ctx context.Context) *database.DB {
+	if leave, ok := ctx.Value(leaveKey{}).(context.CancelFunc); ok {
+		time.AfterFunc(rand.N(15*time.Millisecond), leave)
+	}
+	return p.d
+}
+
+func TestACallerWhoLeavesDuringTheSaveStillGetsAnAlertRaised(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	var raised, left atomic.Int32
+	s := newSecurityEvents(d, sinkFunc(func(sentEvent) { raised.Add(1) }), nil)
+	h := credentialHandler(d, s).WithAudit(store.NewAuditLogsStore(d))
+	h.tokens = store.NewAutoEnrollmentStore(leavingProvider{d})
+	parallel(8, func() {
+		for range 12 {
+			ctx, leave := context.WithCancel(context.Background())
+			createCredential(context.WithValue(ctx, leaveKey{}, leave), h, "", `{"token_name":"a"}`)
+			if ctx.Err() != nil {
+				left.Add(1)
+			}
+			leave()
+		}
+	})
+	s.settle(t, "")
+	var stored, audited int
+	if err := d.RawQueryRow(context.Background(), `SELECT (SELECT count(*) FROM auto_enrollment_tokens), (SELECT count(*) FROM audit_logs WHERE event = $1)`, auditEventCredentialCreated).Scan(&stored, &audited); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("96 requests, %d callers left: stored %d, alerts %d, audit entries %d", left.Load(), stored, raised.Load(), audited)
+	if stored != 96 || int(raised.Load()) != stored || audited != stored || left.Load() == 0 {
+		t.Errorf("%d callers left: stored %d, alerts %d, audit entries %d", left.Load(), stored, raised.Load(), audited)
 	}
 }
 

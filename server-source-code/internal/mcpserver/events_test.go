@@ -2,6 +2,8 @@ package mcpserver
 
 import (
 	"context"
+	"fmt"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 )
 
@@ -24,9 +27,11 @@ type recordedEvents struct {
 	full   bool
 	asked  int
 	taken  int
+	// reserved is told about each place that is taken.
+	reserved func(context.Context)
 }
 
-func (e *recordedEvents) Reserve(context.Context) (func(context.Context, string, func(context.Context, string) notifications.Event), func(), bool) {
+func (e *recordedEvents) Reserve(ctx context.Context) (func(context.Context, string, func(context.Context, string) notifications.Event), func(), bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.asked++
@@ -34,6 +39,9 @@ func (e *recordedEvents) Reserve(context.Context) (func(context.Context, string,
 		return func(context.Context, string, func(context.Context, string) notifications.Event) {}, func() {}, false
 	}
 	e.taken++
+	if e.reserved != nil {
+		e.reserved(ctx)
+	}
 	used := false
 	give := func() {
 		if !used {
@@ -282,5 +290,51 @@ func TestAClientStoredMeanwhileNeedsNoPlace(t *testing.T) {
 	}
 	if c, err := st.registration(context.Background(), id); err != nil || c.ID != id {
 		t.Errorf("%+v %v", c, err)
+	}
+}
+
+func TestACallerWhoLeavesDuringTheSaveStillGetsAnEventRaised(t *testing.T) {
+	type leaveKey struct{}
+	for name, save := range map[string]func(f *fixture, ctx context.Context, id string){
+		"registered": func(f *fixture, ctx context.Context, id string) {
+			req := httptest.NewRequest("POST", "/", strings.NewReader(`{"id":"`+id+`","name":"x","redirect_uris":["http://localhost/callback"]}`))
+			f.s.CreateClient(httptest.NewRecorder(), req.WithContext(context.WithValue(ctx, middleware.UserIDKey, f.user)))
+		},
+		"from a metadata document": func(f *fixture, ctx context.Context, id string) {
+			st := f.s.fetchingStorage(httptest.NewRequest("GET", "/", nil).WithContext(ctx))
+			st.fetch = func(context.Context, string) (Client, time.Duration, error) {
+				return Client{ID: "https://example.com/" + id, Name: "x", RedirectURIs: []string{"http://localhost/callback"}}, time.Hour, nil
+			}
+			_, _ = st.registration(ctx, "https://example.com/"+id)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			events := &recordedEvents{reserved: func(ctx context.Context) {
+				time.AfterFunc(rand.N(10*time.Millisecond), ctx.Value(leaveKey{}).(context.CancelFunc))
+			}}
+			f.s.SetEvents(events)
+			prefix := uuid.NewString()
+			var wg sync.WaitGroup
+			for worker := range 8 {
+				wg.Go(func() {
+					for i := range 125 {
+						ctx, leave := context.WithCancel(context.Background())
+						save(f, context.WithValue(ctx, leaveKey{}, leave), fmt.Sprintf("%s-%d-%d", prefix, worker, i))
+						leave()
+					}
+				})
+			}
+			wg.Wait()
+			var stored int
+			if err := f.db.RawQueryRow(context.Background(), `SELECT count(*) FROM mcp_oauth_clients WHERE id LIKE '%' || $1 || '%'`, prefix).Scan(&stored); err != nil {
+				t.Fatal(err)
+			}
+			raised := len(events.take())
+			t.Logf("1000 cancelled requests: stored %d, events %d", stored, raised)
+			if raised != stored || stored != 1000 || events.taken != 0 {
+				t.Errorf("stored %d, events %d, places taken %d", stored, raised, events.taken)
+			}
+		})
 	}
 }
