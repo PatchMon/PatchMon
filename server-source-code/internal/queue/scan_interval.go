@@ -164,9 +164,14 @@ func ScanIntervalsToSend(ctx context.Context, d *database.DB, apiID *string) ([]
 	return d.Queries.ListScanIntervalsToSend(ctx, db.ListScanIntervalsToSendParams{ApiID: apiID, Fallback: policy.DefaultScanIntervalMinutes})
 }
 
-// ScanIntervalsSent counts what SendScanIntervals did. Agents that are not connected, or that another sender is telling,
-// count as neither.
-type ScanIntervalsSent struct{ Told, Failed int }
+// ScanIntervalOfHost is ScanIntervalsToSend for one host; held includes an interval held back until the agent starts.
+func ScanIntervalOfHost(ctx context.Context, d *database.DB, apiID string, held bool) ([]db.ListScanIntervalsToSendRow, error) {
+	return d.Queries.ListScanIntervalsToSend(ctx, db.ListScanIntervalsToSendParams{ApiID: &apiID, Fallback: policy.DefaultScanIntervalMinutes, Held: held})
+}
+
+// ScanIntervalsSent counts what SendScanIntervals did. Busy are the agents another sender is telling; agents that are not
+// connected are not counted.
+type ScanIntervalsSent struct{ Told, Failed, Busy int }
 
 // SendScanIntervals tells the agents of rows. An agent restarts its scan timer on every message, so each host is marked
 // as being told first, and counts as told only once its message has gone.
@@ -185,6 +190,7 @@ func SendScanIntervals(ctx context.Context, d *database.DB, reg *agentregistry.R
 	if err != nil {
 		return out, err
 	}
+	out.Busy = len(rows) - len(taken)
 	var mu sync.Mutex
 	var told db.ConfirmScanIntervalsParams
 	var release []string

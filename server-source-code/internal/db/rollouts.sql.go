@@ -812,6 +812,37 @@ func (q *Queries) ListRecoveredDisconnectedRingHosts(ctx context.Context, detail
 	return items, nil
 }
 
+const listRingTargetGroups = `-- name: ListRingTargetGroups :many
+SELECT DISTINCT r.policy_id, (t.value ->> 'id')::TEXT AS group_id
+FROM rollout_rings r CROSS JOIN LATERAL jsonb_array_elements(r.targets) t
+WHERE t.value ->> 'type' = 'group'
+`
+
+type ListRingTargetGroupsRow struct {
+	PolicyID string `json:"policy_id"`
+	GroupID  string `json:"group_id"`
+}
+
+func (q *Queries) ListRingTargetGroups(ctx context.Context) ([]ListRingTargetGroupsRow, error) {
+	rows, err := q.db.Query(ctx, listRingTargetGroups)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRingTargetGroupsRow
+	for rows.Next() {
+		var i ListRingTargetGroupsRow
+		if err := rows.Scan(&i.PolicyID, &i.GroupID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRingTargetHosts = `-- name: ListRingTargetHosts :many
 SELECT r.policy_id, r.id AS ring_id, r.ordinal, (t.value ->> 'id')::TEXT AS host_id
 FROM rollout_rings r CROSS JOIN LATERAL jsonb_array_elements(r.targets) t

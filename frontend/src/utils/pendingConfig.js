@@ -2,6 +2,7 @@ import api from "./api";
 
 export const APPLY_DELIVERY = {
 	SENT: "sent",
+	SENDING: "sending",
 	QUEUED: "queued_for_next_check_in",
 	NOTHING: "nothing_pending",
 	FAILED: "failed",
@@ -14,6 +15,12 @@ export const CONNECTED_AGENTS_NOTE =
 	"Connected agents get the changes now. Offline agents get them the next time they check in, and hosts that are being patched or rebooted once that has finished.";
 
 export const applyDeliveryToast = (data) => {
+	if (data?.compliance_scan_interval === APPLY_DELIVERY.FAILED) {
+		return { type: "warning", message: data.message };
+	}
+	if (data?.delivery === APPLY_DELIVERY.SENDING) {
+		return { type: "info", message: data.message };
+	}
 	if (data?.delivery === APPLY_DELIVERY.QUEUED) {
 		if (data.queued_reason === "patch_run") {
 			return {
@@ -97,6 +104,12 @@ export const pendingConfigAPI = {
 		api
 			.post(
 				`/hosts/${encodeURIComponent(hostId)}/integrations/apply-pending-config`,
+			)
+			.then((res) => res.data),
+	resendScanInterval: (hostId) =>
+		api
+			.post(
+				`/hosts/${encodeURIComponent(hostId)}/integrations/apply-pending-config?resend_scan_interval=true`,
 			)
 			.then((res) => res.data),
 	applyHosts: (hostIds) =>

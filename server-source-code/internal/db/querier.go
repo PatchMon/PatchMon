@@ -187,7 +187,8 @@ type Querier interface {
 	CompleteHostRebootsAfterBoot(ctx context.Context, arg CompleteHostRebootsAfterBootParams) ([]CompleteHostRebootsAfterBootRow, error)
 	CompleteRollout(ctx context.Context, arg CompleteRolloutParams) (int64, error)
 	ConfirmFleetMember(ctx context.Context, arg ConfirmFleetMemberParams) (MspFleetMember, error)
-	// A host whose agent started or whose connection ended since it was taken is left as not told.
+	// A host whose agent started or whose connection ended since it was taken is left as not told, and so is one whose agent
+	// is about to start with a new config.
 	ConfirmScanIntervals(ctx context.Context, arg ConfirmScanIntervalsParams) error
 	// The node is asked again at once: what else it says about the guest still counts.
 	ConfirmSnapshotThawed(ctx context.Context, arg ConfirmSnapshotThawedParams) (int64, error)
@@ -491,11 +492,12 @@ type Querier interface {
 	ForgetCredentialOfRunningScans(ctx context.Context, hostID string) error
 	ForgetFleetClusterMove(ctx context.Context, id string) error
 	ForgetFleetHomeToken(ctx context.Context, id string) error
+	// Makes the next send reach an agent that was never told its interval, or with resend any agent. An agent restarts its scan
+	// timer each time it is told.
+	ForgetScanInterval(ctx context.Context, arg ForgetScanIntervalParams) error
 	// A message sent shortly before a connection ended may never have been read. The same interval is sent a second time
 	// only once, or an agent that keeps reconnecting would restart its scan timer each time and never scan.
 	ForgetUnreadScanInterval(ctx context.Context, arg ForgetUnreadScanIntervalParams) error
-	// Makes the next send reach an agent that was never told its interval. One that was told keeps its scan timer.
-	ForgetUntoldScanInterval(ctx context.Context, hostID string) error
 	GetAcceptedVersionsByUserID(ctx context.Context, userID string) ([]string, error)
 	GetAccountLinkEnrolment(ctx context.Context, userID string) (AccountLinkEnrolment, error)
 	GetAccountLinkEnrolmentWait(ctx context.Context, arg GetAccountLinkEnrolmentWaitParams) (AccountLinkEnrolmentWait, error)
@@ -853,6 +855,7 @@ type Querier interface {
 	GiveBackDryRun(ctx context.Context, id string) error
 	GlobalSearch(ctx context.Context, arg GlobalSearchParams) ([]GlobalSearchRow, error)
 	GlobalSearchCounts(ctx context.Context, arg GlobalSearchCountsParams) (GlobalSearchCountsRow, error)
+	GroupHasEnrolmentToken(ctx context.Context, hostGroupID string) (bool, error)
 	GroupsInAfterRules(ctx context.Context, groupIds []string) (bool, error)
 	GuestIsProved(ctx context.Context, hostID string) (bool, error)
 	// Node and guest wait for each other only over a verified link, and for a run of at most 6 hours, as in GetHoldingPatchRun: a host
@@ -1028,6 +1031,8 @@ type Querier interface {
 	ListFleetServersForCSV(ctx context.Context) ([]ListFleetServersForCSVRow, error)
 	ListFreshVulnCveIDs(ctx context.Context, arg ListFreshVulnCveIDsParams) ([]string, error)
 	ListGroupsOfOtherMSPClients(ctx context.Context, arg ListGroupsOfOtherMSPClientsParams) ([]string, error)
+	// The policy a host in only each group gets; keep the ORDER BY in step with GetAssignedPolicyForHost.
+	ListGroupsWinningPolicies(ctx context.Context) ([]ListGroupsWinningPoliciesRow, error)
 	ListGuestReadsUnderWay(ctx context.Context) ([]ListGuestReadsUnderWayRow, error)
 	ListGuestsForMatching(ctx context.Context) ([]ListGuestsForMatchingRow, error)
 	ListGuestsForPicker(ctx context.Context, arg ListGuestsForPickerParams) ([]ListGuestsForPickerRow, error)
@@ -1175,6 +1180,7 @@ type Querier interface {
 	ListRecoveredDisconnectedRingHosts(ctx context.Context, detail *string) ([]ListRecoveredDisconnectedRingHostsRow, error)
 	ListRejectedVulnCveIDs(ctx context.Context, ids []string) ([]string, error)
 	ListRepositories(ctx context.Context, arg ListRepositoriesParams) ([]ListRepositoriesRow, error)
+	ListRingTargetGroups(ctx context.Context) ([]ListRingTargetGroupsRow, error)
 	ListRingTargetHosts(ctx context.Context, policyIds []string) ([]ListRingTargetHostsRow, error)
 	ListRoles(ctx context.Context) ([]RolePermission, error)
 	ListRolloutEvents(ctx context.Context, arg ListRolloutEventsParams) ([]ListRolloutEventsRow, error)

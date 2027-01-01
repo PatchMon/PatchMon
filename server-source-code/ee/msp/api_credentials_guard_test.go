@@ -398,6 +398,32 @@ func TestALimitedCredentialDoesNotLearnOfOtherGroups(t *testing.T) {
 	}
 }
 
+func TestACredentialDeletesAGroupOnlyWhenItMayGiveLaterHostsTheDefaultPolicy(t *testing.T) {
+	w := newAPIWorld(t)
+	group, pol, now := uuid.NewString(), uuid.NewString(), time.Now().UTC()
+	w.exec(`UPDATE policies SET settings = '{"version":1,"schedule":{"trigger":"on_available"},"reboot":{"reboot_policy":"always"}}' WHERE is_default`)
+	w.insert("host_groups", map[string]any{"id": group, "name": "by-hand", "created_at": now, "updated_at": now})
+	w.insert("policies", map[string]any{"id": pol, "name": "by hand", "priority": -100, "settings": `{"version":1,"schedule":{"trigger":"manual"}}`})
+	w.insert("policy_assignments", map[string]any{"id": uuid.NewString(), "policy_id": pol, "target_type": "group", "target_id": group})
+	pointing := w.credential("pointing", w.staffID, map[string][]string{"host": {"get"}})
+	w.exec(`UPDATE auto_enrollment_tokens SET default_host_group_id = $2 WHERE id = $1`, pointing.id, group)
+	for _, c := range []struct {
+		name   string
+		scopes map[string][]string
+		code   int
+		says   string
+	}{
+		{"groups", map[string][]string{"host_group": {"manage"}}, http.StatusForbidden, "needs the scope patching:run"},
+		{"patching", map[string][]string{"host_group": {"manage"}, "patching": {"run"}}, http.StatusForbidden, "needs the scope reboot:run"},
+		{"rebooting", map[string][]string{"host_group": {"manage"}, "patching": {"run"}, "reboot": {"run"}}, http.StatusOK, ""},
+	} {
+		rec := w.credential(c.name, w.staffID, c.scopes).do(http.MethodDelete, "/host_groups/"+group, nil)
+		if rec.Code != c.code || !strings.Contains(rec.Body.String(), c.says) {
+			t.Errorf("%s: %d %s, want %d %s", c.name, rec.Code, rec.Body, c.code, c.says)
+		}
+	}
+}
+
 func TestAHostThatLeavesTheGroupDuringAWriteIsNotChanged(t *testing.T) {
 	w := newAPIWorld(t, "pmvas")
 	c := w.credential("limited", w.staffID, everyScope(), w.alpha.groupID)

@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -45,6 +46,8 @@ type policyPermissionError struct {
 	showHosts bool
 	// record audits the refusal once the write's transaction has ended.
 	record func()
+	// group is the name of the group whose later hosts the refusal is about.
+	group string
 }
 
 func (e *policyPermissionError) Error() string { return e.msg }
@@ -78,6 +81,22 @@ func approvalRulesRefusal(hosts []string, showHosts bool) *policyPermissionError
 	return &policyPermissionError{code: approvalRulesPermissionCode, msg: approvalRulesPermissionMessage, hosts: capIDs(hosts), showHosts: showHosts}
 }
 
+// forGroup makes a refusal name the group it is about; groupID "" is none.
+func forGroup(ctx context.Context, q *db.Queries, err error, groupID string) error {
+	var pe *policyPermissionError
+	if groupID == "" || !errors.As(err, &pe) {
+		return err
+	}
+	g, lookup := q.GetHostGroupByID(ctx, groupID)
+	if lookup != nil {
+		return err
+	}
+	named := *pe
+	named.group = g.Name
+	named.msg = fmt.Sprintf("%s. Hosts that join the group %q later would be affected", pe.msg, g.Name)
+	return &named
+}
+
 // writePolicyPermissionError writes a 403 for a guard refusal and reports whether err was one.
 func writePolicyPermissionError(w http.ResponseWriter, err error) bool {
 	var pe *policyPermissionError
@@ -90,6 +109,9 @@ func writePolicyPermissionError(w http.ResponseWriter, err error) bool {
 	body := map[string]any{"error": pe.msg, "code": pe.code}
 	if pe.hosts != nil && pe.showHosts {
 		body["host_ids"] = pe.hosts
+	}
+	if pe.group != "" {
+		body["group_name"] = pe.group
 	}
 	JSON(w, http.StatusForbidden, body)
 	return true
@@ -131,6 +153,42 @@ func (g *PolicyGuard) may(r *http.Request, perm string) bool {
 	return false
 }
 
+// caller is what the one who makes a write may do. ownerPatch and ownerReboot are what the role allows, so that a refusal names the scope
+// only when the scope is what is missing.
+type caller struct {
+	withKey, ownerPatch, ownerReboot            bool
+	canPatch, canReboot, canHosts, canApprovals bool
+}
+
+func (g *PolicyGuard) caller(r *http.Request) caller {
+	return caller{withKey: middleware.GetApiToken(r.Context()) != nil,
+		ownerPatch: roleHasPermission(r, g.perms, "can_manage_patching"), ownerReboot: roleHasPermission(r, g.perms, "can_reboot_hosts"),
+		canPatch: g.may(r, "can_manage_patching"), canReboot: g.may(r, "can_reboot_hosts"),
+		canHosts: g.may(r, "can_manage_hosts"), canApprovals: g.may(r, "can_manage_approval_rules")}
+}
+
+func (c caller) patchRefusal() error {
+	if c.withKey && c.ownerPatch {
+		return errAutoPatchScope
+	}
+	return errAutoPatchPermission
+}
+
+func (c caller) rebootRefusal() error {
+	if c.withKey && c.ownerReboot {
+		return errAutoRebootScope
+	}
+	return errAutoRebootPermission
+}
+
+func (c caller) approvalRefusal(hosts []string, showHosts bool) *policyPermissionError {
+	e := approvalRulesRefusal(hosts, showHosts)
+	if c.withKey {
+		e.msg = approvalRulesKeyMessage
+	}
+	return e
+}
+
 // hostLister lists the hosts a write can change, read inside the write's transaction; nil means every host.
 type hostLister func(ctx context.Context, q *db.Queries) ([]string, error)
 
@@ -141,14 +199,7 @@ func (g *PolicyGuard) For(r *http.Request, hosts hostLister) store.PolicyWriteCh
 		return nil
 	}
 	actor, _ := r.Context().Value(middleware.UserIDKey).(string)
-	return &automationCheck{hosts: hosts, actor: actor, withKey: middleware.GetApiToken(r.Context()) != nil,
-		ownerPatch: roleHasPermission(r, g.perms, "can_manage_patching"), ownerReboot: roleHasPermission(r, g.perms, "can_reboot_hosts"),
-		canPatch:     g.may(r, "can_manage_patching"),
-		canReboot:    g.may(r, "can_reboot_hosts"),
-		canHosts:     g.may(r, "can_manage_hosts"),
-		canApprovals: g.may(r, "can_manage_approval_rules"),
-		canViewHosts: g.may(r, "can_view_hosts"),
-		audit:        g.refusalAudit(r)}
+	return &automationCheck{hosts: hosts, actor: actor, groups: true, caller: g.caller(r), canViewHosts: g.may(r, "can_view_hosts"), audit: g.refusalAudit(r)}
 }
 
 // ForGroups is For for a change of the hosts' groups, which also audits what it changes about their integrations and
@@ -158,6 +209,7 @@ func (g *PolicyGuard) ForGroups(r *http.Request, hosts hostLister) store.PolicyW
 		return nil
 	}
 	c := g.For(r, hosts).(*automationCheck)
+	c.groups = false
 	if g.audit != nil {
 		meta := map[string]any{"path": r.URL.Path}
 		if key := middleware.GetApiToken(r.Context()); key != nil {
@@ -169,10 +221,37 @@ func (g *PolicyGuard) ForGroups(r *http.Request, hosts hostLister) store.PolicyW
 	return c
 }
 
+// ForGroupDelete is ForGroups for deleting a group, which also moves the enrolment tokens that point at it to no group.
+func (g *PolicyGuard) ForGroupDelete(r *http.Request, groupID string) store.PolicyWriteCheck {
+	if g == nil {
+		return nil
+	}
+	return &groupDeleteCheck{PolicyWriteCheck: g.ForGroups(r, hostsInGroup(groupID)), tokens: g.ForToken(r), groupID: groupID}
+}
+
+type groupDeleteCheck struct {
+	store.PolicyWriteCheck
+	tokens  *TokenCheck
+	groupID string
+}
+
+func (c *groupDeleteCheck) Before(ctx context.Context, q *db.Queries) error {
+	pointedAt, err := q.GroupHasEnrolmentToken(ctx, c.groupID)
+	if err != nil {
+		return err
+	}
+	if pointedAt {
+		if err := c.tokens.Moves(ctx, q, c.groupID, ""); err != nil {
+			return forGroup(ctx, q, err, c.groupID)
+		}
+	}
+	return c.PolicyWriteCheck.Before(ctx, q)
+}
+
 // TokenCheck checks an enrolment token's default group inside the token's write.
 type TokenCheck struct {
-	canPatch, canReboot, canHosts, canApprovals bool
-	audit                                       func(*policyPermissionError, map[string]any)
+	caller
+	audit func(*policyPermissionError, map[string]any)
 }
 
 // ForToken reads the caller's permissions before the write starts, or returns nil without a guard.
@@ -180,8 +259,7 @@ func (g *PolicyGuard) ForToken(r *http.Request) *TokenCheck {
 	if g == nil {
 		return nil
 	}
-	return &TokenCheck{canPatch: roleHasPermission(r, g.perms, "can_manage_patching"), canReboot: roleHasPermission(r, g.perms, "can_reboot_hosts"),
-		canHosts: roleHasPermission(r, g.perms, "can_manage_hosts"), canApprovals: roleHasPermission(r, g.perms, "can_manage_approval_rules"), audit: g.refusalAudit(r)}
+	return &TokenCheck{caller: g.caller(r), audit: g.refusalAudit(r)}
 }
 
 // Edit checks a changed token. The groups are compared whenever they differ, also on a token that lets nobody in, or it
@@ -221,28 +299,43 @@ func (c *TokenCheck) Moves(ctx context.Context, q *db.Queries, from, to string) 
 			return errReportingPermission
 		}
 	}
-	if to == "" {
-		return nil
-	}
-	a, err := policy.GroupMemberAutomation(ctx, q, to)
+	groups, err := policy.GroupAutomationsNow(ctx, q)
 	if err != nil {
 		return err
 	}
-	if a.Automatic() && !c.canPatch {
-		return errAutoPatchPermission
+	was := groups.Member(from)
+	now, fourEyes, err := policy.GroupMember(ctx, q, to)
+	if err != nil {
+		return err
 	}
-	if a.Automatic() && a.Reboots() && !c.canReboot {
-		return errAutoRebootPermission
+	// A named group is also checked on its own, so that it does not matter what the token gave before.
+	named := to != ""
+	if !named {
+		none := groups.Member("")
+		now, fourEyes = none.Automation, none.SecondApprover
+	}
+	if now.Automatic() && !c.canPatch && (named || !now.Same(was.Automation)) {
+		return c.patchRefusal()
+	}
+	if now.Automatic() && now.Reboots() && !c.canReboot && (named || !now.Same(was.Automation)) {
+		return c.rebootRefusal()
 	}
 	if c.canApprovals {
 		return nil
 	}
-	loosens, err := policy.GroupMemberLoosensApproval(ctx, q, to)
-	if err != nil || !loosens {
-		return err
+	loosens := was.SecondApprover && !fourEyes
+	if named && !loosens {
+		if loosens, err = policy.GroupMemberLoosensApproval(ctx, q, to); err != nil {
+			return err
+		}
 	}
-	e := approvalRulesRefusal(nil, false)
-	e.record = func() { c.audit(e, map[string]any{"group_id": to, "reason": "enrolment token default group"}) }
+	if !loosens {
+		return nil
+	}
+	e := c.approvalRefusal(nil, false)
+	e.record = func() {
+		c.audit(e, map[string]any{"group_id": to, "from_group_id": from, "reason": "enrolment token default group"})
+	}
 	return e
 }
 
@@ -268,7 +361,7 @@ func (g *PolicyGuard) refusalAudit(r *http.Request) func(*policyPermissionError,
 // ApprovalsOnly is the check for a write no user makes (enrolment by token): it refuses only a change that
 // turns approval.approver_must_differ off for a host, since no one could hold can_manage_approval_rules.
 func (g *PolicyGuard) ApprovalsOnly(ctx context.Context, hosts hostLister) store.PolicyWriteCheck {
-	c := &automationCheck{hosts: hosts, canPatch: true, canReboot: true, canHosts: true}
+	c := &automationCheck{hosts: hosts, caller: caller{canPatch: true, canReboot: true, canHosts: true}}
 	if g != nil && g.audit != nil {
 		audit := g.audit
 		c.audit = func(e *policyPermissionError, meta map[string]any) {
@@ -297,24 +390,59 @@ func hostsOfPolicies(ids ...string) hostLister {
 }
 
 type automationCheck struct {
-	hosts   hostLister
-	actor   string
-	withKey bool
-	// ownerPatch and ownerReboot are what the role allows, so that a refusal names the scope only when the scope is what is missing.
-	ownerPatch, ownerReboot bool
-	canPatch                bool
-	canReboot               bool
-	canHosts                bool
-	canApprovals            bool
-	canViewHosts            bool
-	audit                   func(*policyPermissionError, map[string]any)
-	ids                     []string
-	before                  map[string]policy.Automation
-	approvalBefore          map[string]bool
-	integBefore             map[string]policy.IntegrationSettings
-	reportBefore            policy.HostReporting
-	assignedBefore          policy.AssignedSections
-	groupAudit              *store.AuditEntry
+	caller
+	hosts          hostLister
+	actor          string
+	canViewHosts   bool
+	audit          func(*policyPermissionError, map[string]any)
+	ids            []string
+	before         map[string]policy.Automation
+	approvalBefore map[string]bool
+	integBefore    map[string]policy.IntegrationSettings
+	reportBefore   policy.HostReporting
+	assignedBefore policy.AssignedSections
+	groupAudit     *store.AuditEntry
+	// groups also compares what each group gives hosts that join it later.
+	groups       bool
+	groupsBefore policy.GroupAutomations
+}
+
+func (c *automationCheck) comparesGroups() bool {
+	return c.groups && (!c.canPatch || !c.canReboot || !c.canApprovals)
+}
+
+// starts refuses automatic runs in a form there was not before.
+func (c *automationCheck) starts(was, now policy.Automation) error {
+	if !now.Automatic() || now.Same(was) {
+		return nil
+	}
+	if !c.canPatch {
+		return c.patchRefusal()
+	}
+	if now.Reboots() && !c.canReboot {
+		return c.rebootRefusal()
+	}
+	return nil
+}
+
+func (c *automationCheck) checkGroups(ctx context.Context, q *db.Queries) error {
+	if !c.comparesGroups() {
+		return nil
+	}
+	after, err := policy.GroupAutomationsNow(ctx, q)
+	if err != nil {
+		return err
+	}
+	return after.Changes(c.groupsBefore, func(groupID string, was, now policy.MemberAutomation) error {
+		if was.SecondApprover && !now.SecondApprover && !c.canApprovals {
+			e := c.approvalRefusal(nil, false)
+			if c.audit != nil {
+				e.record = func() { c.audit(e, map[string]any{"group_id": groupID, "reason": "hosts that join later"}) }
+			}
+			return forGroup(ctx, q, e, groupID)
+		}
+		return forGroup(ctx, q, c.starts(was.Automation, now.Automation), groupID)
+	})
 }
 
 func (c *automationCheck) Before(ctx context.Context, q *db.Queries) error {
@@ -334,6 +462,11 @@ func (c *automationCheck) Before(ctx context.Context, q *db.Queries) error {
 	if c.before, c.approvalBefore, err = policy.AutomationAndApprovalFor(ctx, q, c.ids); err != nil {
 		return err
 	}
+	if c.comparesGroups() {
+		if c.groupsBefore, err = policy.GroupAutomationsNow(ctx, q); err != nil {
+			return err
+		}
+	}
 	if c.integBefore, err = policy.IntegrationsFor(ctx, q, c.ids); err != nil {
 		return err
 	}
@@ -348,9 +481,9 @@ func (c *automationCheck) Before(ctx context.Context, q *db.Queries) error {
 	return err
 }
 
-// After refuses when a host ends up with automatic runs in a form it did not have before without can_manage_patching,
-// or, when those runs reboot, without can_reboot_hosts, or changes a host's effective integrations or host-down alerts,
-// or what an assignment says about either even for a group without hosts, without can_manage_hosts. Otherwise it writes pending config for the
+// After refuses when a host, or one that joins any group later, ends up with automatic runs in a form it did not have before without
+// can_manage_patching, or, when those runs reboot, without can_reboot_hosts, or changes a host's effective integrations or host-down
+// alerts, or what an assignment says about either even for a group without hosts, without can_manage_hosts. Otherwise it writes pending config for the
 // hosts whose effective integrations changed.
 func (c *automationCheck) After(ctx context.Context, q *db.Queries) error {
 	after, approval, err := policy.AutomationAndApprovalFor(ctx, q, c.ids)
@@ -365,10 +498,7 @@ func (c *automationCheck) After(ctx context.Context, q *db.Queries) error {
 			}
 		}
 		if len(loosened) > 0 {
-			e := approvalRulesRefusal(loosened, c.canViewHosts)
-			if c.withKey {
-				e.msg = approvalRulesKeyMessage
-			}
+			e := c.approvalRefusal(loosened, c.canViewHosts)
 			if c.audit != nil {
 				n := len(loosened)
 				e.record = func() { c.audit(e, map[string]any{"hosts": n}) }
@@ -377,23 +507,12 @@ func (c *automationCheck) After(ctx context.Context, q *db.Queries) error {
 		}
 	}
 	for id, a := range after {
-		b := c.before[id]
-		if !a.Automatic() || a.Same(b) {
-			continue
+		if err := c.starts(c.before[id], a); err != nil {
+			return err
 		}
-		patch, reboot := errAutoPatchPermission, errAutoRebootPermission
-		if c.withKey && c.ownerPatch {
-			patch = errAutoPatchScope
-		}
-		if c.withKey && c.ownerReboot {
-			reboot = errAutoRebootScope
-		}
-		if !c.canPatch {
-			return patch
-		}
-		if a.Reboots() && !c.canReboot {
-			return reboot
-		}
+	}
+	if err := c.checkGroups(ctx, q); err != nil {
+		return err
 	}
 	integ, err := policy.IntegrationsFor(ctx, q, c.ids)
 	if err != nil {
@@ -412,11 +531,11 @@ func (c *automationCheck) After(ctx context.Context, q *db.Queries) error {
 		if err != nil {
 			return err
 		}
-		if !assigned.SameIntegrations(c.assignedBefore) {
-			return errIntegrationsPermission
+		if same, group := assigned.SameIntegrations(c.assignedBefore); !same {
+			return forGroup(ctx, q, errIntegrationsPermission, group)
 		}
-		if !assigned.SameReporting(c.assignedBefore) {
-			return errReportingPermission
+		if same, group := assigned.SameReporting(c.assignedBefore); !same {
+			return forGroup(ctx, q, errReportingPermission, group)
 		}
 	}
 	if err := c.checkReporting(ctx, q, integ); err != nil {

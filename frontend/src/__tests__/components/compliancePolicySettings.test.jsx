@@ -22,16 +22,17 @@ vi.mock("../../utils/complianceApi", async (importOriginal) => {
 
 vi.mock("../../utils/pendingConfig", async (importOriginal) => ({
 	...(await importOriginal()),
-	pendingConfigAPI: { applyHost: vi.fn() },
+	pendingConfigAPI: { resendScanInterval: vi.fn() },
 }));
 
 import OpenScapContentLine from "../../components/compliance/OpenScapContentLine";
 import SettingsTabRedirect from "../../components/compliance/SettingsTabRedirect";
+import HostPolicyTab from "../../components/host/HostPolicyTab";
 import ScanIntervalNotice from "../../components/host/ScanIntervalNotice";
 import { IntegrationsSection } from "../../components/policies/PolicySettingsSections";
 import { ToastProvider } from "../../contexts/ToastContext";
 import { complianceAPI } from "../../utils/complianceApi";
-import { effectiveRows } from "../../utils/hostPolicy";
+import { effectiveRows, hostPolicyAPI } from "../../utils/hostPolicy";
 import { pendingConfigAPI } from "../../utils/pendingConfig";
 import { inheritanceFor } from "../../utils/policyInheritance";
 
@@ -171,13 +172,15 @@ describe("what the Policy tab says about the agent's interval", () => {
 		);
 
 	it("can send a waiting change at once", async () => {
-		pendingConfigAPI.applyHost.mockResolvedValue({ message: "It was sent" });
+		pendingConfigAPI.resendScanInterval.mockResolvedValue({
+			message: "It was sent",
+		});
 		show({ state: "waiting", agent_minutes: null });
 		expect(screen.getByText(/does not have the policy's scan/)).toBeVisible();
 		expect(screen.queryByText(/Until then/)).toBeNull();
 		await userEvent.click(screen.getByRole("button", { name: "Send now" }));
 		await waitFor(() =>
-			expect(pendingConfigAPI.applyHost).toHaveBeenCalledWith("h1"),
+			expect(pendingConfigAPI.resendScanInterval).toHaveBeenCalledWith("h1"),
 		);
 		expect(await screen.findByText("It was sent")).toBeVisible();
 	});
@@ -186,5 +189,73 @@ describe("what the Policy tab says about the agent's interval", () => {
 		show({ state: "waiting", agent_minutes: 1440 }, { canManageHosts: false });
 		expect(screen.getByText(/Until then it scans every 1 day/)).toBeVisible();
 		expect(screen.queryByRole("button")).toBeNull();
+	});
+});
+
+describe("sending the scan interval again from the Policy tab", () => {
+	const show = async (mode, props, state) => {
+		pendingConfigAPI.resendScanInterval.mockReset();
+		vi.spyOn(hostPolicyAPI, "getDockerStatus").mockResolvedValue(null);
+		vi.spyOn(hostPolicyAPI, "getEffective").mockResolvedValue({
+			integrations: {
+				compliance_mode: mode,
+				compliance_scan_interval_minutes: 360,
+			},
+			compliance_scan_interval_state: state,
+		});
+		render(
+			<MemoryRouter>
+				<QueryClientProvider client={new QueryClient()}>
+					<ToastProvider>
+						<HostPolicyTab
+							hostId="h1"
+							osType="linux"
+							canManageHosts
+							{...props}
+						/>
+					</ToastProvider>
+				</QueryClientProvider>
+			</MemoryRouter>,
+		);
+		await screen.findAllByText("Compliance scanning");
+	};
+	const links = () => screen.queryAllByRole("button", { name: "Send again" });
+
+	it.each([
+		{ delivery: "sent", compliance_scan_interval: "sent" },
+		{ delivery: "sending", compliance_scan_interval: "sending" },
+		{ delivery: "sent", compliance_scan_interval: "failed" },
+	])("is there for a host on a schedule: %o", async (answer) => {
+		await show("scheduled");
+		expect(screen.queryByText(/does not have the policy's scan/)).toBeNull();
+		expect(screen.queryByText(/also applies/)).toBeNull();
+		pendingConfigAPI.resendScanInterval.mockResolvedValue({
+			...answer,
+			message: "What the server says",
+		});
+		await userEvent.click(links()[0]);
+		expect(pendingConfigAPI.resendScanInterval).toHaveBeenCalledWith("h1");
+		expect(await screen.findByText("What the server says")).toBeVisible();
+	});
+
+	it("leaves it to the notice while that is shown", async () => {
+		await show("scheduled", {}, { state: "waiting", agent_minutes: null });
+		expect(screen.getByRole("button", { name: "Send now" })).toBeVisible();
+		expect(links()).toHaveLength(0);
+	});
+
+	it("says that it applies pending changes too", async () => {
+		await show("scheduled", {
+			integrationsData: { pending_config_exists: true },
+		});
+		expect(screen.getAllByText(/also applies this host's/)[0]).toBeVisible();
+	});
+
+	it.each([
+		["on_demand", {}],
+		["scheduled", { canManageHosts: false }],
+	])("is not there for %s with %o", async (mode, props) => {
+		await show(mode, props);
+		expect(links()).toHaveLength(0);
 	});
 });
