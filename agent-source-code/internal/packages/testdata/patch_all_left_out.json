@@ -1,0 +1,57 @@
+[
+	{
+		"name": "Cumulative update",
+		"type_code": 1,
+		"category_ids": ["0fa1201d-4330-4fa8-8ae9-b877473b6441"],
+		"reported_type": "Software",
+		"left_out": ""
+	},
+	{
+		"name": "Update without a category",
+		"type_code": 1,
+		"reported_type": "Software",
+		"left_out": ""
+	},
+	{
+		"name": "AudioProcessingObject Driver Update",
+		"type_code": 2,
+		"reported_type": "Driver",
+		"left_out": "driver"
+	},
+	{
+		"name": "Optional driver",
+		"type_code": 2,
+		"browse_only": true,
+		"reported_type": "Driver",
+		"left_out": "driver"
+	},
+	{
+		"name": "Optional preview",
+		"type_code": 1,
+		"browse_only": true,
+		"reported_type": "Software",
+		"left_out": "optional"
+	},
+	{
+		"name": "Windows 11, version 25H2",
+		"type_code": 1,
+		"category_ids": ["3689bdc8-b205-4af4-8d4a-a63924c5e9d5"],
+		"reported_type": "FeatureUpgrade",
+		"left_out": "feature_upgrade"
+	},
+	{
+		"name": "Optional feature upgrade",
+		"type_code": 1,
+		"browse_only": true,
+		"category_ids": ["3689BDC8-B205-4AF4-8D4A-A63924C5E9D5"],
+		"reported_type": "FeatureUpgrade",
+		"left_out": "feature_upgrade"
+	},
+	{
+		"name": "Feature upgrade by category name",
+		"type_code": 1,
+		"categories": ["Upgrades"],
+		"reported_type": "Software",
+		"left_out": "feature_upgrade"
+	}
+]

@@ -4,6 +4,7 @@ import {
 	hasRejectedReport,
 	isReadOnlyHost,
 } from "./hostStatus";
+import { onlyLeftOut } from "./patchAllLeftOut";
 import { latestRebootNotice } from "./rebootApi";
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
@@ -137,9 +138,13 @@ export const hostStatusSentence = ({
 
 	const security = host.securityUpdatesCount || 0;
 	const total = Math.max(host.updatesCount || 0, security);
-	const updates = showUpdates
-		? updatesPhrase(security, total, past, when)
-		: null;
+	const left = past || security > 0 ? null : onlyLeftOut(host.patch_all);
+	if (left && plainLead) lead += " and up to date with Patch all";
+	const updates = !showUpdates
+		? null
+		: left
+			? `${left.text} ${left.count === 1 ? "is" : "are"} left${plainLead ? "" : ", which Patch all does not install"}`
+			: updatesPhrase(security, total, past, when);
 
 	const facts = [];
 	if (updates) facts.push(updates);

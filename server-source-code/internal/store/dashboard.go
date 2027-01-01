@@ -1034,6 +1034,9 @@ func (s *DashboardStore) GetHostDetail(ctx context.Context, hostID string, histo
 		"outdated_packages": stats.Column2,
 		"security_updates":  stats.Column3,
 	}
+	if plan, err := patchAllPlan(ctx, d.Queries, hostID, host.OSType); err == nil && plan != nil {
+		res["patch_all"] = plan
+	}
 
 	hostPackages, _ := s.getHostPackagesWithPackages(ctx, hostID)
 	res["host_packages"] = hostPackages

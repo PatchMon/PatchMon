@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { getAll, wizardProps } = vi.hoisted(() => ({
@@ -72,6 +73,63 @@ const openWizard = async () => {
 	await waitFor(() => expect(wizardProps.current).not.toBeNull());
 	return wizardProps.current;
 };
+
+describe("Patch all on a Windows host", () => {
+	const windowsHost = (patch_all, outdated_packages) => ({
+		...linuxHost,
+		os_type: "Windows 11",
+		stats: { security_updates: 0, outdated_packages },
+		patch_all,
+	});
+	const show = (host, canViewPackages = true) =>
+		render(
+			<QueryClientProvider client={new QueryClient()}>
+				<MemoryRouter>
+					<HostPatchActions
+						host={host}
+						hostId="h1"
+						connected
+						onPatchAll={vi.fn()}
+						canViewPackages={canViewPackages}
+					/>
+				</MemoryRouter>
+			</QueryClientProvider>,
+		);
+	const driver = { left_out: { driver: 1 } };
+
+	it("counts only what it takes and links to the rest", () => {
+		show(windowsHost({ updates: 4, apps: 2, ...driver }, 7));
+		expect(patchAllButton()).toHaveTextContent("Patch all updates (6)");
+		expect(patchAllButton()).toBeEnabled();
+		expect(screen.getByText("0 security, 7 in total")).toBeInTheDocument();
+		expect(screen.getByTestId("patch-all-left-out")).toHaveTextContent(
+			"1 driver update isn't included. Choose it with Patch selected.",
+		);
+		expect(
+			screen.getByRole("link", { name: "Choose it with Patch selected." }),
+		).toHaveAttribute(
+			"href",
+			"/packages?host=h1&filter=outdated&select=driver",
+		);
+	});
+
+	it("is off, with the reason, when only such updates are left", () => {
+		show(windowsHost({ updates: 0, apps: 0, ...driver }, 1));
+		expect(patchAllButton()).toBeDisabled();
+		expect(patchAllButton()).toHaveTextContent("Patch all updates (0)");
+		expect(
+			screen.getByText(/This host is up to date with Patch all\./),
+		).toBeInTheDocument();
+	});
+
+	it("gives no link to a user who cannot open the packages", () => {
+		show(windowsHost({ updates: 1, apps: 0, ...driver }, 2), false);
+		expect(screen.getByTestId("patch-all-left-out")).toHaveTextContent(
+			"1 driver update isn't included.",
+		);
+		expect(screen.queryByRole("link")).toBeNull();
+	});
+});
 
 describe("HostPatchActions", () => {
 	it("loads nothing until the security action is used", () => {

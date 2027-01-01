@@ -117,6 +117,27 @@ afterEach(() => {
 	vi.clearAllMocks();
 });
 
+describe("a link that selects what Patch all leaves out", () => {
+	it("selects only the updates of that kind that can be patched", async () => {
+		const left = { "pkg-b": "driver", "pkg-c": "driver", "pkg-d": "optional" };
+		packagesAPI.getAll.mockImplementation(() => {
+			const res = respond(NAMES, { "pkg-c": false });
+			for (const p of res.data.packages) {
+				p.packageHosts[0].patchAllLeftOut = left[p.name];
+			}
+			return Promise.resolve(res);
+		});
+		renderPage("/packages?host=h1&filter=outdated&select=driver");
+		await loaded();
+		await waitFor(() =>
+			expect(selectedFlags()).toEqual([false, true, false, false, false]),
+		);
+		expect(packagesAPI.getAll).toHaveBeenCalledWith(
+			expect.objectContaining({ host: "h1", needsUpdate: "true", limit: 500 }),
+		);
+	});
+});
+
 describe("Packages shift-click range selection", () => {
 	it("selects the rows between the anchor and a shift-clicked row", async () => {
 		renderPage("/packages?host=h1");

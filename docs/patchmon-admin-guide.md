@@ -1368,7 +1368,9 @@ Per-host patch run history and trigger point. Shows:
 
 - A **Pending updates** panel, for users with `can_manage_patching`, showing how many security updates and how many updates in total the host has pending, with two buttons:
     - **Patch security updates (N)** opens the Patch Wizard for this host with every pending security update selected, as a `patch_package` run, so you can trim the list, validate and approve it. On Windows only the updates PatchMon can patch are included.
-    - **Patch all updates (N)** opens the same wizard as the **Patch all** button in the header.
+    - **Patch all updates (N)** opens the same wizard as the **Patch all** button in the header. On a Windows host N counts only what Patch all installs. What it leaves out is listed below the buttons, for example "1 driver update isn't included. Choose it with Patch selected."; the link opens the host's packages with those updates selected.
+
+  When only such updates are left, the button is off, and the sentence at the top of the page says so: "win-01 is online and up to date with Patch all; 1 optional update is left." The **Outdated** figure still counts them.
 
   On a phone the same panel is at the top of the host page. Both buttons are disabled while the agent is offline or when there is nothing to patch, and the reason is shown under them. **Patch security updates** is also disabled on Arch Linux hosts, which do not support partial upgrades; use **Patch all updates** there.
 - A filterable, sortable, paginated list of runs for this host.
@@ -2337,7 +2339,7 @@ On a Windows host the wizard shows two scope boxes, both ticked by default. At l
 
 Patch all checks the host again when the run starts, so it installs whatever is pending at that moment, not what was pending when the run was queued or validated. Approving a validated Patch all works the same way.
 
-**Drivers, optional updates and feature upgrades are never part of Patch all.** Select them individually with **Patch selected**. Selecting a feature upgrade (for example a move to a new Windows 11 version) shows a warning in the wizard: "Feature upgrades download several GB, can take over an hour and need one or more reboots to finish."
+**Drivers, optional updates and feature upgrades are never part of Patch all.** Select them individually with **Patch selected**. The wizard shows how many updates are waiting for Patch all on the host and what it leaves out, and a finished Patch all run lists what is still waiting under **Still waiting on this host**. That list shows the host as it is now, not as it was when the run ended. The totals on the dashboard, in alerts and in the API count every pending update, these included. Selecting a feature upgrade (for example a move to a new Windows 11 version) shows a warning in the wizard: "Feature upgrades download several GB, can take over an hour and need one or more reboots to finish."
 
 To keep something out of Patch all on one host, hide the update in Windows (hidden updates disappear from PatchMon too), or pin the app with `winget pin add`. Once the next report has seen the pin, the app is shown as pinned and Patch all leaves it out. If the pin was added after the last report, the agent still checks it before upgrading: the app is not upgraded and the item ends **Skipped** with "Pinned in winget: remove the pin to update it".
 

@@ -62,6 +62,7 @@ import { useHasMacHosts } from "../hooks/useHasMacHosts";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import { useRangeSelect } from "../hooks/useRangeSelect";
 import { dashboardAPI, packagesAPI } from "../utils/api";
+import { fetchHostPackages } from "../utils/hostPackages";
 import { isMacOSHost } from "../utils/hostPlatform";
 import { failedToLoad } from "../utils/loadErrors";
 import { packageCategoryLabel } from "../utils/packageCategory";
@@ -454,6 +455,51 @@ const Packages = () => {
 			return next;
 		});
 	};
+
+	const selectParam = searchParams.get("select");
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the link's own host and reason decide what is selected.
+	useEffect(() => {
+		if (!selectParam || !hostParam) return undefined;
+		let left = false;
+		fetchHostPackages(hostParam, { needsUpdate: "true" })
+			.then((pkgs) => {
+				if (left) return;
+				const chosen = pkgs
+					.map((p) => [
+						p.name,
+						windowsPatchInfo(
+							p.packageHosts?.find((h) => h.hostId === hostParam),
+						),
+					])
+					.filter(
+						([, info]) =>
+							info.patchable && info.patchAllLeftOut === selectParam,
+					);
+				setSelectedPackages(chosen.map(([name]) => name));
+				setSelectedPackageMeta(
+					Object.fromEntries(
+						chosen.map(([name, { source, featureUpgrade }]) => [
+							name,
+							{ source, featureUpgrade },
+						]),
+					),
+				);
+				setSearchParams(
+					(prev) => {
+						const next = new URLSearchParams(prev);
+						next.delete("select");
+						return next;
+					},
+					{ replace: true },
+				);
+			})
+			.catch(() => {
+				if (!left) toast.error("The updates could not be selected.");
+			});
+		return () => {
+			left = true;
+		};
+	}, [selectParam, hostParam]);
 
 	const handleSelectPackage = (pkg) => {
 		if (!isPackageSelectable(pkg)) return;

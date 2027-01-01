@@ -50,6 +50,7 @@ import {
 } from "../utils/hostPolicy";
 import { snapshotSkipText, snapshotWarningText } from "../utils/hypervisorText";
 import { failedToLoad } from "../utils/loadErrors";
+import { patchAllCountText } from "../utils/patchAllLeftOut";
 import {
 	awaitsSecondApprover,
 	FOUR_EYES_WAITING_LABEL,
@@ -89,6 +90,7 @@ import FailedDryRunNotice, {
 	PatchAnywayRow,
 } from "./patching/FailedDryRunNotice";
 import OfflineHostsNotice from "./patching/OfflineHostsNotice";
+import PatchAllLeftOut from "./patching/PatchAllLeftOut";
 import RemovedPackagesNotice from "./patching/RemovedPackagesNotice";
 import SingleHostPatchReview from "./patching/SingleHostPatchReview";
 import ValidationOutput from "./patching/ValidationOutput";
@@ -873,7 +875,9 @@ function PatchWizardSteps({
 			queryKey: ["patching-preview-run", hostId],
 			queryFn: () => patchingAPI.getPreviewRun(hostId),
 			staleTime: 30 * 1000,
-			enabled: needsPolicyData,
+			enabled:
+				needsPolicyData ||
+				(isOpen && windowsPatchAll && previewHostIds.length === 1),
 		})),
 	});
 	const previewByTarget = useMemo(() => {
@@ -1786,6 +1790,16 @@ function PatchWizardSteps({
 			</div>
 		) : null;
 
+	const patchAllNote = (preview, scope) =>
+		preview?.patch_all ? (
+			<div className="mt-2 space-y-1">
+				<p className="text-sm text-secondary-700 dark:text-secondary-200">
+					{patchAllCountText(preview.patch_all, scope)}
+				</p>
+				<PatchAllLeftOut leftOut={preview.patch_all.left_out} />
+			</div>
+		) : null;
+
 	const windowsScopePicker = (
 		<div className="mb-4 space-y-2">
 			<p className="text-sm font-medium text-secondary-700 dark:text-white">
@@ -1823,6 +1837,8 @@ function PatchWizardSteps({
 				{windowsPatchAllSummary(windowsScope)}
 				{scopeValid ? ` ${restartNote(rebootPolicy)}` : ""}
 			</p>
+			{selectedTargets.length === 1 &&
+				patchAllNote(previewByTarget[selectedTargets[0].id], windowsScope)}
 		</div>
 	);
 
@@ -3231,6 +3247,8 @@ function PatchWizardSteps({
 													: runMacosScope
 														? macosPatchAllSummary(runMacosScope)
 														: "All pending system package updates on this host will be installed."}
+												{runWindowsScope &&
+													patchAllNote(preview, runWindowsScope)}
 											</div>
 										) : (
 											<TableShell unbounded>

@@ -1110,6 +1110,8 @@ type Querier interface {
 	ListPatchRunsOrderByStatusDesc(ctx context.Context, arg ListPatchRunsOrderByStatusDescParams) ([]ListPatchRunsOrderByStatusDescRow, error)
 	ListPendingConfigHostIDs(ctx context.Context) ([]string, error)
 	ListPendingPatchRunItems(ctx context.Context, patchRunID string) ([]PatchRunItem, error)
+	// What Patch all takes and leaves out on a Windows host is decided from these rows by store.patchAllLeftOut.
+	ListPendingWindowsPatchability(ctx context.Context, hostID string) ([]ListPendingWindowsPatchabilityRow, error)
 	ListPolicies(ctx context.Context) ([]ListPoliciesRow, error)
 	// Only what the actions of a host come from. Keep the winner's ORDER BY in step with GetAssignedPolicyForHost.
 	ListPolicyActionLayers(ctx context.Context, hostIds []string) ([]ListPolicyActionLayersRow, error)

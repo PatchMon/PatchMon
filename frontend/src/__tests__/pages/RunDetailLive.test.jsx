@@ -215,6 +215,23 @@ describe("RunDetail live to completed", () => {
 		expect(FakeSocket.instances).toHaveLength(1);
 	});
 
+	it("says what a finished Patch all left on the host", async () => {
+		getRunById.mockResolvedValue({
+			...baseRun,
+			patch_type: "patch_all",
+			status: "completed",
+			shell_output: "The whole output",
+			patch_all_left_out: { driver: 1 },
+		});
+		renderPage();
+		expect(
+			await screen.findByText("Still waiting on this host"),
+		).toBeInTheDocument();
+		expect(screen.getByTestId("patch-all-left-out")).toHaveTextContent(
+			"1 driver update isn't included. Choose it with Patch selected.",
+		);
+	});
+
 	it("opens no live view for a run that was stopped and has ended", async () => {
 		getRunById.mockResolvedValue({
 			...baseRun,

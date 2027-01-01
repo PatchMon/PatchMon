@@ -637,6 +637,25 @@ describe("PatchWizard on Windows hosts", () => {
 		).toBeDisabled();
 	});
 
+	it("counts what Patch all takes in the chosen scope and names the rest", async () => {
+		patchingAPI.getPreviewRun.mockResolvedValue({
+			patch_all: { updates: 4, apps: 2, left_out: { driver: 1 } },
+		});
+		renderWizard(WIN, { initialStep: 0 });
+		expect(
+			await screen.findByText("6 updates are waiting for it on this host now."),
+		).toBeInTheDocument();
+		expect(screen.getByTestId("patch-all-left-out")).toHaveTextContent(
+			"1 driver update isn't included. Choose it with Patch selected.",
+		);
+		await clickAndSettle(
+			screen.getByRole("button", { name: "Applications (winget)" }),
+		);
+		expect(
+			screen.getByText("4 updates are waiting for it on this host now."),
+		).toBeInTheDocument();
+	});
+
 	it("sends the chosen scope with the Patch all trigger", async () => {
 		patchingAPI.trigger.mockResolvedValue({ patch_run_id: "r1" });
 		renderWizard(WIN, { initialStep: 0 });

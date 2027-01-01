@@ -28,6 +28,7 @@ import { PatchRunStatusBadge } from "../../components/PatchRunStatusBadge";
 import ApprovalReviewCard from "../../components/patching/ApprovalReviewCard";
 import DeclineRunModal from "../../components/patching/DeclineRunModal";
 import FailureCausePanel from "../../components/patching/FailureCausePanel";
+import PatchAllLeftOut from "../../components/patching/PatchAllLeftOut";
 import RemovedPackagesNotice from "../../components/patching/RemovedPackagesNotice";
 import RunItemsCard from "../../components/patching/RunItemsCard";
 import RunOutcomeCard from "../../components/patching/RunOutcomeCard";
@@ -45,6 +46,7 @@ import {
 	snapshotWarningText,
 } from "../../utils/hypervisorText";
 import { failedToLoad } from "../../utils/loadErrors";
+import { leftOutLines } from "../../utils/patchAllLeftOut";
 import { patchingAPI } from "../../utils/patchingApi";
 import {
 	hasExtraDependencies,
@@ -889,6 +891,19 @@ const RunDetail = () => {
 					<RemovedPackagesNotice run={run} />
 
 					<RunItemsCard items={run.items} />
+
+					{leftOutLines(run.patch_all_left_out).length > 0 && (
+						<div className="card p-4">
+							<h3 className="text-sm font-medium text-secondary-900 dark:text-white mb-1">
+								Still waiting on this host
+							</h3>
+							<PatchAllLeftOut
+								leftOut={run.patch_all_left_out}
+								hostId={run.host_id}
+								canChoose={canManage && Boolean(auth?.canViewPackages?.())}
+							/>
+						</div>
+					)}
 
 					{/* Shell output (§3.4 content card + terminal chrome) */}
 					<div className="card p-4 sm:p-6 flex flex-col">
