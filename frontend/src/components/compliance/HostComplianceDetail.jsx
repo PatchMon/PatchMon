@@ -20,6 +20,7 @@ import {
 import { failedToLoad } from "../../utils/loadErrors";
 import CountUp from "../glass/CountUp";
 import LoadError from "../LoadError";
+import RunApiCredential from "../patching/RunApiCredential";
 import StatPill, { statPillGridClass } from "../ui/StatPill";
 import TableShell from "../ui/TableShell";
 import { relativeScanTime } from "./scanTime";
@@ -215,6 +216,7 @@ const HostComplianceDetail = ({ hostId }) => {
 						Results for this host from the latest scan
 						{profile_label ? ` (${profile_label})` : ""}
 					</p>
+					{latest_scan && <RunApiCredential run={latest_scan} />}
 				</div>
 
 				{!scan_id ? (

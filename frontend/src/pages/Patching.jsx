@@ -33,6 +33,7 @@ import { CompactPackageSummary } from "../components/PackageListDisplay";
 import { PatchRunStatusBadge } from "../components/PatchRunStatusBadge";
 import PatchWizard from "../components/PatchWizard";
 import PatchingStats from "../components/patching/PatchingStats";
+import RunApiCredential from "../components/patching/RunApiCredential";
 import RunsHostFilter from "../components/patching/RunsHostFilter";
 import RunsNeedYou from "../components/patching/RunsNeedYou";
 import MobileSelectAll from "../components/ui/MobileSelectAll";
@@ -952,6 +953,7 @@ function RunsTab({
 														<span>-</span>
 													)}
 												</div>
+												<RunApiCredential run={run} />
 											</div>
 											<div className="min-w-0">
 												<div className="uppercase tracking-wider text-[10px] mb-0.5">
@@ -1179,6 +1181,10 @@ function RunsTab({
 													) : (
 														"-"
 													)}
+													<RunApiCredential
+														run={run}
+														className="max-w-[16rem]"
+													/>
 												</td>
 												<td className="px-3 sm:px-4 py-2 whitespace-nowrap text-sm text-secondary-600 dark:text-secondary-400">
 													{formatDate(run.created_at)}

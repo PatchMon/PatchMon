@@ -673,6 +673,29 @@ describe("Compliance Dashboard", () => {
 				</QueryClientProvider>,
 			);
 
+		it("names the API credential of a running scan, and only of that one", async () => {
+			const running = (id, api_credential_name) => ({
+				id,
+				hostId: id,
+				hostName: `host ${id}`,
+				profileType: "openscap",
+				startedAt: new Date().toISOString(),
+				status: "running",
+				connected: true,
+				api_credential_name,
+			});
+			complianceAPI.getDashboard.mockResolvedValue({ data: mockDashboardData });
+			complianceAPI.getActiveScans.mockResolvedValue({
+				data: { activeScans: [running("a", "Nightly job"), running("b")] },
+			});
+			renderOverview();
+			const named = await screen.findByText(
+				"Started by API credential Nightly job",
+			);
+			expect(named.closest("a")).toHaveTextContent("host a");
+			expect(screen.getAllByText(/Started by API credential/)).toHaveLength(1);
+		});
+
 		it("renders the overview stats and widgets", async () => {
 			complianceAPI.getDashboard.mockResolvedValue({ data: mockDashboardData });
 			renderOverview();

@@ -29,6 +29,7 @@ import ApprovalReviewCard from "../../components/patching/ApprovalReviewCard";
 import DeclineRunModal from "../../components/patching/DeclineRunModal";
 import FailureCausePanel from "../../components/patching/FailureCausePanel";
 import RemovedPackagesNotice from "../../components/patching/RemovedPackagesNotice";
+import RunApiCredential from "../../components/patching/RunApiCredential";
 import RunItemsCard from "../../components/patching/RunItemsCard";
 import RunOutcomeCard from "../../components/patching/RunOutcomeCard";
 import RunSteps from "../../components/patching/RunSteps";
@@ -700,6 +701,7 @@ const RunDetail = () => {
 									<span className="break-words">
 										{run.triggered_by_username || "-"}
 									</span>
+									<RunApiCredential run={run} />
 								</SummaryRow>
 								<SummaryRow label="Approved by" icon={User}>
 									<span className="break-words">

@@ -2,6 +2,7 @@ import { Play } from "lucide-react";
 import { formatDate } from "../../utils/api";
 import { loadState } from "../../utils/loadErrors";
 import LoadError from "../LoadError";
+import RunApiCredential from "../patching/RunApiCredential";
 import { scanModeText } from "./HostIntegrationsCard";
 import OverviewCard, { Field } from "./OverviewCard";
 
@@ -44,6 +45,7 @@ const HostComplianceCard = ({
 			{lastScan?.status === "failed" && (
 				<p className="mb-3 text-sm text-warning-700 dark:text-warning-300">
 					Last scan did not complete: {lastScan.error_message || "Scan failed"}
+					<RunApiCredential run={lastScan} />
 				</p>
 			)}
 			<div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -64,6 +66,7 @@ const HostComplianceCard = ({
 				</Field>
 				<Field label="Last scan">
 					{latest?.completed_at ? formatDate(latest.completed_at) : "-"}
+					{latest && <RunApiCredential run={latest} />}
 				</Field>
 				{profileName && (
 					<Field label="Profile for the next manual scan">{profileName}</Field>
