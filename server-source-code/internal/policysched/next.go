@@ -98,16 +98,16 @@ func (s *sweep) windowState(ctx context.Context, policyID, hostID string, at tim
 
 func (s *sweep) window(ctx context.Context, n Next, hostID string, at time.Time, sc policy.ScheduleSettings, loc *time.Location) (Next, error) {
 	n.Kind, n.Start, n.End, n.Location = NextWindow, at, at.Add(policy.WindowLength(sc)), loc
-	held, err := HeldByRules(ctx, s.q, hostID)
+	held, err := HeldByRules(ctx, s.q, hostID, false)
 	n.NotBefore = n.NotBefore || held
 	return n, err
 }
 
-// HeldByRules reports whether a coordination rule can hold a patch run of the host.
-func HeldByRules(ctx context.Context, q *db.Queries, hostID string) (bool, error) {
+// HeldByRules reports whether a coordination rule can hold a patch run, or a reboot, of the host.
+func HeldByRules(ctx context.Context, q *db.Queries, hostID string, reboot bool) (bool, error) {
 	rules, err := q.ListCoordinationRulesForHost(ctx, hostID)
 	for _, r := range rules {
-		if !r.RebootsOnly {
+		if reboot || !r.RebootsOnly {
 			return true, err
 		}
 	}

@@ -257,6 +257,17 @@ func (q *Queries) GetQueuedHostRebootID(ctx context.Context, hostID string) (str
 	return id, err
 }
 
+const getQueuedRebootTime = `-- name: GetQueuedRebootTime :one
+SELECT scheduled_at FROM host_reboots WHERE host_id = $1 AND status = 'queued'
+`
+
+func (q *Queries) GetQueuedRebootTime(ctx context.Context, hostID string) (pgtype.Timestamp, error) {
+	row := q.db.QueryRow(ctx, getQueuedRebootTime, hostID)
+	var scheduled_at pgtype.Timestamp
+	err := row.Scan(&scheduled_at)
+	return scheduled_at, err
+}
+
 const getWaitingRebootOfCredential = `-- name: GetWaitingRebootOfCredential :one
 SELECT host_id, api_credential_id, api_credential_name FROM host_reboots
 WHERE id = $1 AND api_credential_id IS NOT NULL AND source = 'manual' AND status = 'queued'

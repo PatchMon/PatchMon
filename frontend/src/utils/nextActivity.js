@@ -1,3 +1,5 @@
+import { formatPlannedTime } from "./plannedTime";
+
 const LOCALE = "en-GB";
 
 const YEAR_AFTER = 180 * 24 * 60 * 60 * 1000;
@@ -39,6 +41,11 @@ const when = (startsAt, endsAt, timeZone, now) => {
 	};
 };
 
+const plannedStart = (next) =>
+	next.starts_at
+		? `${next.not_before ? "not before " : ""}${formatPlannedTime(next.starts_at)}`
+		: "waiting to start";
+
 export const nextActivityText = (next, { now = Date.now(), timezone } = {}) => {
 	if (!next?.kind || next.kind === "unknown") return null;
 	const zone = zoneOf(next.timezone, timezone);
@@ -56,13 +63,14 @@ export const nextActivityText = (next, { now = Date.now(), timezone } = {}) => {
 	switch (next.kind) {
 		case "approval":
 			return next.ends_at
-				? `Next: patch run waiting for approval until ${when(next.ends_at, null, zone, now).start} ${place}`
+				? `Next: patch run waiting for approval until ${formatPlannedTime(next.ends_at)}`
 				: "Next: patch run waiting for approval";
 		case "validation":
 			return "Next: patch run being validated";
 		case "run":
-			if (!start) return "Next: patch run waiting to start";
-			return `Next: patch run ${next.not_before ? "not before " : ""}${start} ${place}`;
+			return `Next: patch run ${plannedStart(next)}`;
+		case "reboot":
+			return `Next: reboot ${plannedStart(next)}`;
 		case "window":
 			if (next.ends_at && new Date(next.ends_at) <= now)
 				return "Patch window closed";

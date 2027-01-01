@@ -26,5 +26,8 @@ export const timeInBothZones = (value) => {
 	}
 };
 
+export const zoneWhereItDiffers = (value) =>
+	value && timeInBothZones(value) ? zoneLabel(getGlobalTimezone()) : undefined;
+
 export const formatPlannedTime = (value) =>
 	timeInBothZones(value) ?? formatDate(value);
