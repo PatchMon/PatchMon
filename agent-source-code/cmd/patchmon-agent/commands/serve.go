@@ -399,10 +399,7 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 
 	// Send startup ping to notify server that agent has started
 	logger.Info("Agent starting up, notifying server...")
-	// Startup ping uses nil request body — no hashes available yet (collectors
-	// haven't run), and metrics will ride on the first tick's check-in.
-	// Server treats this empty-body ping as a legacy heartbeat.
-	if resp, err := httpClient.Ping(ctx, nil); err != nil {
+	if resp, err := httpClient.Ping(ctx, startupPing(system.New(logger).BootTime())); err != nil {
 		logger.WithError(err).Warn("startup ping failed, will retry")
 	} else {
 		recordServerCapabilities(resp)
@@ -1743,6 +1740,15 @@ func newWSDialer(skipSSLVerify bool) *websocket.Dialer {
 type wsControlWriter interface {
 	WriteControl(messageType int, data []byte, deadline time.Time) error
 	Close() error
+}
+
+// startupPing carries the boot time, so that a reboot is confirmed without waiting for the first report, which can hang on a
+// slow package mirror. Without one it is nil, the empty heartbeat.
+func startupPing(bootTime *time.Time) *models.PingRequest {
+	if bootTime == nil {
+		return nil
+	}
+	return &models.PingRequest{Metrics: models.PingMetrics{BootTime: bootTime}}
 }
 
 // runWSPingLoop proves liveness to the server and, via the pong it elicits,

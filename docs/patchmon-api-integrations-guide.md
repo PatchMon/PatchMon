@@ -4192,7 +4192,7 @@ Copy both the Token Key and Token Secret and store them securely before closing 
 
 Creating a credential raises the **API credential created** alert, which shows on the Alerts page by default. It names the credential and who created it, and never contains the key or secret. See [Alerts Overview](https://patchmon.net/docs/patchmon-admin-guide#alerts-overview) in the Admin Guide.
 
-#### Credentials From Before 2.2.2 {#integration-api-older-credentials}
+#### Credentials From Before 2.2.0 {#integration-api-older-credentials}
 
 An upgrade gives no credential more access. `host:get` and `host:delete` work as before, on the same endpoints.
 
@@ -4501,7 +4501,7 @@ The answer says how many rows and pages there are:
 - Parameters that an endpoint does not know are ignored. `GET /hosts` also ignores values of `include` that it does not know, and the package reports and the agent queue of a host use their default for a `limit` they cannot use.
 - A body may have at most 64 KB. A larger one is answered with `413`.
 
-**On every endpoint** a request must be valid text. Since 2.2.2, a query with a broken `%` sequence, a plain `;`, bytes that are not UTF-8 or a null character is answered with `400` and `The query holds characters that are not valid text`. Before, PatchMon ignored parameters that it could not decode. The same applies to the path and the body. Encode special characters in values, for example `%25` for `%` and `%3B` for `;`. With cURL, use `-G --data-urlencode "search=50%"`.
+**On every endpoint** a request must be valid text. Since 2.2.0, a query with a broken `%` sequence, a plain `;`, bytes that are not UTF-8 or a null character is answered with `400` and `The query holds characters that are not valid text`. Before, PatchMon ignored parameters that it could not decode. The same applies to the path and the body. Encode special characters in values, for example `%25` for `%` and `%3B` for `;`. With cURL, use `-G --data-urlencode "search=50%"`.
 
 #### Answers of Write Requests {#integration-api-write-answers}
 
@@ -4526,7 +4526,7 @@ For example, `{"action": "acknowledged"}` with only `alert:manage`:
 
 #### Before You Go Back to an Older Version {#integration-api-older-version}
 
-Versions before 2.2.2 do not know the host group limit. A credential that is limited to host groups would reach **every host** there, with everything `host:get` and `host:delete` allow.
+Versions before 2.2.0 do not know the host group limit. A credential that is limited to host groups would reach **every host** there, with everything `host:get` and `host:delete` allow.
 
 1. Before you go back, write down which credentials have a host group limit: **Settings → API integrations → Scoped credentials** shows them as **Only host groups**.
 2. Click **Disable** on each of them, and stop the scripts that use them.
