@@ -174,6 +174,7 @@ const DASHBOARD_REFRESH_KEYS = [
 	["alert-stats"],
 	["hostCounts"],
 	["serverHealth"],
+	["serverStatus"],
 	["license", "status"],
 	FAVOURITE_HOSTS_KEY,
 ];

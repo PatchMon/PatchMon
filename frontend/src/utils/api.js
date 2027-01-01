@@ -688,6 +688,10 @@ export const versionAPI = {
 	testSshKey: (data) => api.post("/version/test-ssh-key", data),
 };
 
+export const serverStatusAPI = {
+	get: () => api.get("/server/status"),
+};
+
 // Agent Version API (Settings > Agent Version)
 export const agentVersionAPI = {
 	getInfo: () => api.get("/agent/version"),

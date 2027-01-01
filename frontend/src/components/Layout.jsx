@@ -109,7 +109,7 @@ const SHORTCUT_PASSTHROUGH = '[data-shortcuts="off"], .xterm';
 const menuDepth = (mode) => (mode === "settings" ? 1 : 0);
 
 const navChildClass = (active, mobile) =>
-	`flex items-center gap-2 rounded px-2 transition-colors ${
+	`flex items-center gap-2 rounded-md px-2 transition-colors ${
 		mobile ? "min-h-[44px] py-2 text-sm" : "py-1 text-[13px]"
 	} ${
 		active

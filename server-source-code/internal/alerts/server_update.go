@@ -45,12 +45,8 @@ func ProcessServerUpdate(ctx context.Context, db *database.DB, serverVersion str
 	// Persist to settings (so /version/current shows fresh data)
 	settingsStore := store.NewSettingsStore(db)
 	s, err := settingsStore.GetFirst(ctx)
-	if err == nil && (serverVersion != "" || latest != "") {
-		var latestPtr *string
-		if latest != "" {
-			latestPtr = &latest
-		}
-		_ = settingsStore.RecordVersionCheck(ctx, s.ID, time.Now(), latestPtr, latestPtr != nil && util.CompareVersions(latest, serverVersion) > 0)
+	if err == nil && latest != "" {
+		_ = settingsStore.RecordVersionCheck(ctx, s.ID, time.Now(), &latest, util.CompareVersions(latest, serverVersion) > 0)
 	}
 
 	// Create/resolve alerts (only when server_update config is enabled)

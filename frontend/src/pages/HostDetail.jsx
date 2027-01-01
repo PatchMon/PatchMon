@@ -66,7 +66,6 @@ import HostPolicyTab from "../components/host/HostPolicyTab";
 import HostRebootCard from "../components/host/HostRebootCard";
 import HostRunsCard from "../components/host/HostRunsCard";
 import HostStatusSentence from "../components/host/HostStatusSentence";
-import HypervisorCard from "../components/host/HypervisorCard";
 import InstallWarningBanner from "../components/host/InstallWarningBanner";
 import ReadOnlyHostBanner from "../components/host/ReadOnlyHostBanner";
 import ReportRejectedBanner from "../components/host/ReportRejectedBanner";
@@ -1827,6 +1826,11 @@ const HostDetail = () => {
 			});
 	};
 
+	const openGuests = () => {
+		handleTabChange("guests");
+		mobileGuestsRef.current?.scrollIntoView?.({ block: "start" });
+	};
+
 	const networkSection = (
 		<HostNetworkSection
 			host={host}
@@ -1888,6 +1892,11 @@ const HostDetail = () => {
 				/>
 				<HostIntegrationsCard
 					query={integrationsQuery}
+					hostId={hostId}
+					host={host}
+					nodeKnown={!nodeSummaryPending}
+					isHypervisor={isHypervisor}
+					onOpenGuests={openGuests}
 					onOpenPolicy={openPolicy}
 				/>
 			</div>
@@ -1955,16 +1964,6 @@ const HostDetail = () => {
 				canManage={mayManageHost}
 				message={notesMessage}
 			/>
-			{!nodeSummaryPending && (
-				<div className="min-w-0 lg:col-span-6 empty:hidden">
-					<HypervisorCard
-						framed
-						hostId={hostId}
-						host={host}
-						isHypervisor={isHypervisor}
-					/>
-				</div>
-			)}
 		</div>
 	);
 

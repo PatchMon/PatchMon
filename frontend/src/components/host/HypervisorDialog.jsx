@@ -6,13 +6,13 @@ import {
 	Server,
 	Unlink,
 	Wand2,
+	X,
 } from "lucide-react";
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useToast } from "../../contexts/ToastContext";
-import { hostFilterOptionsQuery } from "../../queries/pageQueries";
 import { formatDate, formatRelativeTime } from "../../utils/api";
 import {
 	hypervisorAPI,
@@ -35,6 +35,8 @@ import {
 	moreGuests,
 	onNode,
 } from "../../utils/hypervisorText";
+import ModalPortal from "../ui/ModalPortal";
+import { useDialogFocus } from "../ui/useDialogFocus";
 import HostSnapshots from "./HostSnapshots";
 import HypervisorLogo from "./HypervisorLogo";
 import { ChooseGuestDialog } from "./LinkGuestDialogs";
@@ -195,13 +197,10 @@ const NotLinked = ({ link, canManage }) => {
 	);
 };
 
-const HypervisorCard = ({
-	hostId,
-	host,
-	isHypervisor = false,
-	framed = false,
-}) => {
+const HypervisorDialog = ({ hostId, host, onClose }) => {
 	const titleId = useId();
+	const panelRef = useRef(null);
+	useDialogFocus(panelRef, { isOpen: true, onClose });
 	const queryClient = useQueryClient();
 	const confirm = useConfirm();
 	const toast = useToast();
@@ -214,9 +213,6 @@ const HypervisorCard = ({
 		error,
 		refetch,
 	} = useQuery({ ...hypervisorLinkQuery(hostId), enabled: Boolean(hostId) });
-	const { data: filterOptions, isPending: optionsPending } = useQuery(
-		hostFilterOptionsQuery,
-	);
 	const name = hostLabel(host);
 
 	const settled = () => invalidateHypervisor(queryClient);
@@ -259,12 +255,7 @@ const HypervisorCard = ({
 		if (ok) unlink.mutate();
 	};
 
-	const noHypervisors =
-		Array.isArray(filterOptions?.hypervisors) &&
-		filterOptions.hypervisors.length === 0;
 	const waiting = isWaiting(link);
-	const quiet = !link || (link.state === "none" && !waiting);
-	if (quiet && (optionsPending || noHypervisors || isHypervisor)) return null;
 
 	const linked = link?.state === "linked";
 	const { free, held } = splitCandidates(link);
@@ -274,103 +265,127 @@ const HypervisorCard = ({
 	const change = linked && !(claimed && problem);
 
 	return (
-		<section
-			aria-labelledby={titleId}
-			className={
-				framed
-					? "card p-4"
-					: "pt-4 border-t border-secondary-200 dark:border-secondary-600"
-			}
-		>
-			<div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-				<h3
-					id={titleId}
-					className="text-lg font-medium text-secondary-900 dark:text-white flex items-center gap-2"
+		<ModalPortal>
+			<div className="fixed inset-0 bg-black/50 flex items-center justify-center z-[120] p-4">
+				<button
+					type="button"
+					onClick={onClose}
+					className="fixed inset-0 cursor-default"
+					tabIndex={-1}
+					aria-hidden="true"
+				/>
+				<div
+					ref={panelRef}
+					role="dialog"
+					aria-modal="true"
+					aria-labelledby={titleId}
+					className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-2xl w-full relative z-10 max-h-[85vh] flex flex-col"
 				>
-					<Server className="h-5 w-5 text-primary-600" />
-					Linked hypervisor
-				</h3>
-				{canManage && link && (
-					<div className="flex flex-wrap items-center gap-2">
-						{(linked ? problem && !claimed : !onlyHeld) && (
-							<button
-								type="button"
-								onClick={() => detect.mutate()}
-								disabled={busy}
-								className={BUTTON}
-							>
-								{detect.isPending ? (
-									<RefreshCw className="h-4 w-4 animate-spin" />
-								) : (
-									<Wand2 className="h-4 w-4" />
-								)}
-								Detect again
-							</button>
-						)}
+					<div className="px-4 sm:px-6 py-4 border-b border-secondary-200 dark:border-secondary-600 flex-shrink-0 flex items-center justify-between gap-3">
+						<h3
+							id={titleId}
+							className="text-lg font-medium text-secondary-900 dark:text-white flex items-center gap-2"
+						>
+							<Server className="h-5 w-5 flex-shrink-0 text-primary-600" />
+							Linked hypervisor
+						</h3>
 						<button
 							type="button"
-							onClick={() => setChoosing(true)}
-							disabled={busy}
-							aria-label={
-								change ? "Change the linked guest" : "Choose a guest to link"
-							}
-							className={BUTTON}
+							onClick={onClose}
+							aria-label="Close dialog"
+							className="p-1 rounded hover:bg-secondary-100 dark:hover:bg-secondary-700 text-secondary-400 hover:text-secondary-600 min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 flex items-center justify-center"
 						>
-							<Link2 className="h-4 w-4" />
-							{change ? "Change" : "Choose"}
+							<X className="h-5 w-5" />
 						</button>
-						{(linked || waiting) && (
-							<button
-								type="button"
-								onClick={askUnlink}
-								disabled={busy}
-								className={BUTTON}
-							>
-								<Unlink className="h-4 w-4" />
-								Unlink
-							</button>
+					</div>
+					<div className="px-4 sm:px-6 py-4 flex-1 overflow-y-auto">
+						{isLoading ? (
+							<p className={`flex items-center gap-2 ${TEXT}`}>
+								<RefreshCw className="h-4 w-4 animate-spin" />
+								Loading
+							</p>
+						) : link ? (
+							<div className="flex flex-col gap-3">
+								{problem && (
+									<Warning>
+										<p className="font-medium">{problem.text}</p>
+										{canManage && <p className="mt-1">{problem.fix}</p>}
+									</Warning>
+								)}
+								{linked && <LinkedGuest link={link} />}
+								{link.guest && link.problem !== "gone" && (
+									<VerifyLink
+										key={link.guest.id}
+										hostId={hostId}
+										hostName={name}
+										link={link}
+										canManage={canManage}
+									/>
+								)}
+								{!linked && !waiting && (
+									<NotLinked link={link} canManage={canManage} />
+								)}
+								<HostSnapshots hostId={hostId} />
+							</div>
+						) : (
+							<div className="flex flex-wrap items-center gap-3 text-sm text-danger-700 dark:text-danger-300">
+								<span role="alert">
+									{apiErrorText(error, "Could not load the linked hypervisor.")}
+								</span>
+								<button
+									type="button"
+									onClick={() => refetch()}
+									className={BUTTON}
+								>
+									Try again
+								</button>
+							</div>
 						)}
 					</div>
-				)}
+					{canManage && link && (
+						<div className="px-4 sm:px-6 py-4 border-t border-secondary-200 dark:border-secondary-600 flex-shrink-0 flex flex-wrap justify-end gap-2">
+							{(linked ? problem && !claimed : !onlyHeld) && (
+								<button
+									type="button"
+									onClick={() => detect.mutate()}
+									disabled={busy}
+									className={BUTTON}
+								>
+									{detect.isPending ? (
+										<RefreshCw className="h-4 w-4 animate-spin" />
+									) : (
+										<Wand2 className="h-4 w-4" />
+									)}
+									Detect again
+								</button>
+							)}
+							<button
+								type="button"
+								onClick={() => setChoosing(true)}
+								disabled={busy}
+								aria-label={
+									change ? "Change the linked guest" : "Choose a guest to link"
+								}
+								className={BUTTON}
+							>
+								<Link2 className="h-4 w-4" />
+								{change ? "Change" : "Choose"}
+							</button>
+							{(linked || waiting) && (
+								<button
+									type="button"
+									onClick={askUnlink}
+									disabled={busy}
+									className={BUTTON}
+								>
+									<Unlink className="h-4 w-4" />
+									Unlink
+								</button>
+							)}
+						</div>
+					)}
+				</div>
 			</div>
-			{isLoading ? (
-				<p className={`flex items-center gap-2 ${TEXT}`}>
-					<RefreshCw className="h-4 w-4 animate-spin" />
-					Loading
-				</p>
-			) : link ? (
-				<div className="flex flex-col gap-3">
-					{problem && (
-						<Warning>
-							<p className="font-medium">{problem.text}</p>
-							{canManage && <p className="mt-1">{problem.fix}</p>}
-						</Warning>
-					)}
-					{linked && <LinkedGuest link={link} />}
-					{link.guest && link.problem !== "gone" && (
-						<VerifyLink
-							key={link.guest.id}
-							hostId={hostId}
-							hostName={name}
-							link={link}
-							canManage={canManage}
-						/>
-					)}
-					{!linked && !waiting && (
-						<NotLinked link={link} canManage={canManage} />
-					)}
-					<HostSnapshots hostId={hostId} />
-				</div>
-			) : (
-				<div className="flex flex-wrap items-center gap-3 text-sm text-danger-700 dark:text-danger-300">
-					<span role="alert">
-						{apiErrorText(error, "Could not load the linked hypervisor.")}
-					</span>
-					<button type="button" onClick={() => refetch()} className={BUTTON}>
-						Try again
-					</button>
-				</div>
-			)}
 			{choosing && (
 				<ChooseGuestDialog
 					host={{ ...host, id: hostId }}
@@ -379,8 +394,8 @@ const HypervisorCard = ({
 					onClose={() => setChoosing(false)}
 				/>
 			)}
-		</section>
+		</ModalPortal>
 	);
 };
 
-export default HypervisorCard;
+export default HypervisorDialog;

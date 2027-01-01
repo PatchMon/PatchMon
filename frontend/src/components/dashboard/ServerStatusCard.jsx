@@ -1,10 +1,18 @@
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, CheckCircle2, HelpCircle } from "lucide-react";
+import {
+	AlertTriangle,
+	ArrowUpCircle,
+	CheckCircle2,
+	HelpCircle,
+} from "lucide-react";
+import { Link } from "react-router-dom";
 import { useAuth } from "../../contexts/AuthContext";
 import {
 	licenseStatusQuery,
 	serverHealthQuery,
+	serverStatusQuery,
 } from "../../queries/pageQueries";
+import { formatBytes } from "../../utils/bytes";
 import { countText, poolUsageText } from "../../utils/licenceDisplay";
 import { LOOKUPS_POOL } from "../licence/PlanComparison";
 import { ChartCardHeader } from "../ui/CardLinkIcon";
@@ -27,20 +35,85 @@ const STATES = {
 	},
 };
 
-const ServiceRow = ({ label, state }) => {
-	const look = STATES[state];
-	const Icon = look?.icon;
+const UPDATE_STATES = {
+	current: { ...STATES.ok, text: "Up to date" },
+	available: {
+		icon: ArrowUpCircle,
+		text: "Update available",
+		className: "text-warning-700 dark:text-warning-400",
+	},
+	not_checked: { ...STATES.unknown, text: "Not checked" },
+};
+
+const CHECKING = {
+	text: "Checking",
+	className: "text-secondary-600 dark:text-secondary-300",
+};
+
+const ServiceRow = ({ label, look = CHECKING, detail, to }) => {
+	const Icon = look.icon;
+	const state = (
+		<>
+			{Icon && <Icon className="h-4 w-4 flex-shrink-0" aria-hidden="true" />}
+			{look.text}
+		</>
+	);
 	return (
-		<div className="flex items-center justify-between gap-3 py-2">
-			<dt className="text-sm text-secondary-900 dark:text-white">{label}</dt>
-			<dd
-				className={`inline-flex items-center gap-1.5 text-sm font-medium ${look?.className ?? "text-secondary-600 dark:text-secondary-300"}`}
-			>
-				{Icon && <Icon className="h-4 w-4" aria-hidden="true" />}
-				{look?.text ?? "Checking"}
-			</dd>
+		<div className="flex flex-1 flex-col justify-center py-2.5">
+			<div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+				<dt className="text-sm text-secondary-900 dark:text-white">{label}</dt>
+				<dd className={`flex text-sm font-medium ${look.className}`}>
+					{to ? (
+						<Link
+							to={to}
+							className="-my-3 inline-flex items-center gap-1.5 rounded py-3 md:my-0 md:py-0 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-500"
+						>
+							{state}
+						</Link>
+					) : (
+						<span className="inline-flex items-center gap-1.5">{state}</span>
+					)}
+				</dd>
+			</div>
+			{detail && (
+				<dd className="mt-0.5 text-xs tabular-nums text-secondary-600 dark:text-secondary-300">
+					{detail}
+				</dd>
+			)}
 		</div>
 	);
+};
+
+const joined = (...parts) => parts.filter(Boolean).join(", ");
+
+const responseText = (ms) => {
+	if (!Number.isFinite(ms)) return null;
+	return ms < 1
+		? "Answers in under 1 ms"
+		: `Answers in ${Math.round(ms).toLocaleString("en-GB")} ms`;
+};
+
+const runningText = (seconds) => {
+	if (!Number.isFinite(seconds)) return null;
+	const minutes = Math.floor(seconds / 60);
+	const hours = Math.floor(minutes / 60);
+	const days = Math.floor(hours / 24);
+	const [n, unit] =
+		days > 0
+			? [days, "day"]
+			: hours > 0
+				? [hours, "hour"]
+				: [minutes, "minute"];
+	return n === 0
+		? "started just now"
+		: `running for ${n.toLocaleString("en-GB")} ${unit}${n === 1 ? "" : "s"}`;
+};
+
+const updateLook = (update) => {
+	const look = UPDATE_STATES[update?.state] ?? UPDATE_STATES.not_checked;
+	return update?.state === "available" && update.latest_version
+		? { ...look, text: `Update available: ${update.latest_version}` }
+		: look;
 };
 
 const LookupsBar = ({ pool }) => {
@@ -84,6 +157,14 @@ const LookupsBar = ({ pool }) => {
 const ServerStatusCard = () => {
 	const { permissions } = useAuth();
 	const { data: health } = useQuery(serverHealthQuery);
+	const maySeeFigures = permissions?.can_manage_settings === true;
+	const { data: status } = useQuery({
+		...serverStatusQuery,
+		enabled: maySeeFigures,
+	});
+	const figures = maySeeFigures && status?.available ? status : null;
+	const databaseSize = formatBytes(figures?.database?.size_bytes);
+	const redisMemory = formatBytes(figures?.redis?.used_memory_bytes);
 	const canManageLicence = permissions?.can_manage_license === true;
 	const { data: licence } = useQuery({
 		...licenseStatusQuery,
@@ -96,9 +177,34 @@ const ServerStatusCard = () => {
 	return (
 		<div className="card p-4 sm:p-6 w-full h-full flex flex-col">
 			<ChartCardHeader title="PatchMon" />
-			<dl className="divide-y divide-secondary-200 dark:divide-secondary-600">
-				<ServiceRow label="Database" state={health?.database} />
-				<ServiceRow label="Redis" state={health?.redis} />
+			<dl className="flex flex-1 flex-col divide-y divide-secondary-200 dark:divide-secondary-600">
+				{figures && (
+					<ServiceRow
+						label="PatchMon server"
+						look={updateLook(figures.update)}
+						to="/settings/server-version"
+						detail={joined(
+							figures.version && `Version ${figures.version}`,
+							runningText(figures.uptime_seconds ?? 0),
+						)}
+					/>
+				)}
+				<ServiceRow
+					label="Database"
+					look={STATES[health?.database]}
+					detail={joined(
+						responseText(figures?.database?.response_ms),
+						databaseSize && `${databaseSize} in size`,
+					)}
+				/>
+				<ServiceRow
+					label="Redis"
+					look={STATES[health?.redis]}
+					detail={joined(
+						responseText(figures?.redis?.response_ms),
+						redisMemory && `${redisMemory} of memory used`,
+					)}
+				/>
 			</dl>
 			{Number.isFinite(pool?.included) && pool.included > 0 && (
 				<LookupsBar pool={pool} />
