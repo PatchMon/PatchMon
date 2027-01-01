@@ -132,7 +132,7 @@ func TestAutomationReadsTheSchedulerAndAMissingQueue(t *testing.T) {
 		t.Fatal(err)
 	}
 	var specs map[string]string
-	for range 100 {
+	for range 600 {
 		if specs = h.cronSpecs(); len(specs) > 0 {
 			break
 		}

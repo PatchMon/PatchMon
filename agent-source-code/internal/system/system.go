@@ -529,6 +529,14 @@ func (d *Detector) getBootTime(ctx context.Context, uptime time.Duration, contai
 	return &t
 }
 
+// BootTime returns when this host, or the container the agent runs in, started. It is nil when unknown.
+func (d *Detector) BootTime() *time.Time {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	uptime, containerised := containerUptime()
+	return d.getBootTime(ctx, uptime, containerised)
+}
+
 // getLoadAverage gets system load average
 func (d *Detector) getLoadAverage(ctx context.Context) []float64 {
 	loadAvg, err := load.AvgWithContext(ctx)

@@ -458,3 +458,41 @@ func TestHostIdentityWarningsUseTheInjectedLogger(t *testing.T) {
 		}
 	}
 }
+
+// The agent's first message after a restart carries only the boot time.
+func TestServePing_TheBootTimeAloneConfirmsAReboot(t *testing.T) {
+	d, hosts := identityDB(t)
+	ctx := context.Background()
+	reboots := store.NewHostRebootsStore(d)
+	h := NewInstallHandler(hosts, store.NewSettingsStore(d), nil, store.NewReportStore(d), nil).
+		WithReboots(NewHostRebootsHandler(reboots, hosts, nil, nil, nil))
+	host := newTestHost(t, hosts, "active")
+	before := time.Now().Add(-72 * time.Hour).UTC().Truncate(time.Second)
+	after := time.Now().UTC().Truncate(time.Second)
+	full := `{"agentVersion":"2.2.0","machineId":"m1","hostId":"` + host.ID + `","hashes":{"packagesHash":"p","hostnameHash":"n"},"metrics":{"cpuCores":4,"needsReboot":true,"rebootReason":"kernel","bootTime":"` + before.Format(time.RFC3339) + `"}}`
+	ping(t, h, host, full)
+	_, reported, _, fingerprint := identityRow(t, d, host.ID)
+	id := uuid.New().String()
+	if _, err := d.Exec(ctx, `INSERT INTO host_reboots (id, host_id, status, source, delay_seconds, boot_time_before, sent_at, rebooting_at, created_at, updated_at)
+		VALUES ($1, $2, 'rebooting', 'manual', 60, $3, NOW(), NOW(), NOW(), NOW())`, id, host.ID, before); err != nil {
+		t.Fatal(err)
+	}
+
+	ping(t, h, host, `{"hashes":{},"metrics":{"bootTime":"`+before.Format(time.RFC3339)+`"}}`)
+	if got, err := reboots.Get(ctx, id); err != nil || got.Status != store.RebootStatusRebooting {
+		t.Fatalf("an agent restart without a reboot: %+v %v", got, err)
+	}
+	ping(t, h, host, `{"hashes":{},"metrics":{"bootTime":"`+after.Format(time.RFC3339)+`"}}`)
+	if got, err := reboots.Get(ctx, id); err != nil || got.Status != store.RebootStatusCompleted {
+		t.Fatalf("after the reboot: %+v %v", got, err)
+	}
+
+	got, err := hosts.GetByID(ctx, host.ID)
+	if err != nil || got.CPUCores == nil || *got.CPUCores != 4 || got.AgentVersion == nil || *got.AgentVersion != "2.2.0" || got.NeedsReboot == nil || !*got.NeedsReboot {
+		t.Errorf("the message changed more than the boot time: %+v %v", got, err)
+	}
+	_, reportedAfter, conflict, fingerprintAfter := identityRow(t, d, host.ID)
+	if conflict || reported == nil || reportedAfter == nil || *reportedAfter != *reported || fingerprint == nil || fingerprintAfter == nil || *fingerprintAfter != *fingerprint {
+		t.Error("the message changed the host's identity")
+	}
+}
