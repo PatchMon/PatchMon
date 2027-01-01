@@ -100,7 +100,10 @@ const HypervisorRow = ({ hostId, host, isHypervisor }) => {
 						Runs on
 					</span>
 					{detail && (
-						<bdi className="min-w-0 text-xs [overflow-wrap:anywhere] text-secondary-600 dark:text-secondary-300">
+						<bdi
+							title={detail}
+							className="min-w-0 text-xs [overflow-wrap:anywhere] lg:truncate text-secondary-600 dark:text-secondary-300"
+						>
 							{detail}
 						</bdi>
 					)}

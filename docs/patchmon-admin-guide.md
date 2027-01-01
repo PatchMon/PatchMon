@@ -1239,7 +1239,7 @@ Each tab below is described as what you see and what you can do.
 
 ### Overview {#host-overview}
 
-The host at a glance, in cards. On a wide screen a long value is cut to one line: point at it, tap it or move to it with Tab to see all of it.
+The host at a glance, in cards. On a wide screen a long value is cut to one line: point at it, tap it or move to it with Tab to see all of it. Host groups that do not fit are counted, for example **+3**, and shown in the same way.
 
 - **Host information**, **Agent information** and **Enabled integrations**. The fields are described below. **Enabled integrations** shows Docker, compliance and **Vulnerabilities** (CVE scanning) with **On** or **Off**, and in small text where each value comes from: the name of a policy, **Default** (the default policy), **This host** (its own override) or **Blocked on the host** (its `policy.yaml`). Point at the text, or move to it with Tab, for the details. OpenSCAP and Docker Bench are named on the **Compliance** row, and have a row of their own when OpenSCAP is off or Docker Bench is on. **Vulnerabilities** says **Locked** without a licence for it and **Not supported** on Windows and FreeBSD. **Runs on** names the hypervisor and guest of this host; click it to open [Linked hypervisor](#linked-hypervisor). On a Proxmox VE node, **Hypervisor** opens its **Guests** tab. The arrow opens the host's policy.
 - **Recent patch runs**: the last runs (up to four), each with a link to its details, and a line that says how many runs are waiting for approval. **Patch security updates** starts a run with only the security updates. The arrow opens **Patching** filtered to this host.

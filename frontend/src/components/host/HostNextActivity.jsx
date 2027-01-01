@@ -5,6 +5,8 @@ import { useTick } from "../../hooks/useTick";
 import { getGlobalTimezone } from "../../utils/api";
 import { nextActivityText } from "../../utils/nextActivity";
 import { patchingAPI } from "../../utils/patchingApi";
+import CutText, { ONE_LINE } from "../ui/CutText";
+import Tooltip from "../ui/Tooltip";
 
 const EVERY = 60 * 1000;
 
@@ -29,10 +31,9 @@ const HostNextActivity = ({ hostId, onOpenPolicy }) => {
 	const to = data?.run_id
 		? `/patching/runs/${data.run_id}`
 		: data?.kind === "reboot" && "?tab=activity&type=reboot&since=all";
-	const label = <span className="min-[1400px]:truncate">{text}</span>;
+	const label = <span className="lg:truncate">{text}</span>;
 	return (
 		<p
-			title={text}
 			className="flex min-w-0 items-start gap-1.5 text-sm text-secondary-600 dark:text-secondary-300"
 			data-testid="host-next-activity"
 		>
@@ -41,16 +42,20 @@ const HostNextActivity = ({ hostId, onOpenPolicy }) => {
 				aria-hidden="true"
 			/>
 			{to ? (
-				<Link to={to} className={LINK}>
-					{label}
-				</Link>
+				<Tooltip content={text} side="bottom">
+					<Link to={to} className={LINK}>
+						{label}
+					</Link>
+				</Tooltip>
 			) : byPolicy && onOpenPolicy ? (
-				<button type="button" onClick={onOpenPolicy} className={LINK}>
-					{label}
-				</button>
+				<Tooltip content={text} side="bottom">
+					<button type="button" onClick={onOpenPolicy} className={LINK}>
+						{label}
+					</button>
+				</Tooltip>
 			) : (
 				<span className="inline-flex min-w-0 items-center min-h-[44px] md:min-h-0">
-					{label}
+					<CutText text={text} className={ONE_LINE} />
 				</span>
 			)}
 		</p>
