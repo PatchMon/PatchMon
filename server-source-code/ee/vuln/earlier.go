@@ -12,7 +12,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 )
@@ -66,7 +65,7 @@ func releaseOf(kind, system, distro string) string {
 // settle follows a scan that may have brought no result: the CVEs of another system go, and the last known risk of the host stays in the trend.
 func settle(ctx context.Context, d *database.DB, hostID string) error {
 	earlier := func() (bool, error) {
-		flags, err := scanFlags(ctx, d.Queries, &hostID)
+		flags, err := scanFlags(ctx, d.Queries, []string{hostID})
 		return err == nil && len(flags) > 0 && flags[0].Earlier, err
 	}
 	if left, err := earlier(); err != nil || !left {
@@ -169,11 +168,12 @@ func dropOtherSystem(ctx context.Context, d *database.DB, hostID string) error {
 	return restateHost(ctx, d, hostID)
 }
 
-func scanFlags(ctx context.Context, q *db.Queries, hostID *string) ([]db.ListVulnHostScanFlagsRow, error) {
-	if normal := clientscope.Normal(ctx); clientscope.IsClient(ctx) && normal != nil {
-		q = normal.Queries
+func scanFlags(ctx context.Context, q *db.Queries, hosts []string) ([]db.ListVulnHostScanFlagsRow, error) {
+	q, hosts, err := scansInReach(ctx, q, hosts)
+	if err != nil {
+		return nil, err
 	}
-	return q.ListVulnHostScanFlags(ctx, db.ListVulnHostScanFlagsParams{HostID: hostID, NoData: noDataMark, Kept: keptMark, Dropped: droppedMark, LimitMark: limitMark})
+	return q.ListVulnHostScanFlags(ctx, db.ListVulnHostScanFlagsParams{HostIds: hosts, NoData: noDataMark, Kept: keptMark, Dropped: droppedMark, LimitMark: limitMark})
 }
 
 // earlierResults is the date of the results of each host whose last scan left them as they were.

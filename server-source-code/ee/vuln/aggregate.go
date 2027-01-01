@@ -62,6 +62,8 @@ type packageAgg struct {
 	// ServiceTotal is how many CVEs the service knows for the package on one host, or 0, when it cut the list: then the counts are a lower limit.
 	ServiceTotal int  `json:"service_total"`
 	Incomplete   bool `json:"counts_incomplete"`
+	// Moved is whether a host has another version since its scan, which nobody asked the service about yet.
+	Moved bool `json:"version_changed"`
 	earlierMark
 }
 

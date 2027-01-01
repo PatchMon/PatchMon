@@ -66,7 +66,13 @@ CROSS JOIN LATERAL (
     ORDER BY s.started_at DESC, s.id DESC
     LIMIT 1
 ) l
-WHERE sqlc.narg('host_id')::text IS NULL OR h.id = sqlc.narg('host_id')::text;
+WHERE sqlc.narg('host_ids')::text[] IS NULL OR h.id = ANY(sqlc.narg('host_ids')::text[]);
+
+-- name: ListHostIDsInReach :many
+-- The hosts that the connection shows, kept to host groups and to some hosts.
+SELECT h.id FROM hosts h
+WHERE (sqlc.narg('groups')::text[] IS NULL OR h.id IN (SELECT m.host_id FROM host_group_memberships m WHERE m.host_group_id = ANY(sqlc.narg('groups')::text[])))
+  AND (sqlc.narg('host_ids')::text[] IS NULL OR h.id = ANY(sqlc.narg('host_ids')::text[]));
 
 -- name: ListVulnHostScanFlags :many
 -- How the last scan of a host ended, and what its stored results are: unanswered when no scan of its system brought good ones, earlier
@@ -98,12 +104,12 @@ FROM (
         ORDER BY s.started_at DESC, s.id DESC
         LIMIT 1
     ) good ON TRUE
-    WHERE sqlc.narg('host_id')::text IS NULL OR h.id = sqlc.narg('host_id')::text
+    WHERE sqlc.narg('host_ids')::text[] IS NULL OR h.id = ANY(sqlc.narg('host_ids')::text[])
 ) x;
 
 -- name: GetVulnResult :one
--- Whether the CVE service answered the scan that the stored results of a host are from, and the system and release of that scan.
-SELECT (NOT (strpos(COALESCE(s.error, ''), @dropped::text) > 0 OR s.status = 'partial' AND (s.items_unanswered * 2 > s.items_total OR strpos(COALESCE(s.error, ''), @no_data::text) > 0)))::bool AS good,
+-- Whether the CVE service answered the scan that the stored results of a host are from, the system and release of that scan, and its notes.
+SELECT s.id, s.status, s.error, (NOT (strpos(COALESCE(s.error, ''), @dropped::text) > 0 OR s.status = 'partial' AND (s.items_unanswered * 2 > s.items_total OR strpos(COALESCE(s.error, ''), @no_data::text) > 0)))::bool AS good,
        COALESCE(substring(s.error from 'cve_system ([^; ]*)'), '')::text AS system
 FROM vuln_scans s JOIN vuln_host_state st ON st.host_id = s.host_id AND st.matched_at IS NOT NULL
 WHERE s.host_id = @host_id AND (s.status IN ('completed', 'partial') AND strpos(COALESCE(s.error, ''), @kept::text) = 0 OR strpos(COALESCE(s.error, ''), @dropped::text) > 0)

@@ -5,9 +5,10 @@ import LoadingBlock from "../../components/ui/LoadingBlock";
 import TableShell from "../../components/ui/TableShell";
 import { patchingAPI } from "../../utils/patchingApi";
 import { formatPlannedTime } from "../../utils/plannedTime";
+import { LimitTip } from "./limitTips";
 import { EarlierText, ErrorPanel, KevBadge, SeverityBadge } from "./shared";
 import { vulnAPI, vulnKeys } from "./vulnApi";
-import { formatCvss } from "./vulnUtils";
+import { atLeast, formatCvss, LOWER_LIMIT_TEXT } from "./vulnUtils";
 
 const FIRST = 5;
 const MORE_HOSTS = 20;
@@ -68,11 +69,13 @@ export const PanelCves = ({ title, query, total, onOpenCve, onViewAll }) => {
 	const items = data?.items ?? [];
 	const n = total ?? data?.total ?? 0;
 	const shown = all ? items : items.slice(0, FIRST);
+	const more = Boolean(data?.counts_incomplete);
 
 	return (
 		<section>
 			<PanelTitle>
-				{title} ({count(n)})
+				{title} ({atLeast(n, more)})
+				<LimitTip text={more ? LOWER_LIMIT_TEXT : null} />
 			</PanelTitle>
 			{isLoading ? (
 				<LoadingBlock className="h-24" />
@@ -118,11 +121,11 @@ export const PanelCves = ({ title, query, total, onOpenCve, onViewAll }) => {
 						n > items.length &&
 						(onViewAll ? (
 							<MoreButton onClick={onViewAll}>
-								See all {count(n)} in CVEs
+								See all {atLeast(n, more)} in CVEs
 							</MoreButton>
 						) : (
 							<p className="mt-2 text-sm text-secondary-500 dark:text-white/70">
-								And {count(n - items.length)} more.
+								And {atLeast(n - items.length, more)} more.
 							</p>
 						))}
 				</>

@@ -10,6 +10,7 @@ import { actionRows, hostsLabel } from "./actionRows";
 import { ErrorPanel, SeverityBadge } from "./shared";
 import ThreatMap from "./ThreatMap";
 import { useVulnCoverage } from "./useVulnCoverage";
+import { nothingFoundText } from "./vulnUtils";
 import { FixabilityDoughnut, RiskTrend, TopPackages } from "./widgets";
 
 export const BOARD_QUERY = "(min-width: 1024px)";
@@ -163,6 +164,10 @@ const OverviewTab = ({
 					todo={todo}
 					onOpen={setOpenId}
 					onViewAll={() => goTo("actions")}
+					{...(summary?.counts_incomplete && {
+						emptyText: nothingFoundText(),
+						known: false,
+					})}
 					className="md:col-span-2 lg:col-span-5 lg:col-start-8 lg:row-start-2"
 				/>
 				<RiskTrend
@@ -171,6 +176,7 @@ const OverviewTab = ({
 					className="lg:col-span-4 lg:col-start-1 lg:row-start-1"
 				/>
 				<FixabilityDoughnut
+					incomplete={Boolean(summary?.counts_incomplete)}
 					coverage={checked}
 					fixability={summary?.fixability}
 					onSlice={(filter) => goTo("cves", { status: filter })}
@@ -183,6 +189,7 @@ const OverviewTab = ({
 					className="lg:col-span-4 lg:col-start-5 lg:row-start-1"
 				/>
 				<TopPackages
+					incomplete={Boolean(summary?.counts_incomplete)}
 					coverage={checked}
 					packages={summary?.top_packages}
 					onPackage={(p) => goTo("cves", { package: p.name })}

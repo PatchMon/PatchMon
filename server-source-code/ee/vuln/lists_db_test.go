@@ -243,6 +243,7 @@ func TestScansAreFilteredByTheStatusTheyShow(t *testing.T) {
 	const scan = `INSERT INTO vuln_scans (id, host_id, trigger, status, started_at, items_total, items_unanswered, error) VALUES ('`
 	notes := map[string]string{
 		"cut":      "10, 5, 'cve_list_cut 3'",
+		"cut list": "10, 0, 'cve_list_cut 1; cve_cut_lists linux=200/5845,a%3Bb=200/0'",
 		"old cut":  "10, 0, '3 items had more than 200 CVEs and list only the newest 200; cve_system debian:13'",
 		"gap":      "10, 0, 'cve_source_gap nvd,osv; cve_list_cut 1; cve_results_kept'",
 		"no cut":   "10, 0, 'cve_list_cut 0'",
@@ -268,7 +269,7 @@ func TestScansAreFilteredByTheStatusTheyShow(t *testing.T) {
 		return by
 	}
 	all, completed := shown(""), shown("&status=completed")
-	if len(all) != len(notes) || len(completed) != 3 {
+	if len(all) != len(notes) || len(completed) != 4 {
 		t.Errorf("%d scans, %v completed", len(all), completed)
 	}
 	for id, status := range all {
@@ -276,7 +277,7 @@ func TestScansAreFilteredByTheStatusTheyShow(t *testing.T) {
 			t.Errorf("%s shows %s, listed as completed: %v", id, status, listed)
 		}
 	}
-	if n := len(shown("&status=partial")); n != len(notes)-3 {
+	if n := len(shown("&status=partial")); n != len(notes)-4 {
 		t.Errorf("%d partial scans", n)
 	}
 }

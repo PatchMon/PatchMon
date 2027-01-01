@@ -12,7 +12,7 @@ describe("VulnStats", () => {
 				goTo={vi.fn()}
 			/>,
 		);
-		expect(screen.getByText("+210 unconfirmed")).toBeInTheDocument();
+		expect(screen.getByText("210 unconfirmed")).toBeInTheDocument();
 	});
 
 	it("names the CVEs without an offered fix beside Fix available", () => {

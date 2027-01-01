@@ -17,6 +17,7 @@ import { vulnAPI } from "../vulnerabilities/vulnApi";
 vi.mock("../vulnerabilities/useVulnCoverage", () => ({
 	useVulnCoverage: () => null,
 	useNothingChecked: () => false,
+	useCountsIncomplete: () => false,
 }));
 vi.mock("../../contexts/ThemeContext", () => ({
 	useTheme: () => ({ isDark: false, isGlass: false }),

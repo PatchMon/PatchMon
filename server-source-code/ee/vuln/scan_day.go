@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -29,6 +30,8 @@ const (
 	failedMark       = "scan_failed"
 	listCutMark      = "cve_list_cut"
 	cutListsMark     = "cve_cut_lists"
+	cutMovedMark     = "cve_cut_moved"
+	cutRemovedMark   = "cve_cut_removed"
 	gapMark          = "cve_source_gap"
 	keptMark         = "cve_results_kept"
 	droppedMark      = "cve_results_dropped"
@@ -135,20 +138,32 @@ func failureProblem(err error) string {
 }
 
 type scanOutcome struct {
-	status       string
-	listsCut     int
-	lists        []cutList
-	gaps         []string
-	kept         bool
-	problem      string
-	resets       *time.Time
-	unrecognised int
-	noData       int
-	rest         *string
+	status   string
+	listsCut int
+	lists    []cutList
+	// moved are the packages of lists that the host has in another version since, removed those it has no longer.
+	moved, removed []string
+	gaps           []string
+	kept           bool
+	problem        string
+	resets         *time.Time
+	unrecognised   int
+	noData         int
+	rest           *string
 }
 
 func (o scanOutcome) fields() map[string]any {
 	return map[string]any{"status": o.status, "items_cut": o.listsCut, "cut_lists": nonNil(o.lists), "missing_sources": nonNil(o.gaps), "results_kept": o.kept, "reason": optionalText(o.problem), "resets_at": o.resets, "error": o.rest, "items_no_data": o.noData, "items_unrecognised": o.unrecognised}
+}
+
+func readNames(s string) []string {
+	var out []string
+	for name := range strings.SplitSeq(s, ",") {
+		if pkg, err := url.QueryUnescape(name); err == nil {
+			out = append(out, pkg)
+		}
+	}
+	return out
 }
 
 // readOutcome reads what is stored about the end of a scan. Text of a failure can be internal, so it stays out.
@@ -180,6 +195,10 @@ func readOutcome(status string, note *string, total, unanswered int32) scanOutco
 				_, _ = fmt.Sscan(value, &o.listsCut)
 			case cutListsMark:
 				o.lists = readCutLists(value)
+			case cutMovedMark:
+				o.moved = readNames(value)
+			case cutRemovedMark:
+				o.removed = readNames(value)
 			case failedMark:
 				o.problem = value
 			default:

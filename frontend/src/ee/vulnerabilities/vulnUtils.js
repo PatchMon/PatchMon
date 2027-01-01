@@ -399,11 +399,125 @@ export const foundNothingKnown = (scan) =>
 		2 * (Number(scan?.items_unanswered) || 0) >
 			(Number(scan?.items_total) || 0));
 
-export const listCutText = (scan) => {
-	const n = Number(scan?.items_cut) || 0;
-	if (n === 0) return null;
-	return `${n.toLocaleString("en-GB")} ${n === 1 ? "package has" : "packages have"} more CVEs than the CVE service lists. Their counts are a lower limit.`;
+const SHOWN_CUT_LISTS = 3;
+
+const limitText = (...causes) =>
+	`This is a lower limit: ${causes.filter(Boolean).join(", or ")}.`;
+
+const CUT = "the CVE service does not list every CVE of some packages";
+const PARTLY = "a scan could not check everything";
+
+export const LOWER_LIMIT_TEXT = limitText(
+	CUT,
+	"a package has another version since its last scan",
+	PARTLY,
+);
+
+// movedText says which packages nobody has asked the CVE service about in the version that the host has now.
+export const movedText = (host) => {
+	const moved = host?.cut_moved ?? [];
+	if (moved.length === 0) return null;
+	const names = moved.filter((m) => !m.kernel).map((m) => m.package);
+	const shown = names.slice(0, SHOWN_CUT_LISTS);
+	if (names.length > shown.length)
+		shown.push(
+			`${atLeast(names.length - shown.length)} more ${names.length - shown.length === 1 ? "package" : "packages"}`,
+		);
+	return [
+		moved.some((m) => m.kernel) &&
+			"The host runs another kernel since the last scan, so more CVEs can apply.",
+		names.length > 0 &&
+			`${new Intl.ListFormat("en-GB").format(shown)} ${names.length === 1 ? "has" : "have"} another version since the last scan, so more CVEs can apply.`,
+	]
+		.filter(Boolean)
+		.join(" ");
 };
+
+export const LISTED_SCORE_TEXT =
+	"The score counts only the listed CVEs, so the risk can be higher.";
+
+export const hostLimitText = (host) => {
+	if (!host?.counts_incomplete) return null;
+	const moved = host.cut_moved ?? [];
+	const cut = Number(host.items_cut) > moved.length;
+	const why =
+		(cut || host.results_incomplete || moved.length === 0) &&
+		limitText(
+			(cut || !host.results_incomplete) && CUT,
+			host.results_incomplete && PARTLY,
+		);
+	return [why, movedText(host)].filter(Boolean).join(" ");
+};
+
+const namedCuts = (host) => [
+	...(host.cut_lists ?? []),
+	...(host.cut_moved ?? []),
+];
+
+// packageMayLack is whether the CVEs of one package on a host can be more than are listed.
+export const packageMayLack = (host, name) =>
+	Boolean(host?.counts_incomplete) &&
+	(Boolean(host.results_incomplete) ||
+		Number(host.items_cut) > namedCuts(host).length ||
+		namedCuts(host).some((l) => l.package === name));
+
+// atLeast marks a count that leaves out CVEs the service did not name.
+export const atLeast = (n, incomplete) =>
+	`${(Number(n) || 0).toLocaleString("en-GB")}${incomplete ? "+" : ""}`;
+
+export const serviceTotalText = ({ package: name, listed, total }) => {
+	const shown = Number(listed) || 0;
+	const are = shown === 1 ? "is" : "are";
+	return Number(total) > 0
+		? `${name} has ${atLeast(total)} CVEs, ${atLeast(shown)} ${are} listed.`
+		: `${name} has more CVEs than the ${atLeast(shown)} that ${are} listed.`;
+};
+
+// nothingFoundText stands where there is nothing to do, but more CVEs can apply.
+export const nothingFoundText = (host) => {
+	const moved = host?.cut_moved ?? [];
+	if (moved.length === 0)
+		return "Nothing found so far, but more CVEs can apply.";
+	return `Nothing found so far. Scan again to check the new ${moved.every((m) => m.kernel) ? "kernel" : "version"}.`;
+};
+
+export const packageLimitText = (p) => {
+	if (!p?.counts_incomplete) return null;
+	if (Number(p.service_total) > 0)
+		return `The CVE service knows ${atLeast(p.service_total)} CVEs for ${p.name} and does not list them all. The counts are a lower limit.`;
+	if (p.version_changed)
+		return `${p.name} has another version on a host since its last scan, so more CVEs can apply. The counts are a lower limit.`;
+	return `The CVE service does not list all CVEs of ${p.name}. The counts are a lower limit.`;
+};
+
+export const listCutText = (scan) => {
+	const lists = scan?.cut_lists ?? [];
+	const n = Math.max(Number(scan?.items_cut) || 0, lists.length);
+	if (n === 0) return null;
+	const shown = lists.slice(0, SHOWN_CUT_LISTS);
+	const rest = n - shown.length;
+	const others =
+		rest > 0 &&
+		`${atLeast(rest)} ${shown.length > 0 ? "more " : ""}${rest === 1 ? "package has" : "packages have"} more CVEs than the CVE service lists.`;
+	return [
+		...shown.map(serviceTotalText),
+		others,
+		"The counts are a lower limit.",
+	]
+		.filter(Boolean)
+		.join(" ");
+};
+
+// cutListsNow counts what a host still lists of each cut list: a package report can close CVEs before the next scan.
+export const cutListsNow = (host, vulns) => ({
+	cut_lists: (host?.cut_lists ?? []).map((l) => ({
+		...l,
+		listed: new Set(
+			vulns.filter((v) => v.package === l.package).map((v) => v.cve_id),
+		).size,
+	})),
+	items_cut: (Number(host?.items_cut) || 0) - (host?.cut_moved?.length ?? 0),
+});
 
 export const missingSourcesText = (scan) => {
 	const names = scan?.missing_sources ?? [];

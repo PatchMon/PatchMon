@@ -11,6 +11,7 @@ import {
 	SeverityBadge,
 	StatusBadge,
 } from "./shared";
+import { packageLimitText } from "./vulnUtils";
 
 const PackagePanel = ({
 	pkg,
@@ -59,6 +60,11 @@ const PackagePanel = ({
 				{onlyUnconfirmed(pkg) ? UNCONFIRMED_TEXT : FIX_TEXT[pkg.fix]}
 			</p>
 			<EarlierText row={pkg} />
+			{packageLimitText(pkg) && (
+				<p className="text-sm text-secondary-600 dark:text-white/80">
+					{packageLimitText(pkg)}
+				</p>
+			)}
 			{pkg.unconfirmed > 0 && !onlyUnconfirmed(pkg) && (
 				<p className="text-sm text-secondary-500 dark:text-white/70">
 					{pkg.unconfirmed.toLocaleString("en-GB")}{" "}

@@ -104,9 +104,13 @@ func restateHost(ctx context.Context, d *database.DB, hostID string) error {
 	if err != nil {
 		return fmt.Errorf("load the kernel of the last scan: %w", err)
 	}
-	rows = newOffers(inv, report, prior).restate(rows)
+	found := newOffers(inv, report, prior)
+	rows = found.restate(rows)
 	if err := storeRestated(ctx, tx, hostID, before, rows); err != nil {
 		return fmt.Errorf("store host vulnerabilities: %w", err)
+	}
+	if err := noteCutLists(ctx, q, tx, hostID, found); err != nil {
+		return fmt.Errorf("note cut lists: %w", err)
 	}
 	if report.newer && report.running != "" && inv.Kernel.Running != "" && report.running != inv.Kernel.Running {
 		inv.Kernel.Running = report.running
@@ -138,7 +142,7 @@ func restateHost(ctx context.Context, d *database.DB, hostID string) error {
 		return fmt.Errorf("store host state: %w", err)
 	}
 	if checked {
-		atLimit, err := hostsAtLimit(ctx, q, &hostID)
+		atLimit, err := hostsAtLimit(ctx, q, []string{hostID})
 		if err != nil {
 			return fmt.Errorf("load scan flags: %w", err)
 		}

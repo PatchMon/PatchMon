@@ -657,7 +657,7 @@ func (q *Queries) GetVulnMatchCache(ctx context.Context, arg GetVulnMatchCachePa
 }
 
 const getVulnResult = `-- name: GetVulnResult :one
-SELECT (NOT (strpos(COALESCE(s.error, ''), $1::text) > 0 OR s.status = 'partial' AND (s.items_unanswered * 2 > s.items_total OR strpos(COALESCE(s.error, ''), $2::text) > 0)))::bool AS good,
+SELECT s.id, s.status, s.error, (NOT (strpos(COALESCE(s.error, ''), $1::text) > 0 OR s.status = 'partial' AND (s.items_unanswered * 2 > s.items_total OR strpos(COALESCE(s.error, ''), $2::text) > 0)))::bool AS good,
        COALESCE(substring(s.error from 'cve_system ([^; ]*)'), '')::text AS system
 FROM vuln_scans s JOIN vuln_host_state st ON st.host_id = s.host_id AND st.matched_at IS NOT NULL
 WHERE s.host_id = $3 AND (s.status IN ('completed', 'partial') AND strpos(COALESCE(s.error, ''), $4::text) = 0 OR strpos(COALESCE(s.error, ''), $1::text) > 0)
@@ -673,11 +673,14 @@ type GetVulnResultParams struct {
 }
 
 type GetVulnResultRow struct {
-	Good   bool   `json:"good"`
-	System string `json:"system"`
+	ID     string  `json:"id"`
+	Status string  `json:"status"`
+	Error  *string `json:"error"`
+	Good   bool    `json:"good"`
+	System string  `json:"system"`
 }
 
-// Whether the CVE service answered the scan that the stored results of a host are from, and the system and release of that scan.
+// Whether the CVE service answered the scan that the stored results of a host are from, the system and release of that scan, and its notes.
 func (q *Queries) GetVulnResult(ctx context.Context, arg GetVulnResultParams) (GetVulnResultRow, error) {
 	row := q.db.QueryRow(ctx, getVulnResult,
 		arg.Dropped,
@@ -686,7 +689,13 @@ func (q *Queries) GetVulnResult(ctx context.Context, arg GetVulnResultParams) (G
 		arg.Kept,
 	)
 	var i GetVulnResultRow
-	err := row.Scan(&i.Good, &i.System)
+	err := row.Scan(
+		&i.ID,
+		&i.Status,
+		&i.Error,
+		&i.Good,
+		&i.System,
+	)
 	return i, err
 }
 
@@ -1184,6 +1193,38 @@ func (q *Queries) ListHostCveSummaries(ctx context.Context, hostID string) ([]Li
 	return items, nil
 }
 
+const listHostIDsInReach = `-- name: ListHostIDsInReach :many
+SELECT h.id FROM hosts h
+WHERE ($1::text[] IS NULL OR h.id IN (SELECT m.host_id FROM host_group_memberships m WHERE m.host_group_id = ANY($1::text[])))
+  AND ($2::text[] IS NULL OR h.id = ANY($2::text[]))
+`
+
+type ListHostIDsInReachParams struct {
+	Groups  []string `json:"groups"`
+	HostIds []string `json:"host_ids"`
+}
+
+// The hosts that the connection shows, kept to host groups and to some hosts.
+func (q *Queries) ListHostIDsInReach(ctx context.Context, arg ListHostIDsInReachParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listHostIDsInReach, arg.Groups, arg.HostIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listHostVulnerabilities = `-- name: ListHostVulnerabilities :many
 SELECT hv.cve_id, hv.package_name, hv.source_package, hv.installed_version, hv.fixed_version, hv.candidate_version,
        hv.source, hv.status, hv.exposed,
@@ -1490,16 +1531,16 @@ FROM (
         ORDER BY s.started_at DESC, s.id DESC
         LIMIT 1
     ) good ON TRUE
-    WHERE $5::text IS NULL OR h.id = $5::text
+    WHERE $5::text[] IS NULL OR h.id = ANY($5::text[])
 ) x
 `
 
 type ListVulnHostScanFlagsParams struct {
-	LimitMark string  `json:"limit_mark"`
-	Kept      string  `json:"kept"`
-	Dropped   string  `json:"dropped"`
-	NoData    string  `json:"no_data"`
-	HostID    *string `json:"host_id"`
+	LimitMark string   `json:"limit_mark"`
+	Kept      string   `json:"kept"`
+	Dropped   string   `json:"dropped"`
+	NoData    string   `json:"no_data"`
+	HostIds   []string `json:"host_ids"`
 }
 
 type ListVulnHostScanFlagsRow struct {
@@ -1525,7 +1566,7 @@ func (q *Queries) ListVulnHostScanFlags(ctx context.Context, arg ListVulnHostSca
 		arg.Kept,
 		arg.Dropped,
 		arg.NoData,
-		arg.HostID,
+		arg.HostIds,
 	)
 	if err != nil {
 		return nil, err
@@ -1686,12 +1727,12 @@ CROSS JOIN LATERAL (
     ORDER BY s.started_at DESC, s.id DESC
     LIMIT 1
 ) l
-WHERE $2::text IS NULL OR h.id = $2::text
+WHERE $2::text[] IS NULL OR h.id = ANY($2::text[])
 `
 
 type ListVulnHostsAtCveLimitParams struct {
-	Mark   string  `json:"mark"`
-	HostID *string `json:"host_id"`
+	Mark    string   `json:"mark"`
+	HostIds []string `json:"host_ids"`
 }
 
 type ListVulnHostsAtCveLimitRow struct {
@@ -1701,7 +1742,7 @@ type ListVulnHostsAtCveLimitRow struct {
 }
 
 func (q *Queries) ListVulnHostsAtCveLimit(ctx context.Context, arg ListVulnHostsAtCveLimitParams) ([]ListVulnHostsAtCveLimitRow, error) {
-	rows, err := q.db.Query(ctx, listVulnHostsAtCveLimit, arg.Mark, arg.HostID)
+	rows, err := q.db.Query(ctx, listVulnHostsAtCveLimit, arg.Mark, arg.HostIds)
 	if err != nil {
 		return nil, err
 	}

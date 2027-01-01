@@ -143,7 +143,7 @@ func (r *dayRig) read(path string) map[string]any {
 	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &out) != nil {
 		r.t.Fatalf("%s: %d %s", path, rec.Code, rec.Body)
 	}
-	for _, internal := range []string{"secret-internal-text", failedMark, noDataMark, unrecognisedMark, listCutMark, gapMark, keptMark, droppedMark, systemMark} {
+	for _, internal := range []string{"secret-internal-text", failedMark, noDataMark, unrecognisedMark, listCutMark, cutListsMark, cutMovedMark, cutRemovedMark, gapMark, keptMark, droppedMark, systemMark} {
 		if strings.Contains(rec.Body.String(), internal) {
 			r.t.Errorf("%s shows %q: %s", path, internal, rec.Body)
 		}

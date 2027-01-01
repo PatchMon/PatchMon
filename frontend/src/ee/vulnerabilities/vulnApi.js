@@ -206,7 +206,7 @@ export const lastScanSummary = (scan) => {
 	)
 		return `The last scan ended ${when} without a complete result.`;
 	const n = Number(scan.cves_found) || 0;
-	return `Scanned ${when}, ${n.toLocaleString("en-GB")} ${plural(n, "CVE", "CVEs")} found.`;
+	return `Scanned ${when}, ${scan.items_cut > 0 ? "at least " : ""}${n.toLocaleString("en-GB")} ${plural(n, "CVE", "CVEs")} found.`;
 };
 
 const whenText = (at) => {

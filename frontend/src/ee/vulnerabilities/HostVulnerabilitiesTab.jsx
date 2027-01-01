@@ -25,9 +25,12 @@ import {
 	vulnKeys,
 } from "./vulnApi";
 import {
+	cutListsNow,
 	cveLimitText,
+	hostLimitText,
 	listCutText,
 	missingSourcesText,
+	movedText,
 	notCheckedText,
 	noVersionText,
 	resultsFromText,
@@ -97,15 +100,16 @@ const NoCves = ({ view }) => {
 				know whether the host has CVEs.
 			</EmptyState>
 		);
-	if (isIncomplete(view))
+	if (isIncomplete(view) || host.counts_incomplete)
 		return (
 			<EmptyState
 				icon={ScanSearch}
 				title="No CVEs found so far"
 				note={hostVulnCoverageSentence(host)}
 			>
-				The last scan did not check everything on this host, so CVEs can be
-				missing here.
+				{isIncomplete(view)
+					? "The last scan did not check everything on this host, so CVEs can be missing here."
+					: hostLimitText(host)}
 			</EmptyState>
 		);
 	return (
@@ -234,6 +238,7 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 	const lastScanNote = [state.lastScanText, earlier && `${earlier}.`]
 		.filter(Boolean)
 		.join(" ");
+	const cutText = listCutText(cutListsNow(host, vulns));
 	const notes = [
 		progress && { key: "progress", text: <ScanProgress text={progress} /> },
 		blockNote && { key: "block", warning: true, text: blockNote },
@@ -250,9 +255,10 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 			key: "sources",
 			text: missingSourcesText(state.lastScan),
 		},
-		listCutText(state.lastScan) && {
+		movedText(host) && { key: "moved", text: movedText(host) },
+		cutText && {
 			key: "list-cut",
-			text: listCutText(state.lastScan),
+			text: cutText,
 		},
 		failedChecks(data, clientMode) && {
 			key: "checks",

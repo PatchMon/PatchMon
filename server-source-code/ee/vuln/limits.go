@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/apiscope"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
@@ -480,8 +481,9 @@ func hostRows(ctx context.Context, q *db.Queries, items []plannedItem, answers m
 // lastScan is how the last scan of a host ended, or nil. Its error says what the host's page leaves out; a client login does not get it.
 func (a *api) lastScan(ctx context.Context, q *db.Queries, hostID string) map[string]any {
 	client := clientscope.IsClient(ctx)
-	if normal := clientscope.Normal(ctx); client && normal != nil {
-		q = normal.Queries
+	q, hosts, err := scansInReach(ctx, q, []string{hostID})
+	if err != nil || len(hosts) == 0 {
+		return nil
 	}
 	s, err := q.GetLastVulnScanResult(ctx, hostID)
 	if err != nil {
@@ -508,19 +510,45 @@ type hostAtLimit struct {
 	reached, unanswered, stored, lastIncomplete bool
 	// earlier is the date of results that the last scan left as they were, checked when a scan last brought good ones.
 	earlier, checked *time.Time
-	// cut says for which packages the results behind the counts list fewer CVEs than the service knows, fewer that the counts are a lower limit.
-	cut   []cutList
-	fewer bool
+	// cut says for which packages the results behind the counts list fewer CVEs than the service knows, cuts how many there are: cut names the largest.
+	cut []cutList
+	// moved are the lists of packages that the host has in another version since: nobody has asked about that one yet.
+	moved []cutList
+	cuts  int
+	// partly means that the scan behind the counts left something out itself.
+	partly bool
 	// stale means that the earlier results are over a week old.
 	stale bool
 }
 
-func hostsAtLimit(ctx context.Context, q *db.Queries, hostID *string) (map[string]hostAtLimit, error) {
-	client := clientscope.IsClient(ctx)
+// fewer is whether the counts of a host are a lower limit.
+func (l hostAtLimit) fewer() bool { return l.cuts > 0 || l.partly }
+
+// scansInReach returns what reads the scans of hosts, nil for every host, and which hosts it may read. Client logins do not see scans, so the
+// normal connection reads them: only for hosts that their own connection shows. Every read of scans for an answer starts here.
+func scansInReach(ctx context.Context, q *db.Queries, hosts []string) (*db.Queries, []string, error) {
+	client, groups := clientscope.IsClient(ctx), apiscope.Groups(ctx)
+	if !client && groups == nil {
+		return q, hosts, nil
+	}
+	ids, err := q.ListHostIDsInReach(ctx, db.ListHostIDsInReachParams{Groups: groups, HostIds: hosts})
+	if err != nil {
+		return nil, nil, err
+	}
 	if normal := clientscope.Normal(ctx); client && normal != nil {
 		q = normal.Queries
 	}
-	rows, err := q.ListVulnHostsAtCveLimit(ctx, db.ListVulnHostsAtCveLimitParams{Mark: limitMark, HostID: hostID})
+	return q, nonNil(ids), nil
+}
+
+// hostsAtLimit has the scan marks of hosts, nil for every host, as far as the request may see them.
+func hostsAtLimit(ctx context.Context, q *db.Queries, hosts []string) (map[string]hostAtLimit, error) {
+	client := clientscope.IsClient(ctx)
+	scans, ids, err := scansInReach(ctx, q, hosts)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := scans.ListVulnHostsAtCveLimit(ctx, db.ListVulnHostsAtCveLimitParams{Mark: limitMark, HostIds: ids})
 	if err != nil {
 		return nil, err
 	}
@@ -529,7 +557,7 @@ func hostsAtLimit(ctx context.Context, q *db.Queries, hostID *string) (map[strin
 		_, resets, _ := readLimitNote(r.Error)
 		out[r.HostID] = hostAtLimit{resets: resets, incomplete: r.Status == "partial", hidden: client, reached: true}
 	}
-	flags, err := scanFlags(ctx, q, hostID)
+	flags, err := scanFlags(ctx, q, hosts)
 	if err != nil {
 		return nil, err
 	}
@@ -541,7 +569,9 @@ func hostsAtLimit(ctx context.Context, q *db.Queries, hostID *string) (map[strin
 		}
 		if f.ResultStatus != "" {
 			result := readOutcome(f.ResultStatus, f.ResultError, 0, 0)
-			l.cut, l.fewer = result.lists, result.listsCut > 0 || result.status != "completed" || result.problem != ""
+			l.cut, l.moved = result.split()
+			l.cuts = len(l.cut) + len(l.moved) + max(0, result.listsCut-len(result.lists))
+			l.partly = result.status != "completed" || result.problem != "" || len(result.gaps) > 0
 		}
 		l.lastIncomplete = readOutcome(f.Status, f.Error, f.ItemsTotal, f.ItemsUnanswered).status != "completed"
 		out[f.HostID] = l
@@ -554,25 +584,36 @@ func (l hostAtLimit) notChecked() bool {
 	return l.unanswered || l.reached && !l.stored
 }
 
-// scanHosts lists the hosts that are not checked, and those whose last scan was incomplete.
-func scanHosts(ctx context.Context, q *db.Queries) (unchecked, incomplete []string, err error) {
+// hostMarks are the hosts that are not checked, those whose last scan was incomplete, and those whose counts are a lower limit, with the packages
+// whose list the CVE service cut, as "host/package".
+type hostMarks struct{ unchecked, incomplete, fewer, cut []string }
+
+func markHosts(ctx context.Context, q *db.Queries) (hostMarks, error) {
 	atLimit, err := hostsAtLimit(ctx, q, nil)
-	unchecked, incomplete = []string{}, []string{}
+	m := hostMarks{[]string{}, []string{}, []string{}, []string{}}
 	for id, l := range atLimit {
 		if l.notChecked() {
-			unchecked = append(unchecked, id)
+			m.unchecked = append(m.unchecked, id)
 		}
 		if l.lastIncomplete {
-			incomplete = append(incomplete, id)
+			m.incomplete = append(m.incomplete, id)
+		}
+		if l.fewer() {
+			m.fewer = append(m.fewer, id)
+		}
+		for c := range l.short() {
+			m.cut = append(m.cut, id+"/"+c.Package, id+"/"+c.key)
 		}
 	}
-	return unchecked, incomplete, err
+	return m, err
 }
 
 func addLimit(row map[string]any, s db.ListVulnHostStatesRow, atLimit map[string]hostAtLimit) map[string]any {
 	unchecked := atLimit[s.HostID].notChecked()
 	row["not_checked"], row["not_checked_since"], row["cve_limit"] = unchecked, nil, nil
-	row["counts_incomplete"], row["cut_lists"] = atLimit[s.HostID].fewer, nonNil(atLimit[s.HostID].cut)
+	l := atLimit[s.HostID]
+	row["counts_incomplete"], row["cut_lists"], row["items_cut"], row["results_incomplete"] = l.fewer(), nonNil(l.cut), l.cuts, l.partly
+	row["cut_moved"] = movedPackages(l.moved)
 	row["last_scan_incomplete"], row["results_from"] = atLimit[s.HostID].lastIncomplete, atLimit[s.HostID].earlier
 	if unchecked || atLimit[s.HostID].stale {
 		row["not_checked_since"] = atLimit[s.HostID].checked

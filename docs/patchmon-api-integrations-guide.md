@@ -6245,6 +6245,7 @@ curl -u "patchmon_ae_abc123:your_secret_here" \
 - The **hosts** list has `risk`, `cves`, `critical`, `high`, `medium`, `low`, `known_exploited`, `fixable`, `scanned`, `not_checked`, `last_scan_incomplete`, `last_scan_at` and `reboot_pending`, among others. The highest risk comes first.
 - A host that has not been scanned has no CVEs in any list. Check `scanned` before you read an empty answer as good news. It is also `false`, with `not_checked` as `true`, when the CVE service could not check the host. `last_scan_incomplete` is `true` when the last scan left something out: the CVEs are then from an earlier scan, or some can be missing.
 - In the summary, `hosts_scanned` counts only hosts that were checked. `hosts_not_checked` and `hosts_incomplete` count the others and those whose last scan was incomplete.
+- `counts_incomplete` in the summary, the hosts and the packages is `true` when the counts are a lower limit, because the CVE service does not list every CVE of a package, or a scan could not check everything.
 - `fixable` counts CVEs whose update the host can install now. One that only needs a restart is not in it.
 
 **Starting a scan** returns `202` with `host_id` and `message`. It counts towards the scan allowance of the licence, as **Scan now** does. If the scan cannot start, the answer is `409` with `error` and a `reason`:

@@ -20,7 +20,7 @@ type scanFilter struct {
 // scanStatusSQL is the status that readOutcome gives a scan. A scan that only cut a list is complete.
 var scanStatusSQL = func() string {
 	cut := `(?:` + listCutMark + ` [1-9]\d*|[1-9]\d* items had more than \d+ CVEs and list only the newest \d+)`
-	other := `(?:` + strings.Join([]string{listCutMark, cutListsMark, gapMark, keptMark, droppedMark, systemMark}, "|") + `)(?: [^;]*)?`
+	other := `(?:` + strings.Join([]string{listCutMark, cutListsMark, cutMovedMark, cutRemovedMark, gapMark, keptMark, droppedMark, systemMark}, "|") + `)(?: [^;]*)?`
 	return `CASE WHEN s.status = 'partial' AND 2 * s.items_unanswered <= s.items_total AND s.error ~ '^(?:` + other + `; )*` + cut + `(?:; ` + other + `)*$' THEN 'completed' ELSE s.status END`
 }()
 

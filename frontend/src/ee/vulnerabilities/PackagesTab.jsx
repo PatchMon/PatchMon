@@ -5,6 +5,7 @@ import FitTable, { useTableRows } from "../../components/ui/FitTable";
 import LoadingBlock from "../../components/ui/LoadingBlock";
 import { useColumnChoice } from "../../hooks/useColumnChoice";
 import { fixLabel, packageFixState } from "./fixState";
+import { LimitTip } from "./limitTips";
 import {
 	ClearFilters,
 	ColumnsButton,
@@ -30,9 +31,18 @@ import {
 } from "./shared";
 import { sortRows } from "./sortable";
 import { useListParams } from "./useListParams";
-import { useNothingChecked, useVulnCoverage } from "./useVulnCoverage";
+import {
+	useCountsIncomplete,
+	useNothingChecked,
+	useVulnCoverage,
+} from "./useVulnCoverage";
 import { vulnAPI, vulnKeys } from "./vulnApi";
-import { severityRank } from "./vulnUtils";
+import {
+	atLeast,
+	LOWER_LIMIT_TEXT,
+	packageLimitText,
+	severityRank,
+} from "./vulnUtils";
 
 const SORTS = {
 	name: (p) => p.name,
@@ -50,6 +60,12 @@ const binariesOf = (p) => (p.binaries || []).filter(Boolean).join(", ");
 
 const shownVersion = (p) => p.offered_fix_version || p.fix_version;
 
+const PackageCount = ({ pkg, keys }) => (
+	<span>
+		{keys.map((k) => atLeast(pkg[k], pkg.counts_incomplete)).join(" / ")}
+	</span>
+);
+
 const COLUMNS = [
 	{
 		id: "name",
@@ -59,7 +75,12 @@ const COLUMNS = [
 		text: (p) => p.name,
 		opens: true,
 		cell: (p) => <span className="font-mono">{p.name}</span>,
-		after: (p) => <EarlierMark row={p} />,
+		after: (p) => (
+			<>
+				<EarlierMark row={p} />
+				<LimitTip text={packageLimitText(p)} />
+			</>
+		),
 	},
 	{
 		id: "binaries",
@@ -83,7 +104,7 @@ const COLUMNS = [
 		sort: "cves",
 		width: 84,
 		className: "tabular-nums",
-		cell: (p) => count(p.cves),
+		cell: (p) => <PackageCount pkg={p} keys={["cves"]} />,
 	},
 	{
 		id: "critical",
@@ -92,7 +113,7 @@ const COLUMNS = [
 		width: 128,
 		drop: 2,
 		className: "tabular-nums",
-		cell: (p) => `${count(p.critical)} / ${count(p.high)}`,
+		cell: (p) => <PackageCount pkg={p} keys={["critical", "high"]} />,
 	},
 	{
 		id: "kev",
@@ -102,7 +123,7 @@ const COLUMNS = [
 		width: 100,
 		hidden: true,
 		className: "tabular-nums",
-		cell: (p) => (p.kev ? count(p.kev) : "0"),
+		cell: (p) => <PackageCount pkg={p} keys={["kev"]} />,
 	},
 	{
 		id: "hosts",
@@ -151,8 +172,10 @@ const PackageMobileCard = ({ row, select, action, onOpen }) => (
 		</div>
 		<div className="mt-3 pt-3 border-t border-secondary-200 dark:border-secondary-600 flex items-center justify-between gap-3">
 			<span className="min-w-0 text-sm text-secondary-600 dark:text-white/80 [overflow-wrap:anywhere]">
-				{count(row.cves)} {row.cves === 1 ? "CVE" : "CVEs"}, {count(row.hosts)}{" "}
-				{row.hosts === 1 ? "host" : "hosts"}
+				<PackageCount pkg={row} keys={["cves"]} />{" "}
+				{row.cves === 1 && !row.counts_incomplete ? "CVE" : "CVEs"},{" "}
+				{count(row.hosts)} {row.hosts === 1 ? "host" : "hosts"}
+				<LimitTip text={packageLimitText(row)} />
 				{shownVersion(row) && (
 					<span className="block font-mono text-xs">{shownVersion(row)}</span>
 				)}
@@ -171,6 +194,7 @@ const PackagesTab = ({ todo, onViewCves, onViewCve }) => {
 	const pageSize = useTableRows(areaRef);
 	const coverage = useVulnCoverage();
 	const nothingChecked = useNothingChecked();
+	const incomplete = useCountsIncomplete();
 	const choice = useColumnChoice("vuln-packages", COLUMNS);
 	const { data, isLoading, error, refetch } = useQuery({
 		queryKey: vulnKeys.packages,
@@ -238,12 +262,20 @@ const PackagesTab = ({ todo, onViewCves, onViewCve }) => {
 		state = (
 			<EmptyState
 				icon={nothingChecked ? ScanSearch : Package}
-				title={nothingChecked ? "Not checked yet" : "No vulnerable packages"}
+				title={
+					nothingChecked
+						? "Not checked yet"
+						: incomplete
+							? "No CVEs found so far"
+							: "No vulnerable packages"
+				}
 				note={coverage}
 			>
 				{nothingChecked
 					? null
-					: "No installed package matches a known vulnerability."}
+					: incomplete
+						? LOWER_LIMIT_TEXT
+						: "No installed package matches a known vulnerability."}
 			</EmptyState>
 		);
 	else if (filtered.length === 0)

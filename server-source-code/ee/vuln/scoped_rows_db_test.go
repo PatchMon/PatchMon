@@ -83,7 +83,7 @@ func TestPagesAndTheCredentialAPISayTheSame(t *testing.T) {
 	seed("unchecked", "", "zlib", false)
 	scan("unchecked", "1 hour", "partial", 10, noDataMark+" 10")
 	seed("cut", statusNoFix, "linux", false)
-	scan("cut", "1 hour", "partial", 0, listCutMark+" 1")
+	scan("cut", "1 hour", "partial", 0, listCutMark+" 1; "+cutListsMark+" linux=1/5845")
 	seed("limit", "", "gawk", false)
 	scan("limit", "1 hour", "completed", 0, "")
 	scan("limit", "1 minute", "failed", 0, limitMark)
@@ -94,7 +94,7 @@ func TestPagesAndTheCredentialAPISayTheSame(t *testing.T) {
 		maps.Copy(out, more)
 		return out
 	}
-	state := with(map[string]string{"scanned": "scanned", "not_checked": "not_checked", "incomplete": "last_scan_incomplete", "risk": "risk", "no_fix": "no_fix", "reboot": "reboot_pending"})
+	state := with(map[string]string{"scanned": "scanned", "not_checked": "not_checked", "incomplete": "last_scan_incomplete", "lower limit": "counts_incomplete", "risk": "risk", "no_fix": "no_fix", "reboot": "reboot_pending"})
 	page, answer := answers(t, r, "/hosts", "items", "host_id", state), answers(t, r, "/api/hosts", "hosts", "host_id", state)
 	for _, h := range page {
 		h["scanned"] = h["scanned"] == true && h["not_checked"] == false
@@ -112,8 +112,19 @@ func TestPagesAndTheCredentialAPISayTheSame(t *testing.T) {
 		}
 	}
 
-	packages := answers(t, r, "/packages", "items", "name", counts)
-	sameRows(t, "package", packages, answers(t, r, "/api/packages", "packages", "name", counts))
+	ofPackage := with(map[string]string{"lower limit": "counts_incomplete"})
+	packages := answers(t, r, "/packages", "items", "name", ofPackage)
+	sameRows(t, "package", packages, answers(t, r, "/api/packages", "packages", "name", ofPackage))
+	for name, p := range packages {
+		if p["lower limit"] != (name == "linux") {
+			t.Errorf("%s: %v", name, p)
+		}
+	}
+	for host, h := range page {
+		if h["lower limit"] != (host == "cut" || host == "unchecked") {
+			t.Errorf("%s: %v", host, h)
+		}
+	}
 	if packages["curl"]["fixable"] != 1.0 || packages["glibc"]["fixable"] != 0.0 {
 		t.Errorf("fixable: %v", packages)
 	}
@@ -129,7 +140,9 @@ func TestPagesAndTheCredentialAPISayTheSame(t *testing.T) {
 	var pages struct {
 		Totals     map[string]any
 		Fixability map[string]any
-		Last       any `json:"last_scan_at"`
+		Incomplete any              `json:"counts_incomplete"`
+		Hosts      []map[string]any `json:"severity_by_host"`
+		Top        []map[string]any `json:"top_packages"`
 	}
 	var all map[string]any
 	getJSON(t, r.pages, "/summary", &pages)
@@ -143,6 +156,20 @@ func TestPagesAndTheCredentialAPISayTheSame(t *testing.T) {
 	}
 	if pages.Totals["hosts_scanned"] != 5.0 || pages.Totals["hosts_not_checked"] != 1.0 {
 		t.Errorf("totals %v", pages.Totals)
+	}
+
+	if pages.Incomplete != true || all["counts_incomplete"] != true {
+		t.Errorf("counts_incomplete: the page says %v, the API %v", pages.Incomplete, all["counts_incomplete"])
+	}
+	for _, h := range pages.Hosts {
+		if h["counts_incomplete"] != (h["host_id"] == "cut") {
+			t.Errorf("host of the dashboard: %v", h)
+		}
+	}
+	for _, p := range pages.Top {
+		if want := map[bool]float64{true: 5845}[p["name"] == "linux"]; p["service_total"] != want || p["counts_incomplete"] != (want > 0) {
+			t.Errorf("package of the dashboard: %v", p)
+		}
 	}
 
 	for host, note := range map[string]any{"held": "Held on this host.", "fixed": nil} {

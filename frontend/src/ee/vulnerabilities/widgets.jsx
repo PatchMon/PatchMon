@@ -19,11 +19,18 @@ import {
 } from "../../components/compliance/widgets/chartOptions";
 import { useGlassSegmented } from "../../components/glass/useGlassSegmented";
 import { ChartCardHeader } from "../../components/ui/CardLinkIcon";
+import InfoTooltip from "../../components/ui/InfoTooltip";
 import { useTheme } from "../../contexts/ThemeContext";
 import { useFitRows } from "../../hooks/useFitRows";
 import { FIX_STATES, fixLabel, packageFixState } from "./fixState";
+import { LimitTip } from "./limitTips";
 import { StatusBadge } from "./shared";
-import { severityMeta } from "./vulnUtils";
+import {
+	atLeast,
+	LOWER_LIMIT_TEXT,
+	packageLimitText,
+	severityMeta,
+} from "./vulnUtils";
 
 ChartJS.register(
 	ArcElement,
@@ -51,6 +58,7 @@ export const FIXABILITY_SLICES = [
 
 export const FixabilityDoughnut = ({
 	fixability,
+	incomplete = false,
 	onSlice,
 	onPatchAll,
 	patching,
@@ -92,11 +100,19 @@ export const FixabilityDoughnut = ({
 	const fixableNow =
 		(Number(fixability?.fixable) || 0) + (Number(fixability?.reboot) || 0);
 	const fixablePct = total ? Math.round((fixableNow / total) * 100) : 0;
+	const ringText = `${fixablePct}% of ${incomplete ? "the listed" : "these"} CVEs can be fixed today by patching or restarting.${incomplete ? ` ${LOWER_LIMIT_TEXT}` : ""}`;
 
 	return (
 		<div className={`card p-4 w-full min-h-0 flex flex-col ${className}`}>
 			<ChartCardHeader
-				title="Can it be fixed?"
+				title={
+					<span className="flex items-center gap-1.5">
+						Can it be fixed?
+						{total > 0 && (
+							<InfoTooltip label={ringText} content={ringText} side="bottom" />
+						)}
+					</span>
+				}
 				link={
 					onSlice
 						? { onClick: () => onSlice("all"), label: "View all CVEs" }
@@ -106,10 +122,7 @@ export const FixabilityDoughnut = ({
 			{total > 0 ? (
 				<>
 					<div className="-mt-2 flex min-h-0 flex-1 items-center gap-4">
-						<div
-							className="relative aspect-square h-28 sm:h-full max-h-40 min-h-[6rem] flex-shrink-0"
-							title={`${fixablePct}% of these CVEs can be fixed today by patching or restarting.`}
-						>
+						<div className="relative aspect-square h-28 sm:h-full max-h-40 min-h-[6rem] flex-shrink-0">
 							<div className="absolute inset-0">
 								<Doughnut data={data} options={options} />
 							</div>
@@ -117,8 +130,13 @@ export const FixabilityDoughnut = ({
 								<span className="text-lg font-semibold tabular-nums text-secondary-900 dark:text-white">
 									{fixablePct}%
 								</span>
-								<span className="text-xs text-secondary-500 dark:text-white/70">
+								<span className="text-center text-xs leading-tight text-secondary-500 dark:text-white/70">
 									fixable
+									{incomplete && (
+										<span className="block">
+											of listed<span className="sr-only"> CVEs</span>
+										</span>
+									)}
 								</span>
 							</span>
 						</div>
@@ -130,7 +148,7 @@ export const FixabilityDoughnut = ({
 										onClick={() => onSlice?.(sl.state)}
 										disabled={!onSlice || sl.value === 0}
 										className="w-full flex items-center justify-between gap-2 rounded-md px-1.5 text-left min-h-[44px] sm:min-h-[22px] text-sm leading-5 text-secondary-700 dark:text-white/90 enabled:hover:bg-secondary-100 dark:enabled:hover:bg-white/10 disabled:opacity-60"
-										aria-label={`${sl.label}: ${sl.value}. View these CVEs`}
+										aria-label={`${sl.label}: ${atLeast(sl.value, incomplete)}. View these CVEs`}
 									>
 										<span className="flex min-w-0 items-center gap-2">
 											<span
@@ -141,7 +159,7 @@ export const FixabilityDoughnut = ({
 											<span className="truncate">{sl.label}</span>
 										</span>
 										<span className="tabular-nums font-semibold text-secondary-900 dark:text-white">
-											{sl.value.toLocaleString("en-GB")}
+											{atLeast(sl.value, incomplete)}
 										</span>
 									</button>
 								</li>
@@ -162,7 +180,9 @@ export const FixabilityDoughnut = ({
 				</>
 			) : (
 				<div className="flex flex-1 flex-col items-center justify-center gap-1 py-4 text-center text-sm text-secondary-500 dark:text-white">
-					<span>No vulnerabilities found</span>
+					<span>
+						{incomplete ? "No CVEs found so far" : "No vulnerabilities found"}
+					</span>
 					{coverage && (
 						<span data-testid="coverage-note" className="text-xs">
 							{coverage}
@@ -330,6 +350,7 @@ const PACKAGE_ROW = 30;
 
 export const TopPackages = ({
 	packages,
+	incomplete = false,
 	onPackage,
 	onViewAll,
 	coverage,
@@ -358,7 +379,9 @@ export const TopPackages = ({
 			<div ref={areaRef} className="-mt-2 min-h-0 flex-1 lg:overflow-hidden">
 				{rows.length === 0 ? (
 					<div className="flex h-full flex-col items-center justify-center gap-1 py-4 text-center text-sm text-secondary-500 dark:text-white">
-						<span>No vulnerable packages</span>
+						<span>
+							{incomplete ? "No CVEs found so far" : "No vulnerable packages"}
+						</span>
 						{coverage && (
 							<span data-testid="coverage-note" className="text-xs">
 								{coverage}
@@ -368,12 +391,12 @@ export const TopPackages = ({
 				) : (
 					<ul>
 						{rows.map((p) => (
-							<li key={p.name} className="lg:h-[30px]">
+							<li key={p.name} className="flex items-center lg:h-[30px]">
 								<button
 									type="button"
 									onClick={() => onPackage?.(p)}
-									aria-label={`${p.name}: ${p.cves} CVEs on ${p.hosts} hosts`}
-									className="flex h-full min-h-[44px] w-full items-center gap-2 rounded-md px-1.5 text-left text-sm lg:min-h-0 hover:bg-secondary-100 dark:hover:bg-white/10"
+									aria-label={`${p.name}: ${atLeast(p.cves, p.counts_incomplete)} CVEs on ${p.hosts} hosts`}
+									className="flex h-full min-h-[44px] w-full min-w-0 flex-1 items-center gap-2 rounded-md px-1.5 text-left text-sm lg:min-h-0 hover:bg-secondary-100 dark:hover:bg-white/10"
 								>
 									<span
 										aria-hidden="true"
@@ -389,13 +412,14 @@ export const TopPackages = ({
 										{p.name}
 									</span>
 									<span className="flex-shrink-0 whitespace-nowrap tabular-nums text-secondary-700 dark:text-white/80">
-										{(p.cves || 0).toLocaleString("en-GB")}{" "}
-										{p.cves === 1 ? "CVE" : "CVEs"}
+										{atLeast(p.cves, p.counts_incomplete)}{" "}
+										{p.cves === 1 && !p.counts_incomplete ? "CVE" : "CVEs"}
 									</span>
 									<span className="flex flex-shrink-0 justify-end">
 										<StatusBadge status={packageFixState(p)} />
 									</span>
 								</button>
+								<LimitTip text={packageLimitText(p)} side="left" />
 							</li>
 						))}
 					</ul>

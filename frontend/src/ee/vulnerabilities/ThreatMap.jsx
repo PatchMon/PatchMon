@@ -3,9 +3,12 @@ import { ChartCardHeader } from "../../components/ui/CardLinkIcon";
 import InfoTooltip from "../../components/ui/InfoTooltip";
 import TableShell from "../../components/ui/TableShell";
 import { useFitRows } from "../../hooks/useFitRows";
+import { LimitTip } from "./limitTips";
 import {
+	atLeast,
 	heatIntensity,
 	hexToRgba,
+	hostLimitText,
 	riskMeta,
 	SEVERITIES,
 	SEVERITY_META,
@@ -42,13 +45,13 @@ const CELL =
 const EMPTY_CELL =
 	"bg-secondary-100 text-secondary-400 dark:bg-white/5 dark:text-white/30";
 
-const HeatCell = ({ count, max, hex, label, onClick, darkText }) => {
+const HeatCell = ({ count, more, max, hex, label, onClick, darkText }) => {
 	const n = Number(count) || 0;
 	if (n <= 0) {
 		return (
 			<td className="p-0.5">
 				<span className={`${CELL} ${EMPTY_CELL}`} title={label}>
-					0
+					{atLeast(0, more)}
 				</span>
 			</td>
 		);
@@ -69,7 +72,7 @@ const HeatCell = ({ count, max, hex, label, onClick, darkText }) => {
 					color: strong ? (darkText ? "#111827" : "#ffffff") : undefined,
 				}}
 			>
-				{n}
+				{atLeast(n, more)}
 			</button>
 		</td>
 	);
@@ -168,26 +171,31 @@ const ThreatMap = ({ rows, onCell, onHost, onViewAll, className = "" }) => {
 									const risk = Math.round(Number(r.risk) || 0);
 									const rm = riskMeta(risk);
 									const name = r.hostname || r.host_id;
+									const limit = hostLimitText(r);
 									return (
 										<tr key={r.host_id}>
 											<th scope="row" className="px-1 text-left font-normal">
-												<button
-													type="button"
-													onClick={() => onHost?.(r)}
-													title={name}
-													className="text-left text-xs sm:text-sm font-mono text-secondary-900 dark:text-white hover:text-primary-700 dark:hover:text-primary-300 hover:underline block w-full truncate min-h-[44px] sm:min-h-0"
-												>
-													{name}
-												</button>
+												<span className="flex items-center">
+													<button
+														type="button"
+														onClick={() => onHost?.(r)}
+														title={name}
+														className="min-w-0 text-left text-xs sm:text-sm font-mono text-secondary-900 dark:text-white hover:text-primary-700 dark:hover:text-primary-300 hover:underline block truncate min-h-[44px] sm:min-h-0"
+													>
+														{name}
+													</button>
+													<LimitTip text={limit} side="right" />
+												</span>
 											</th>
 											{columns.map((c) => (
 												<HeatCell
 													key={c.key}
 													count={r[c.key]}
+													more={r.counts_incomplete}
 													max={max[c.key]}
 													hex={c.hex}
 													darkText={c.key === "medium"}
-													label={`${name}: ${r[c.key] || 0} ${c.key === "kev" ? "known exploited" : c.label.toLowerCase()} CVEs`}
+													label={`${name}: ${atLeast(r[c.key], r.counts_incomplete)} ${c.key === "kev" ? "known exploited" : c.label.toLowerCase()} CVEs${limit ? `. ${limit}` : ""}`}
 													onClick={onCell ? () => onCell(r, c.key) : undefined}
 												/>
 											))}

@@ -888,7 +888,7 @@ describe("Vulnerabilities page", () => {
 		const values = slices.map((b) => Number(/: (\d+)\./.exec(b.ariaLabel)[1]));
 		expect(values).toEqual([60, 5, 15, 12, 8]);
 		expect(values.reduce((a, b) => a + b)).toBe(100);
-		expect(screen.getByText("+210 unconfirmed")).toBeInTheDocument();
+		expect(screen.getByText("210 unconfirmed")).toBeInTheDocument();
 	});
 
 	it("explains a CVE that the distribution has not confirmed", async () => {

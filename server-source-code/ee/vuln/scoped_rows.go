@@ -53,14 +53,15 @@ func scopedHostVulnerabilities(ctx context.Context, p url.Values, hostID string)
 			"host_vulnerabilities v LEFT JOIN vuln_cves c ON c.id = v.cve_id", "COALESCE(c.kev, FALSE) DESC, "+severityRankSQL+" DESC, v.cve_id DESC, v.package_name, v.source_package")
 }
 
-func scopedPackages(ctx context.Context, p url.Values) *store.APIQuery {
+func scopedPackages(ctx context.Context, p url.Values, m hostMarks) *store.APIQuery {
 	q := store.NewAPIQuery(ctx, p)
-	return q.Select("s.*, n.hosts_count", `(SELECT p.name, COUNT(*) FILTER (WHERE p.confirmed) AS cves, COUNT(*) FILTER (WHERE p.confirmed AND c.severity = 'critical') AS critical,
+	return q.Select("s.*, n.hosts_count, n.counts_incomplete", `(SELECT p.name, COUNT(*) FILTER (WHERE p.confirmed) AS cves, COUNT(*) FILTER (WHERE p.confirmed AND c.severity = 'critical') AS critical,
 			COUNT(*) FILTER (WHERE p.confirmed AND c.severity = 'high') AS high, COUNT(*) FILTER (WHERE p.confirmed AND c.severity = 'medium') AS medium,
 			COUNT(*) FILTER (WHERE p.confirmed AND c.severity = 'low') AS low, COUNT(*) FILTER (WHERE p.confirmed AND c.kev) AS known_exploited,
 			COUNT(*) FILTER (WHERE `+atRank("p.status_rank", statusFixable)+`) AS fixable, COUNT(*) FILTER (WHERE NOT p.confirmed) AS unconfirmed
 		FROM (`+packageCVEsSQL(q.Hosts("host_id"))+`) p LEFT JOIN vuln_cves c ON c.id = p.cve_id GROUP BY p.name) s
-		JOIN (SELECT name, COUNT(*) AS hosts_count FROM (SELECT DISTINCT `+packageKeySQL+` AS name, host_id FROM host_vulnerabilities WHERE `+q.Hosts("host_id")+`) d GROUP BY name) n ON n.name = s.name`,
+		JOIN (SELECT `+packageKeySQL+` AS name, COUNT(DISTINCT host_id) AS hosts_count, bool_or(host_id || '/' || package_name = ANY(`+q.Arg(m.cut)+`::text[]) OR host_id || '/' || (`+packageKeySQL+`) = ANY(`+q.Arg(m.cut)+`::text[])) AS counts_incomplete
+			FROM host_vulnerabilities WHERE `+q.Hosts("host_id")+` GROUP BY 1) n ON n.name = s.name`,
 		"s.known_exploited DESC, s.critical DESC, s.cves DESC, s.name").Filter("search", "s.name ILIKE '%' || %s || '%'")
 }
 
@@ -69,12 +70,13 @@ func scannedSQL(q *store.APIQuery, unchecked []string) string {
 	return "(s.matched_at IS NOT NULL AND NOT h.id = ANY(" + q.Arg(unchecked) + "::text[]))"
 }
 
-func scopedHosts(ctx context.Context, p url.Values, unchecked, incomplete []string) *store.APIQuery {
+func scopedHosts(ctx context.Context, p url.Values, m hostMarks) *store.APIQuery {
 	q := store.NewAPIQuery(ctx, p)
-	scanned := scannedSQL(q, unchecked)
+	scanned := scannedSQL(q, m.unchecked)
 	return q.Where(q.Hosts("h.id")).Filter("host_id", "h.id = %s").Flag("scanned", scanned, "NOT "+scanned).
-		Select(`h.id AS host_id, h.friendly_name, h.hostname, h.os_type, h.os_version, `+scanned+` AS scanned, h.id = ANY(`+q.Arg(unchecked)+`::text[]) AS not_checked,
-		h.id = ANY(`+q.Arg(incomplete)+`::text[]) AS last_scan_incomplete, s.matched_at AS last_scan_at,
+		Select(`h.id AS host_id, h.friendly_name, h.hostname, h.os_type, h.os_version, `+scanned+` AS scanned, h.id = ANY(`+q.Arg(m.unchecked)+`::text[]) AS not_checked,
+		h.id = ANY(`+q.Arg(m.incomplete)+`::text[]) AS last_scan_incomplete,
+		h.id = ANY(`+q.Arg(m.fewer)+`::text[]) AS counts_incomplete, s.matched_at AS last_scan_at,
 		round(COALESCE(s.risk, 0)::numeric, 1)::float8 AS risk, COALESCE(s.cves, 0) AS cves, COALESCE(s.critical, 0) AS critical, COALESCE(s.high, 0) AS high, COALESCE(s.medium, 0) AS medium,
 		COALESCE(s.low, 0) AS low, COALESCE(s.kev, 0) AS known_exploited, COALESCE(s.fixable, 0) AS fixable, COALESCE(s.no_fix, 0) AS no_fix, COALESCE(s.unconfirmed, 0) AS unconfirmed,
 		COALESCE(s.findings, 0) AS findings, COALESCE(s.exposed, FALSE) AS exposed, COALESCE(s.reboot_required OR s.reboot > 0, FALSE) AS reboot_pending`,
@@ -96,9 +98,9 @@ func scopedScans(ctx context.Context, p url.Values) *store.APIQuery {
 			"vuln_scans s JOIN hosts h ON h.id = s.host_id", "s.started_at DESC, s.id")
 }
 
-func scopedSummary(ctx context.Context, unchecked, incomplete []string) *store.APIQuery {
+func scopedSummary(ctx context.Context, m hostMarks) *store.APIQuery {
 	q := store.NewAPIQuery(ctx, nil)
-	scanned := scannedSQL(q, unchecked)
+	scanned := scannedSQL(q, m.unchecked)
 	return q.Select("cves.*, hosts.*", `(SELECT COUNT(*) FILTER (WHERE v.rank > 1) AS cves, COUNT(*) FILTER (WHERE v.rank > 1 AND c.severity = 'critical') AS critical, COUNT(*) FILTER (WHERE v.rank > 1 AND c.severity = 'high') AS high,
 			COUNT(*) FILTER (WHERE v.rank > 1 AND c.severity = 'medium') AS medium, COUNT(*) FILTER (WHERE v.rank > 1 AND c.severity = 'low') AS low,
 			COUNT(*) FILTER (WHERE v.rank > 1 AND COALESCE(c.severity, 'unknown') = 'unknown') AS unknown, COUNT(*) FILTER (WHERE v.rank > 1 AND c.kev) AS known_exploited,
@@ -106,7 +108,8 @@ func scopedSummary(ctx context.Context, unchecked, incomplete []string) *store.A
 			COUNT(*) FILTER (WHERE `+atRank("v.rank", statusRebootRequired)+`) AS reboot_required, COUNT(*) FILTER (WHERE `+atRank("v.rank", statusUnconfirmed)+`) AS unconfirmed
 			FROM (SELECT cve_id, MAX(`+statusRankSQL+`) AS rank, bool_or(exposed) AS exposed FROM host_vulnerabilities WHERE `+q.Hosts("host_id")+` GROUP BY 1) v
 			LEFT JOIN vuln_cves c ON c.id = v.cve_id) cves,
-		(SELECT COUNT(*) AS hosts_total, COUNT(*) FILTER (WHERE `+scanned+`) AS hosts_scanned, COUNT(*) FILTER (WHERE h.id = ANY(`+q.Arg(unchecked)+`::text[])) AS hosts_not_checked,
-			COUNT(*) FILTER (WHERE `+scanned+` AND h.id = ANY(`+q.Arg(incomplete)+`::text[])) AS hosts_incomplete, COUNT(*) FILTER (WHERE s.matched_at IS NOT NULL AND (s.reboot_required OR s.reboot > 0)) AS hosts_reboot_pending, MAX(s.matched_at) FILTER (WHERE `+scanned+`) AS last_scan_at
+		(SELECT COUNT(*) AS hosts_total, COUNT(*) FILTER (WHERE `+scanned+`) AS hosts_scanned, COUNT(*) FILTER (WHERE h.id = ANY(`+q.Arg(m.unchecked)+`::text[])) AS hosts_not_checked,
+			COUNT(*) FILTER (WHERE `+scanned+` AND h.id = ANY(`+q.Arg(m.incomplete)+`::text[])) AS hosts_incomplete,
+			COALESCE(bool_or(h.id = ANY(`+q.Arg(m.fewer)+`::text[])), FALSE) AS counts_incomplete, COUNT(*) FILTER (WHERE s.matched_at IS NOT NULL AND (s.reboot_required OR s.reboot > 0)) AS hosts_reboot_pending, MAX(s.matched_at) FILTER (WHERE `+scanned+`) AS last_scan_at
 			FROM hosts h LEFT JOIN vuln_host_state s ON s.host_id = h.id WHERE `+q.Hosts("h.id")+`) hosts`, "")
 }

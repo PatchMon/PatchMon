@@ -34,7 +34,12 @@ import {
 import { useListParams } from "./useListParams";
 import { useNothingChecked, useVulnCoverage } from "./useVulnCoverage";
 import { asItems, vulnAPI, vulnKeys } from "./vulnApi";
-import { firstSentence, formatCvss, formatEpss } from "./vulnUtils";
+import {
+	firstSentence,
+	formatCvss,
+	formatEpss,
+	LOWER_LIMIT_TEXT,
+} from "./vulnUtils";
 
 const FILTERS = [
 	"search",
@@ -291,12 +296,20 @@ const CvesTab = ({ onOpenCve, hostName, onPatchCve, patching }) => {
 		) : (
 			<EmptyState
 				icon={nothingChecked ? ScanSearch : Bug}
-				title={nothingChecked ? "Not checked yet" : "No open CVEs"}
+				title={
+					nothingChecked
+						? "Not checked yet"
+						: data.counts_incomplete
+							? "No CVEs found so far"
+							: "No open CVEs"
+				}
 				note={coverage}
 			>
 				{nothingChecked
 					? null
-					: "No installed package matches a known vulnerability."}
+					: data.counts_incomplete
+						? LOWER_LIMIT_TEXT
+						: "No installed package matches a known vulnerability."}
 			</EmptyState>
 		);
 
@@ -382,6 +395,7 @@ const CvesTab = ({ onOpenCve, hostName, onPatchCve, patching }) => {
 					rows={rows}
 					rowLabel={(r) => r.id}
 					total={total}
+					moreThan={data?.counts_incomplete ? LOWER_LIMIT_TEXT : undefined}
 					page={params.page}
 					onPage={params.setPage}
 					one="CVE"

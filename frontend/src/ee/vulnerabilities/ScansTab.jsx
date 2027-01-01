@@ -27,6 +27,7 @@ import {
 import { useListParams } from "./useListParams";
 import { asItems, vulnAPI, vulnKeys } from "./vulnApi";
 import {
+	atLeast,
 	foundNothingKnown,
 	isScanActive,
 	pct,
@@ -87,7 +88,11 @@ const STATUS_FILTERS = [
 const FILTERS = ["search", "status", "host_id", "group_id"];
 
 const cvesFound = (s) =>
-	foundNothingKnown(s) && !isScanActive(s) ? "-" : (s.cves_found ?? "-");
+	foundNothingKnown(s) && !isScanActive(s)
+		? "-"
+		: s.cves_found == null
+			? "-"
+			: atLeast(s.cves_found, s.items_cut > 0);
 
 const itemsText = (s) =>
 	[

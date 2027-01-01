@@ -10,6 +10,7 @@ import {
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useFitRows } from "../../hooks/useFitRows";
 import ColumnFilterMenu from "../hosts/ColumnFilterMenu";
+import InfoTooltip from "./InfoTooltip";
 import LoadingBlock from "./LoadingBlock";
 import MobileSelectAll from "./MobileSelectAll";
 import TableShell from "./TableShell";
@@ -38,16 +39,25 @@ export const pageNumbers = (page, pages) => {
 const PAGE_BUTTON =
 	"inline-flex items-center justify-center rounded-md min-h-[44px] min-w-[44px] sm:min-h-[28px] sm:min-w-[28px] px-1.5 text-sm tabular-nums transition-colors disabled:opacity-50 disabled:cursor-not-allowed";
 
-export const TablePager = ({ page, pageSize, total, onPage, one, many }) => {
+export const TablePager = ({
+	page,
+	pageSize,
+	total,
+	moreThan,
+	onPage,
+	one,
+	many,
+}) => {
 	const pages = Math.max(1, Math.ceil(total / pageSize));
-	const noun = total === 1 ? one : many;
-	const shown = total.toLocaleString("en-GB");
+	const noun = total === 1 && !moreThan ? one : many;
+	const shown = `${total.toLocaleString("en-GB")}${moreThan ? "+" : ""}`;
 	return (
 		<div className="mt-1.5 flex min-h-[28px] flex-shrink-0 flex-wrap items-center justify-between gap-2">
 			<p className="text-sm text-secondary-500 dark:text-white/70 tabular-nums">
 				{pages === 1
 					? `${shown} ${noun}`
 					: `${((page - 1) * pageSize + 1).toLocaleString("en-GB")} to ${Math.min(total, page * pageSize).toLocaleString("en-GB")} of ${shown} ${noun}`}
+				<InfoTooltip content={moreThan} label={moreThan} className="ml-1" />
 			</p>
 			{pages > 1 && (
 				<nav aria-label="Pages" className="flex items-center gap-0.5">
@@ -207,6 +217,7 @@ const FitTable = ({
 	rowKey = (r) => r.id,
 	rowLabel,
 	total,
+	moreThan,
 	page,
 	onPage,
 	one,
@@ -423,6 +434,7 @@ const FitTable = ({
 					page={Math.min(page, pages)}
 					pageSize={pageSize}
 					total={total}
+					moreThan={moreThan}
 					onPage={onPage}
 					one={one}
 					many={many}

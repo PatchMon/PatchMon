@@ -42,9 +42,13 @@ import {
 } from "./shared";
 import { sortRows } from "./sortable";
 import { useListParams } from "./useListParams";
-import { useNothingChecked, useVulnCoverage } from "./useVulnCoverage";
+import {
+	useCountsIncomplete,
+	useNothingChecked,
+	useVulnCoverage,
+} from "./useVulnCoverage";
 import { vulnAPI, vulnKeys } from "./vulnApi";
-import { planImpact } from "./vulnUtils";
+import { LOWER_LIMIT_TEXT, planImpact } from "./vulnUtils";
 
 const ASCENDING = ["action", "type", "fix"];
 const NO_FILTERS = {
@@ -197,6 +201,7 @@ const ActionsTab = ({
 	const pageSize = useTableRows(areaRef);
 	const coverage = useVulnCoverage();
 	const nothingChecked = useNothingChecked();
+	const incomplete = useCountsIncomplete();
 	const scope = hostScopeOf(params.get("host_id"), params.get("group_id"));
 	const scopedQ = useQuery({
 		queryKey: vulnKeys.scopedActions(scope),
@@ -288,13 +293,21 @@ const ActionsTab = ({
 	else if (rows.length === 0 && !scope)
 		state = (
 			<EmptyState
-				icon={nothingChecked ? ScanSearch : CheckCircle}
-				title={nothingChecked ? "Not checked yet" : "No actions needed"}
+				icon={nothingChecked || incomplete ? ScanSearch : CheckCircle}
+				title={
+					nothingChecked
+						? "Not checked yet"
+						: incomplete
+							? "No actions found so far"
+							: "No actions needed"
+				}
 				note={coverage}
 			>
 				{nothingChecked
 					? null
-					: "Every scanned host is clear of known vulnerabilities and exposure findings. New CVEs are matched on every scan."}
+					: incomplete
+						? LOWER_LIMIT_TEXT
+						: "Every scanned host is clear of known vulnerabilities and exposure findings. New CVEs are matched on every scan."}
 			</EmptyState>
 		);
 	else if (filtered.length === 0)

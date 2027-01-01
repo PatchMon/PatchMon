@@ -9,6 +9,7 @@ import { useColumnChoice } from "../../hooks/useColumnChoice";
 import { clientVulnHosts } from "../msp/client/vulnScope";
 import { useClientMode } from "../msp/useClientMode";
 import { useWorkspacesOn } from "../msp/workspaces/useWorkspacesOn";
+import { LimitTip } from "./limitTips";
 import {
 	ClearFilters,
 	ColumnsButton,
@@ -31,7 +32,9 @@ import { sortRows } from "./sortable";
 import { useListParams } from "./useListParams";
 import { limitReasonText, vulnAPI, vulnKeys } from "./vulnApi";
 import {
+	atLeast,
 	cveLimitText,
+	hostLimitText,
 	incompleteLabel,
 	notCheckedText,
 	resultsFromText,
@@ -108,11 +111,11 @@ export const FirewallBadge = ({ firewall }) => {
 	);
 };
 
-const Count = ({ value, tone }) => (
+const Count = ({ value, tone, more = false }) => (
 	<span
 		className={`tabular-nums ${Number(value) > 0 ? `font-semibold ${tone}` : "text-secondary-400 dark:text-white/40"}`}
 	>
-		{value === null ? "-" : Number(value) || 0}
+		{value === null ? "-" : atLeast(value, more)}
 	</span>
 );
 
@@ -147,9 +150,9 @@ const CountLink = ({ host, value, tone, label, onClick }) => (
 		type="button"
 		onClick={onClick}
 		className="hover:underline"
-		aria-label={`View ${label} CVEs on ${host.hostname}`}
+		aria-label={`View ${label} CVEs on ${host.hostname}${host.counts_incomplete && value !== null ? `: at least ${atLeast(value)}` : ""}`}
 	>
-		<Count value={value} tone={tone} />
+		<Count value={value} tone={tone} more={host.counts_incomplete} />
 	</button>
 );
 
@@ -179,6 +182,7 @@ const hostColumns = ({ onViewHostCves, workspacesOn }) => [
 				{h.hostname || h.host_id}
 			</Link>
 		),
+		after: (h) => <LimitTip text={hostLimitText(h)} />,
 	},
 	{
 		id: "os",
@@ -256,6 +260,7 @@ const hostColumns = ({ onViewHostCves, workspacesOn }) => [
 		drop: 3,
 		cell: (h) => (
 			<Count
+				more={h.counts_incomplete}
 				value={known(h, h.fixable)}
 				tone="text-success-600 dark:text-success-400"
 			/>
@@ -319,6 +324,7 @@ const HostMobileCard = ({ host: h, select, workspacesOn }) => (
 				>
 					{h.hostname || h.host_id}
 				</Link>
+				<LimitTip text={hostLimitText(h)} />
 				{h.os && (
 					<p className="text-sm text-secondary-500 dark:text-white/60">
 						{h.os}
@@ -335,6 +341,7 @@ const HostMobileCard = ({ host: h, select, workspacesOn }) => (
 		<div className="grid grid-cols-4 gap-2 text-center text-xs text-secondary-500 dark:text-white/70">
 			<div>
 				<Count
+					more={h.counts_incomplete}
 					value={known(h, h.critical)}
 					tone="text-danger-600 dark:text-danger-400"
 				/>
@@ -342,6 +349,7 @@ const HostMobileCard = ({ host: h, select, workspacesOn }) => (
 			</div>
 			<div>
 				<Count
+					more={h.counts_incomplete}
 					value={known(h, h.high)}
 					tone="text-orange-600 dark:text-orange-400"
 				/>
@@ -349,6 +357,7 @@ const HostMobileCard = ({ host: h, select, workspacesOn }) => (
 			</div>
 			<div>
 				<Count
+					more={h.counts_incomplete}
 					value={known(h, h.kev)}
 					tone="text-danger-700 dark:text-danger-300"
 				/>

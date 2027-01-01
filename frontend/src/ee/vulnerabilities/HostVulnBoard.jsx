@@ -16,6 +16,7 @@ import CardLinkIcon, {
 } from "../../components/ui/CardLinkIcon";
 import FillView from "../../components/ui/FillView";
 import FitTable, { useTableRows } from "../../components/ui/FitTable";
+import PlusTip from "../../components/ui/PlusTip";
 import StatPill, { statTone } from "../../components/ui/StatPill";
 import TableShell from "../../components/ui/TableShell";
 import { useColumnChoice } from "../../hooks/useColumnChoice";
@@ -27,6 +28,7 @@ import { FindingsList } from "./ExposureTab";
 import { fixLabel } from "./fixState";
 import { FirewallBadge } from "./HostsTab";
 import { INVENTORY_SECTIONS, InventorySection } from "./InventorySections";
+import { LimitTip, riskTip } from "./limitTips";
 import {
 	ClearFilters,
 	ColumnsButton,
@@ -50,10 +52,14 @@ import {
 import { sortRows } from "./sortable";
 import { useListParams } from "./useListParams";
 import {
+	atLeast,
 	formatCvss,
 	formatEpss,
+	hostLimitText,
 	incompleteLabel,
 	notCheckedText,
+	nothingFoundText,
+	packageMayLack,
 	resultsFromText,
 	riskMeta,
 	severityRank,
@@ -236,6 +242,7 @@ const HostCves = ({ hostId, host, vulns, title, cveId, onOpenCve, empty }) => {
 				<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
 					{title}
 					{vulns.length > 0 && <EarlierMark row={host} />}
+					<LimitTip text={hostLimitText(host)} />
 				</h3>
 				{vulns.length > 0 && (
 					<div className="flex flex-wrap items-center gap-2 max-sm:w-full">
@@ -275,6 +282,7 @@ const HostCves = ({ hostId, host, vulns, title, cveId, onOpenCve, empty }) => {
 				rowKey={vulnKey}
 				rowLabel={(v) => v.cve_id}
 				total={filtered.length}
+				moreThan={hostLimitText(host) ?? undefined}
 				page={params.page}
 				onPage={params.setPage}
 				one="affected package"
@@ -306,7 +314,7 @@ export const reachableFrom = (firewall) => {
 	return blocks ? "Where the firewall allows" : "Everywhere";
 };
 
-const Reachable = ({ listening, firewall, findings, onOpen }) => {
+const Reachable = ({ host, listening, firewall, findings, onOpen }) => {
 	const areaRef = useRef(null);
 	const fit = useFitRows(areaRef, {
 		row: 36,
@@ -403,7 +411,14 @@ const Reachable = ({ listening, firewall, findings, onOpen }) => {
 											<td
 												className={`${CELL} tabular-nums ${l.cves ? "font-semibold text-danger-600 dark:text-danger-400" : ""}`}
 											>
-												{l.cves || 0}
+												{atLeast(l.cves)}
+												{packageMayLack(host, l.package) && (
+													<PlusTip
+														side="left"
+														number={atLeast(l.cves)}
+														text={hostLimitText(host)}
+													/>
+												)}
 											</td>
 										</tr>
 									);
@@ -419,7 +434,10 @@ const Reachable = ({ listening, firewall, findings, onOpen }) => {
 
 const ExposurePanel = ({ view, host, clientMode, onClose }) => {
 	const lists = {
-		listening: view.listening || [],
+		listening: (view.listening || []).map((l) => ({
+			...l,
+			cves_incomplete: packageMayLack(view.host, l.package),
+		})),
 		firewall: view.firewall ? [{ ...view.firewall, ...host }] : [],
 		users: view.users || [],
 		websites: view.websites || [],
@@ -474,10 +492,10 @@ const Notes = ({ notes }) => {
 		<div className="card flex flex-shrink-0 items-start gap-2 px-3 py-2 text-sm">
 			<Info className="mt-0.5 h-4 w-4 flex-shrink-0 text-warning-600 dark:text-warning-400" />
 			<div className="min-w-0 flex-1">
-				{notes.map((n) => (
+				{notes.map((n, i) => (
 					<p
 						key={n.key}
-						className={`lg:truncate [overflow-wrap:anywhere] ${n.warning ? "text-warning-700 dark:text-warning-300" : "text-secondary-600 dark:text-white/80"}`}
+						className={`${i > 0 ? "lg:[@media(max-height:799px)]:hidden " : ""}lg:truncate [overflow-wrap:anywhere] ${n.warning ? "text-warning-700 dark:text-warning-300" : "text-secondary-600 dark:text-white/80"}`}
 					>
 						{n.text}
 					</p>
@@ -489,7 +507,7 @@ const Notes = ({ notes }) => {
 				aria-haspopup="dialog"
 				className="hidden lg:inline text-sm text-primary-600 dark:text-primary-400 hover:underline whitespace-nowrap"
 			>
-				Read all
+				{notes.length > 1 ? `Read all (${notes.length})` : "Read all"}
 			</button>
 			{open && (
 				<SidePanel
@@ -533,10 +551,12 @@ const HostVulnBoard = ({
 	const host = view?.host || {};
 	const unknown = Boolean(host.not_checked);
 	const incomplete = showsIncomplete(host);
+	const more = Boolean(host.counts_incomplete);
+	const limit = unknown ? null : hostLimitText(host);
+	const tipOf = (n) =>
+		limit && { tip: <PlusTip number={atLeast(n)} text={limit} /> };
 	const count = (value) =>
-		unknown && !Number(value)
-			? "-"
-			: (Number(value) || 0).toLocaleString("en-GB");
+		unknown && !Number(value) ? "-" : atLeast(value, more);
 	const risk = Math.round(Number(host.risk) || 0);
 	const actionsPath = `/vulnerabilities?tab=actions&host_id=${encodeURIComponent(hostId)}`;
 
@@ -554,12 +574,14 @@ const HostVulnBoard = ({
 						value={unknown ? notCheckedText(host) : risk}
 						valueClass={unknown ? undefined : riskMeta(risk).text}
 						suffix={unknown ? undefined : "of 100"}
+						{...(limit && { tip: riskTip(risk).tip })}
 					/>
 					<StatPill
 						icon={ShieldAlert}
 						{...statTone(host.critical > 0, "danger")}
 						label="Critical"
-						value={count(host.critical)}
+						value={limit ? atLeast(host.critical) : count(host.critical)}
+						{...tipOf(host.critical)}
 						suffix={`${count(host.high)} high`}
 					/>
 					{host.kev > 0 && (
@@ -568,7 +590,8 @@ const HostVulnBoard = ({
 							{...statTone(true, "danger")}
 							label="Known exploited"
 							short="KEV"
-							value={count(host.kev)}
+							value={limit ? atLeast(host.kev) : count(host.kev)}
+							{...tipOf(host.kev)}
 						/>
 					)}
 					<StatPill
@@ -576,7 +599,8 @@ const HostVulnBoard = ({
 						iconClass="text-success-600"
 						label="Fix available"
 						short="Fixable"
-						value={count(host.fixable)}
+						value={limit ? atLeast(host.fixable) : count(host.fixable)}
+						{...tipOf(host.fixable)}
 					/>
 					<StatPill
 						icon={RotateCcw}
@@ -647,12 +671,15 @@ const HostVulnBoard = ({
 						emptyText={
 							unknown
 								? "Nothing is known yet: this host is not checked."
-								: "Nothing to do on this host right now."
+								: more
+									? nothingFoundText(host)
+									: "Nothing to do on this host right now."
 						}
-						known={!unknown}
+						known={!unknown && !more}
 					/>
 				)}
 				<Reachable
+					host={unknown ? null : host}
 					listening={view?.listening}
 					firewall={view?.firewall || host.firewall}
 					findings={(view?.findings || []).length}

@@ -8,6 +8,7 @@ import { vulnAPI } from "../vulnerabilities/vulnApi";
 vi.mock("../vulnerabilities/useVulnCoverage", () => ({
 	useVulnCoverage: () => null,
 	useNothingChecked: () => false,
+	useCountsIncomplete: () => false,
 }));
 
 const pkg = (name, counts) => ({

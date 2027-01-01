@@ -11,6 +11,9 @@ export const useVulnCoverage = (options) => {
 	return vulnCoverageSentence(data.totals, data.last_scan_at, options);
 };
 
+export const useCountsIncomplete = () =>
+	Boolean(useQuery(vulnSummaryQuery).data?.counts_incomplete);
+
 export const useNothingChecked = () => {
 	const { data } = useQuery(vulnSummaryQuery);
 	const { scanned, notChecked } = vulnCoverage(data?.totals);

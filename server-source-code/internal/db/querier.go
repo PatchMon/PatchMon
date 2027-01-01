@@ -856,7 +856,7 @@ type Querier interface {
 	GetVulnHostPageSize(ctx context.Context, hostID string) (GetVulnHostPageSizeRow, error)
 	GetVulnInventory(ctx context.Context, hostID string) (VulnInventory, error)
 	GetVulnMatchCache(ctx context.Context, arg GetVulnMatchCacheParams) ([]GetVulnMatchCacheRow, error)
-	// Whether the CVE service answered the scan that the stored results of a host are from, and the system and release of that scan.
+	// Whether the CVE service answered the scan that the stored results of a host are from, the system and release of that scan, and its notes.
 	GetVulnResult(ctx context.Context, arg GetVulnResultParams) (GetVulnResultRow, error)
 	// The scans of a host today, and how many of them brought no result through no fault of the user. A scan of the change feed uses no
 	// allowance; one that replaces a scan of the day and brings no result either gives that scan back. turn is a scan of the day with the
@@ -1065,6 +1065,8 @@ type Querier interface {
 	// An OR join here falls back to a nested loop over every host; keep the IN (... UNION ALL ...) form.
 	ListHostIDsForPolicies(ctx context.Context, policyIds []string) ([]string, error)
 	ListHostIDsInGroup(ctx context.Context, hostGroupID string) ([]string, error)
+	// The hosts that the connection shows, kept to host groups and to some hosts.
+	ListHostIDsInReach(ctx context.Context, arg ListHostIDsInReachParams) ([]string, error)
 	// Windows Updates are verified from run results, so their inventory rows (pending or installed KBs) are left out.
 	ListHostInstalledVersions(ctx context.Context, hostID string) ([]ListHostInstalledVersionsRow, error)
 	ListHostIntegrationStates(ctx context.Context, hostIds []string) ([]ListHostIntegrationStatesRow, error)

@@ -167,8 +167,8 @@ func (m *matcher) ProcessTask(ctx context.Context, t *asynq.Task) error {
 		if notes != "" {
 			status = "partial"
 		}
-		if stats.truncated > 0 {
-			notes = strings.TrimPrefix(fmt.Sprintf("%s; %s %d", notes, listCutMark, stats.truncated), "; ")
+		if len(stats.cutTotals) > 0 {
+			notes = strings.TrimPrefix(fmt.Sprintf("%s; %s %d", notes, listCutMark, len(stats.cutTotals)), "; ")
 			if lists := writeCutLists(stats.lists); lists != "" {
 				notes += "; " + cutListsMark + " " + lists
 			}
@@ -285,12 +285,14 @@ type matchStats struct {
 	// cutTotals is how many CVEs the service knows for each package whose list it cut, lists what the host shows of them.
 	cutTotals map[string]int
 	lists     []cutList
+	// cutKeys is under which name the lists of packages show each of cutTotals.
+	cutKeys map[string]string
 	// kernelAnswered is whether the service answered for the kernel that runs.
-	kernelAnswered                                      bool
-	total, sent, cacheHits, cves, unanswered, truncated int
-	superseded                                          bool
-	limit                                               string
-	cut                                                 []string
+	kernelAnswered                           bool
+	total, sent, cacheHits, cves, unanswered int
+	superseded                               bool
+	limit                                    string
+	cut                                      []string
 	// refused holds the items the CVE service answered without looking them up, and whether it has no data for them.
 	refused              map[string]bool
 	noData, unrecognised int
@@ -444,11 +446,14 @@ func (m *matcher) run(ctx context.Context, d *database.DB, p matchPayload) (matc
 			st.unanswered++
 		}
 		if a.truncated && it.role != roleKernelNewest {
-			st.truncated++
 			if st.cutTotals == nil {
-				st.cutTotals = map[string]int{}
+				st.cutTotals, st.cutKeys = map[string]int{}, map[string]string{}
 			}
 			st.cutTotals[it.pkg] = max(st.cutTotals[it.pkg], a.total)
+			st.cutKeys[it.pkg] = it.pkg
+			if it.role == rolePackage || it.role == roleKernelRunning {
+				st.cutKeys[it.pkg] = it.sourcePkg
+			}
 		}
 		switch it.role {
 		case roleKernelNewest:
@@ -1139,6 +1144,10 @@ func (m *matcher) persist(ctx context.Context, d *database.DB, hostID, scanID st
 	}
 	rows = merge(rows, found.kernelRows(fixes, nil, true))
 	st.cves, st.lists = countDistinct(rows), countCutLists(rows, st.cutTotals)
+	for i := range st.lists {
+		name := st.lists[i].Package
+		st.lists[i].version, st.lists[i].key = found.askedVersion(name), st.cutKeys[name]
+	}
 	ids := make([]string, 0, len(rows))
 	for _, r := range rows {
 		ids = append(ids, r.CVE)
