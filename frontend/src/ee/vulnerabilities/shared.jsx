@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
+import { formatDate } from "../../utils/api";
 import { timeAgo } from "../../utils/securityCoverage";
 import { riskMeta, severityMeta, statusMeta } from "./vulnUtils";
 
@@ -96,7 +97,7 @@ export const RelativeTime = ({ value, fallback = "Never" }) => {
 	const d = new Date(value);
 	if (Number.isNaN(d.getTime())) return <span>{fallback}</span>;
 	return (
-		<time dateTime={d.toISOString()} title={d.toLocaleString("en-GB")}>
+		<time dateTime={d.toISOString()} title={formatDate(d)}>
 			{formatDistanceToNow(d, { addSuffix: true })}
 		</time>
 	);
@@ -107,7 +108,7 @@ export const ShortTime = ({ value, fallback = "Never" }) => {
 	if (!ago) return <span>{fallback}</span>;
 	const d = new Date(value);
 	return (
-		<time dateTime={d.toISOString()} title={d.toLocaleString("en-GB")}>
+		<time dateTime={d.toISOString()} title={formatDate(d)}>
 			{ago}
 		</time>
 	);

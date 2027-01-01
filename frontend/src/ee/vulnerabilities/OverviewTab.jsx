@@ -154,7 +154,7 @@ const OverviewTab = ({
 
 	return (
 		<>
-			<div className="grid min-h-0 flex-1 grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-12 lg:[grid-template-rows:clamp(13rem,35%,22rem)_minmax(0,1fr)]">
+			<div className="grid min-h-0 flex-1 grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-12 lg:[grid-template-rows:clamp(14rem,35%,22rem)_minmax(0,1fr)]">
 				<WhatToDoNext
 					rows={rows}
 					isLoading={actionsLoading}

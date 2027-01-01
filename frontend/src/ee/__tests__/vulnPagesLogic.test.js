@@ -4,7 +4,12 @@ import { fitColumns, pageNumbers } from "../../components/ui/FitTable";
 import { mergeColumns } from "../../hooks/useColumnChoice";
 import { rowsThatFit } from "../../hooks/useFitRows";
 import { actionRows, onHosts, viewOfKind } from "../vulnerabilities/actionRows";
-import { packageFixState } from "../vulnerabilities/fixState";
+import {
+	fixLabel,
+	packageFixState,
+	statusQuery,
+	withFixState,
+} from "../vulnerabilities/fixState";
 import {
 	buildInstallTarget,
 	buildPatchTarget,
@@ -95,10 +100,9 @@ describe("action rows", () => {
 		const rows = actionRows([
 			action("upgrade_kernel:6.8.0-9"),
 			action("upgrade_package:curl"),
-			action("mitigate_no_fix:openssh", {
-				kind: "mitigate_no_fix",
-				title:
-					"Mitigate 5 CVEs in openssh (fix not offered by the host's repositories)",
+			action("mitigate_not_offered:openssh", {
+				kind: "mitigate_not_offered",
+				title: "Mitigate 5 CVEs in openssh: fix not in your repositories",
 				can_patch: false,
 			}),
 			action("mitigate_no_fix:rpcbind", {
@@ -112,6 +116,10 @@ describe("action rows", () => {
 				can_patch: false,
 			}),
 			action("something", { kind: "new_kind" }),
+			action("update_agent:/usr/local/bin/patchmon-agent", {
+				kind: "update_agent",
+				can_patch: false,
+			}),
 		]);
 		expect(rows.map((r) => [r.title, r.view, r.fix])).toEqual([
 			["Update kernel, then restart", "patch", "fixable"],
@@ -120,6 +128,7 @@ describe("action rows", () => {
 			["rpcbind: nobody has published a fix", "no_fix", "no_fix"],
 			["Close port 111 (rpcbind)", "network", null],
 			["something", "other", null],
+			["Update the PatchMon agent", "patch", "fixable"],
 		]);
 		expect(rows[4].cves).toBeNull();
 	});
@@ -218,14 +227,35 @@ describe("list addresses", () => {
 	});
 });
 
-describe("the fix state of a package", () => {
+describe("the fix state", () => {
+	it.each([
+		[{ fix_state: "available" }, "Fix available"],
+		[{ fix_state: "not_in_repositories" }, "Fix not in your repos"],
+		[{ fix_state: "none", status: "unconfirmed" }, "No fix yet"],
+		[{ fix_state: "restart_required" }, "Restart to apply"],
+		[{ fix_state: "unknown" }, "Not known yet"],
+		[{ status: "unconfirmed" }, "No fix yet"],
+		[{ status: "fixable" }, "Fix available"],
+	])("%j reads %s", (row, label) =>
+		expect(fixLabel(withFixState(row).status)).toBe(label),
+	);
+
+	it("asks the server for everything that reads No fix yet", () => {
+		expect(statusQuery(["no_fix", "fixable"])).toBe(
+			"no_fix,unconfirmed,fixable",
+		);
+		expect(statusQuery([])).toBeUndefined();
+	});
+
 	it.each([
 		[{ fixable: 2, no_fix: 1 }, "fixable"],
-		[{ fixable: 0, not_offered: 1 }, "not_offered"],
-		[{ fixable: 0, no_fix: 1, fix_version: "2" }, "not_offered"],
-		[{ fixable: 0, no_fix: 1 }, "no_fix"],
-		[{ fixable: 0, unconfirmed: 1 }, "unconfirmed"],
-		[{ fix_version: "2" }, "fixable"],
-		[{ fix_version: null }, "no_fix"],
-	])("%j is %s", (p, state) => expect(packageFixState(p)).toBe(state));
+		[{ fixable: 2, fix_state: "not_in_repositories" }, "not_offered"],
+		[{ reboot: 1, not_offered: 1 }, "reboot_required"],
+		[{ fixable: 0, not_offered: 1, fix_version: "2" }, "not_offered"],
+		[{ fix_unknown: 1, no_fix: 1 }, "unknown"],
+		[{ fixable: 0, no_fix: 1, fix_version: "2" }, "no_fix"],
+		[{ unconfirmed: 1 }, "no_fix"],
+	])("of a package: %j is %s", (p, state) =>
+		expect(packageFixState(p)).toBe(state),
+	);
 });

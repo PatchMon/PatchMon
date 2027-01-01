@@ -37,12 +37,12 @@ ChartJS.register(
 );
 
 export const FIXABILITY_SLICES = [
-	{ key: "fixable", state: "fixable" },
-	{ key: "reboot", state: "reboot_required" },
-	{ key: "not_offered", state: "not_offered" },
-	{ key: "no_fix", state: "no_fix" },
-	{ key: "unconfirmed", state: "unconfirmed", optional: true },
-	{ key: "mitigated", state: "mitigated", optional: true },
+	{ keys: ["fixable"], state: "fixable" },
+	{ keys: ["reboot"], state: "reboot_required" },
+	{ keys: ["not_offered"], state: "not_offered" },
+	{ keys: ["no_fix", "unconfirmed"], state: "no_fix" },
+	{ keys: ["fix_unknown"], state: "unknown", optional: true },
+	{ keys: ["mitigated"], state: "mitigated", optional: true },
 ].map((s) => ({
 	...s,
 	label: fixLabel(s.state),
@@ -60,7 +60,7 @@ export const FixabilityDoughnut = ({
 	const { isDark } = useTheme();
 	const slices = FIXABILITY_SLICES.map((s) => ({
 		...s,
-		value: Number(fixability?.[s.key]) || 0,
+		value: s.keys.reduce((n, k) => n + (Number(fixability?.[k]) || 0), 0),
 	})).filter((s) => !s.optional || s.value > 0);
 	const total = slices.reduce((n, s) => n + s.value, 0);
 	const data = {
@@ -89,11 +89,9 @@ export const FixabilityDoughnut = ({
 			}
 		},
 	};
-	const unconfirmed = Number(fixability?.unconfirmed) || 0;
-	const confirmed = total - unconfirmed;
 	const fixableNow =
 		(Number(fixability?.fixable) || 0) + (Number(fixability?.reboot) || 0);
-	const fixablePct = confirmed ? Math.round((fixableNow / confirmed) * 100) : 0;
+	const fixablePct = total ? Math.round((fixableNow / total) * 100) : 0;
 
 	return (
 		<div className={`card p-4 w-full min-h-0 flex flex-col ${className}`}>
@@ -110,7 +108,7 @@ export const FixabilityDoughnut = ({
 					<div className="-mt-2 flex min-h-0 flex-1 items-center gap-4">
 						<div
 							className="relative aspect-square h-28 sm:h-full max-h-40 min-h-[6rem] flex-shrink-0"
-							title={`${fixablePct}% of confirmed CVEs can be fixed today by patching or restarting.`}
+							title={`${fixablePct}% of these CVEs can be fixed today by patching or restarting.`}
 						>
 							<div className="absolute inset-0">
 								<Doughnut data={data} options={options} />
@@ -126,7 +124,7 @@ export const FixabilityDoughnut = ({
 						</div>
 						<ul className="min-w-0 flex-1">
 							{slices.map((sl) => (
-								<li key={sl.key}>
+								<li key={sl.state}>
 									<button
 										type="button"
 										onClick={() => onSlice?.(sl.state)}
@@ -180,6 +178,7 @@ const dayLabel = (date) =>
 	new Date(date).toLocaleDateString("en-GB", {
 		day: "numeric",
 		month: "short",
+		timeZone: "UTC",
 	});
 
 const pillBase =

@@ -5,14 +5,14 @@ import VulnStats from "../vulnerabilities/VulnStats";
 const summary = (totals) => ({ risk: { score: 40 }, totals });
 
 describe("VulnStats", () => {
-	it("shows how many CVEs await a distro fix beside Open CVEs", () => {
+	it("shows how many CVEs are unconfirmed beside Open CVEs", () => {
 		render(
 			<VulnStats
 				summary={summary({ cves: 1501, unconfirmed: 210 })}
 				goTo={vi.fn()}
 			/>,
 		);
-		expect(screen.getByText("+210 awaiting distro fix")).toBeInTheDocument();
+		expect(screen.getByText("+210 unconfirmed")).toBeInTheDocument();
 	});
 
 	it("shows no suffix when nothing awaits a distro fix", () => {
@@ -22,6 +22,6 @@ describe("VulnStats", () => {
 				goTo={vi.fn()}
 			/>,
 		);
-		expect(screen.queryByText(/awaiting distro fix/)).not.toBeInTheDocument();
+		expect(screen.queryByText(/unconfirmed/)).not.toBeInTheDocument();
 	});
 });

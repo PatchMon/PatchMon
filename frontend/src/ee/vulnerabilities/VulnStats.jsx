@@ -29,7 +29,7 @@ const VulnStats = ({ summary, goTo }) => {
 				value={<CountUp value={totals.cves ?? 0} />}
 				suffix={
 					totals.unconfirmed
-						? `+${totals.unconfirmed.toLocaleString("en-GB")} awaiting distro fix`
+						? `+${totals.unconfirmed.toLocaleString("en-GB")} unconfirmed`
 						: undefined
 				}
 				onClick={() => goTo("cves")}

@@ -26,7 +26,13 @@ const KINDS = {
 		fix: "reboot_required",
 		button: "See why",
 	},
-	not_offered: {
+	update_agent: {
+		type: "Agent",
+		view: "patch",
+		fix: "fixable",
+		button: "See how",
+	},
+	mitigate_not_offered: {
 		type: "Repository",
 		view: "not_offered",
 		fix: "not_offered",
@@ -58,15 +64,6 @@ export const ACTION_VIEWS = [
 	{ id: "other", label: "Other", optional: true },
 ];
 
-const kindOf = (action) => {
-	if (
-		action.kind === "mitigate_no_fix" &&
-		/fix not offered/i.test(action.title || "")
-	)
-		return "not_offered";
-	return action.kind;
-};
-
 export const viewOfKind = (kind) =>
 	ACTION_VIEWS.some((v) => v.id === kind) ? kind : (KINDS[kind]?.view ?? "all");
 
@@ -85,7 +82,9 @@ const shortTitle = (action, kind, name) => {
 			return name ? `Update ${name}` : action.title;
 		case "reboot":
 			return "Restart to use installed updates";
-		case "not_offered":
+		case "update_agent":
+			return "Update the PatchMon agent";
+		case "mitigate_not_offered":
 			return name ? `${name}: fix not in your repos` : action.title;
 		case "mitigate_no_fix":
 			return name ? `${name}: nobody has published a fix` : action.title;
@@ -112,7 +111,7 @@ export const hostsLabel = (hosts) =>
 		: `${hosts.length.toLocaleString("en-GB")} hosts`;
 
 export const actionRow = (action, rank) => {
-	const kind = kindOf(action);
+	const kind = action.kind;
 	const meta = KINDS[kind] ?? OTHER_KIND;
 	const all = actionHosts(action);
 	const hosts = [...new Map(all.map((h) => [h.id, h])).values()];

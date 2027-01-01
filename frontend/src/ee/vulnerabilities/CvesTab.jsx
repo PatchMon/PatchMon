@@ -4,8 +4,9 @@ import { useRef } from "react";
 import FitTable, { useTableRows } from "../../components/ui/FitTable";
 import LoadingBlock from "../../components/ui/LoadingBlock";
 import { useColumnChoice } from "../../hooks/useColumnChoice";
+import { formatDateOnly } from "../../utils/api";
 import { useClientMode } from "../msp/useClientMode";
-import { FIX_FILTER_STATES, fixLabel } from "./fixState";
+import { FIX_FILTER_STATES, fixLabel, statusQuery } from "./fixState";
 import {
 	ClearFilters,
 	ColumnsButton,
@@ -51,7 +52,7 @@ export const cveQueryParams = (params) => {
 	return {
 		search: params.get("search") || undefined,
 		severity: params.get("severity") || undefined,
-		status: params.get("status") || undefined,
+		status: statusQuery(params.list("status")),
 		kev: flag("kev"),
 		exploit: flag("exploit"),
 		exposed: flag("exposed"),
@@ -80,16 +81,8 @@ const packagesLabel = (row) => {
 	return `${names.slice(0, 2).join(", ")} +${names.length - 2}`;
 };
 
-const publishedText = (row) => {
-	const d = new Date(row.published ?? Number.NaN);
-	return Number.isNaN(d.getTime())
-		? "-"
-		: d.toLocaleDateString("en-GB", {
-				day: "numeric",
-				month: "short",
-				year: "numeric",
-			});
-};
+const publishedText = (row) =>
+	row.published ? formatDateOnly(row.published) : "-";
 
 const COLUMNS = [
 	{

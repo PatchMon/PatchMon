@@ -14,6 +14,7 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import LoadingBlock from "../../components/ui/LoadingBlock";
 import TableShell from "../../components/ui/TableShell";
+import { formatDateOnly } from "../../utils/api";
 import SidePanel from "./SidePanel";
 import {
 	ErrorPanel,
@@ -127,7 +128,6 @@ const CveDrawer = ({
 				...new Set(affected.map((a) => a.fixed_version).filter(Boolean)),
 			]
 		).join(", ") + (data?.fixed_versions_cut ? " and more" : "");
-	const published = cve.published ? new Date(cve.published) : null;
 	const patchHosts = data?.fixable_hosts ?? fixableHosts(affected);
 
 	return (
@@ -177,13 +177,7 @@ const CveDrawer = ({
 							) : null}
 						</Fact>
 						<Fact label="Published">
-							{published && !Number.isNaN(published.getTime())
-								? published.toLocaleDateString("en-GB", {
-										day: "numeric",
-										month: "short",
-										year: "numeric",
-									})
-								: "-"}
+							{cve.published ? formatDateOnly(cve.published) : "-"}
 						</Fact>
 						<Fact label="Hosts">
 							{data?.hosts ?? new Set(affected.map((a) => a.host_id)).size}

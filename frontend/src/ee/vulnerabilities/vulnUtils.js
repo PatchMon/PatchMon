@@ -1,3 +1,4 @@
+import { getGlobalTimezone } from "../../utils/api";
 import { FIX_STATES } from "./fixState";
 
 export const STATUS_META = FIX_STATES;
@@ -289,6 +290,7 @@ const longDate = (value, options) =>
 	new Date(value).toLocaleDateString("en-GB", {
 		day: "numeric",
 		month: "long",
+		timeZone: getGlobalTimezone() ?? undefined,
 		...options,
 	});
 

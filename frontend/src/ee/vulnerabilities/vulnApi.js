@@ -1,4 +1,5 @@
 import api from "../../utils/api";
+import { withFixState } from "./fixState";
 
 const BASE = "/vulnerabilities";
 
@@ -16,7 +17,7 @@ const clean = (params = {}) =>
 	);
 
 export const normaliseCveRow = (row) => ({
-	...row,
+	...withFixState(row),
 	hosts_count: row?.hosts_count ?? row?.host_count ?? row?.hosts?.length ?? 0,
 });
 
@@ -25,7 +26,7 @@ export const normaliseCveDetail = (data) => {
 	return {
 		...data,
 		cve: { ...cve, full: cve.full ?? cve.full_doc ?? null },
-		affected: data?.affected || [],
+		affected: (data?.affected || []).map(withFixState),
 	};
 };
 
@@ -41,7 +42,7 @@ const findingRef = (f) => f?.ref ?? f?.data?.name ?? f?.data?.path ?? null;
 
 export const normaliseHostView = (data) => {
 	if (!data) return data;
-	const vulns = data.vulnerabilities || [];
+	const vulns = (data.vulnerabilities || []).map(withFixState);
 	const findings = data.findings || [];
 	const cvesByPackage = new Map();
 	for (const v of vulns) {
@@ -66,6 +67,7 @@ export const normaliseHostView = (data) => {
 			.filter(Boolean);
 	return {
 		...data,
+		vulnerabilities: vulns,
 		host: normaliseHostRow(data.host || {}),
 		listening: (data.listening || []).map((l) => {
 			const cves = l.package ? cvesByPackage.get(l.package)?.size || 0 : 0;
@@ -120,7 +122,7 @@ export const vulnAPI = {
 				params: names?.length ? { name: names } : undefined,
 				paramsSerializer: { indexes: null },
 			})
-			.then((res) => asItems(res.data)),
+			.then((res) => asItems(res.data).map(withFixState)),
 	getPackages: () =>
 		api.get(`${BASE}/packages`).then((res) => asItems(res.data)),
 	getHosts: () =>

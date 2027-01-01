@@ -12,8 +12,8 @@ export const FIX_STATES = {
 		hex: "#F59E0B",
 	},
 	no_fix: { label: "No fix yet", badge: "badge-danger", hex: "#EF4444" },
-	unconfirmed: {
-		label: "Awaiting distro fix",
+	unknown: {
+		label: "Not known yet",
 		badge: "badge-secondary",
 		hex: "#94A3B8",
 	},
@@ -29,8 +29,8 @@ export const FIX_TEXT = {
 		"A fixed version exists, but the repositories of these hosts do not offer it. Refresh the package lists, or turn on the repository that has it. Until then, limit who can reach the program.",
 	no_fix:
 		"Nobody has published a fixed version yet. Until then, limit who can reach the program, turn off the affected feature, or remove the package if you do not need it.",
-	unconfirmed:
-		"The distribution has not said yet whether it is affected or when it fixes this.",
+	unknown:
+		"PatchMon does not know yet whether the repositories of these hosts offer the fix.",
 };
 
 export const fixLabel = (state) =>
@@ -41,13 +41,34 @@ export const FIX_FILTER_STATES = [
 	"reboot_required",
 	"not_offered",
 	"no_fix",
-	"unconfirmed",
+	"unknown",
 ];
 
+const FROM_SERVER = {
+	available: "fixable",
+	restart_required: "reboot_required",
+	not_in_repositories: "not_offered",
+	none: "no_fix",
+	unknown: "unknown",
+	unconfirmed: "no_fix",
+};
+
+export const fixStateOf = (row) =>
+	FROM_SERVER[row?.fix_state] ?? FROM_SERVER[row?.status] ?? row?.status;
+
+export const withFixState = (row) => ({ ...row, status: fixStateOf(row) });
+
+export const statusQuery = (states) =>
+	states
+		.flatMap((s) => (s === "no_fix" ? ["no_fix", "unconfirmed"] : [s]))
+		.join(",") || undefined;
+
 export const packageFixState = (p) => {
-	if (Number(p?.fixable) > 0 || (p?.fixable === undefined && p?.fix_version))
-		return "fixable";
-	if (Number(p?.not_offered) > 0) return "not_offered";
-	if (Number(p?.no_fix) > 0) return p?.fix_version ? "not_offered" : "no_fix";
-	return Number(p?.unconfirmed) > 0 ? "unconfirmed" : "no_fix";
+	if (p?.fix_state) return fixStateOf(p);
+	const has = (key) => Number(p?.[key]) > 0;
+	if (has("fixable")) return "fixable";
+	if (has("reboot")) return "reboot_required";
+	if (has("not_offered")) return "not_offered";
+	if (has("fix_unknown")) return "unknown";
+	return "no_fix";
 };

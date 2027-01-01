@@ -5,6 +5,10 @@ import SidePanel from "./SidePanel";
 import { ErrorPanel, KevBadge, SeverityBadge, StatusBadge } from "./shared";
 
 const HOW = {
+	update_agent: [
+		"Update the agent on these hosts, or turn on automatic agent updates for them.",
+		"Scan the hosts again to check the result.",
+	],
 	enable_firewall: [
 		"Allow SSH and the ports your services need first, so you do not lock yourself out.",
 		"Turn on the host's firewall, for example ufw on Ubuntu and Debian or firewalld on Rocky, Alma and Fedora.",
@@ -53,7 +57,8 @@ const ActionPanel = ({
 	onOpenCve,
 	onViewCves,
 }) => {
-	const byPackage = row.fix && !row.isKernel && row.kind !== "reboot";
+	const byPackage =
+		row.fix && !row.isKernel && !["reboot", "update_agent"].includes(row.kind);
 	const installs = useInstalls(byPackage ? row.name : null);
 	const steps = HOW[row.kind];
 	const showWindow = row.canPatch && canPatch;

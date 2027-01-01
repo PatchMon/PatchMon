@@ -20,6 +20,7 @@ import StatPill, { statTone } from "../../components/ui/StatPill";
 import TableShell from "../../components/ui/TableShell";
 import { useColumnChoice } from "../../hooks/useColumnChoice";
 import { useFitRows } from "../../hooks/useFitRows";
+import { formatDate } from "../../utils/api";
 import { timeAgo } from "../../utils/securityCoverage";
 import { isClientInventory } from "../msp/client/vulnScope";
 import { FindingsList } from "./ExposureTab";
@@ -573,9 +574,7 @@ const HostVulnBoard = ({
 						short="Scan"
 						value={timeAgo(host.last_scan_at) ?? "Never"}
 						title={
-							host.last_scan_at
-								? new Date(host.last_scan_at).toLocaleString("en-GB")
-								: undefined
+							host.last_scan_at ? formatDate(host.last_scan_at) : undefined
 						}
 					/>
 				</div>

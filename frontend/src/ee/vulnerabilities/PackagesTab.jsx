@@ -46,6 +46,8 @@ const FILTERS = ["q", "severity", "status"];
 const count = (n) => (Number(n) || 0).toLocaleString("en-GB");
 const binariesOf = (p) => (p.binaries || []).filter(Boolean).join(", ");
 
+const shownVersion = (p) => p.offered_fix_version || p.fix_version;
+
 const COLUMNS = [
 	{
 		id: "name",
@@ -113,8 +115,8 @@ const COLUMNS = [
 		width: 190,
 		drop: 1,
 		className: "font-mono text-xs",
-		text: (p) => p.fix_version,
-		cell: (p) => p.fix_version || "-",
+		text: shownVersion,
+		cell: (p) => shownVersion(p) || "-",
 	},
 	{
 		id: "fix",
@@ -148,8 +150,8 @@ const PackageMobileCard = ({ row, select, action, onOpen }) => (
 			<span className="min-w-0 text-sm text-secondary-600 dark:text-white/80 [overflow-wrap:anywhere]">
 				{count(row.cves)} {row.cves === 1 ? "CVE" : "CVEs"}, {count(row.hosts)}{" "}
 				{row.hosts === 1 ? "host" : "hosts"}
-				{row.fix_version && (
-					<span className="block font-mono text-xs">{row.fix_version}</span>
+				{shownVersion(row) && (
+					<span className="block font-mono text-xs">{shownVersion(row)}</span>
 				)}
 			</span>
 			{action}
@@ -206,7 +208,7 @@ const PackagesTab = ({ todo, onViewCves, onViewCve }) => {
 		onOpen: open,
 	});
 
-	const canPatch = (p) => Boolean(todo?.canPatch) && p.fix === "fixable";
+	const canPatch = (p) => Boolean(todo?.canPatch) && Number(p.fixable) > 0;
 	const picked = filtered.filter((p) => chosen.has(p.name) && canPatch(p));
 	const filtersActive = FILTERS.some((k) => params.get(k));
 	const filters = {

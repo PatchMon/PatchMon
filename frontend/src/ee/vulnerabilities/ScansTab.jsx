@@ -6,6 +6,7 @@ import FitTable, { useTableRows } from "../../components/ui/FitTable";
 import InfoTooltip from "../../components/ui/InfoTooltip";
 import LoadingBlock from "../../components/ui/LoadingBlock";
 import { useColumnChoice } from "../../hooks/useColumnChoice";
+import { formatDate } from "../../utils/api";
 import {
 	ClearFilters,
 	ColumnsButton,
@@ -195,12 +196,7 @@ const ScanPanel = ({ scan, onClose }) => (
 		)}
 		<dl className="grid grid-cols-2 gap-3 text-sm">
 			{[
-				[
-					"Started",
-					scan.started_at
-						? new Date(scan.started_at).toLocaleString("en-GB")
-						: "-",
-				],
+				["Started", scan.started_at ? formatDate(scan.started_at) : "-"],
 				["Duration", duration(scan) || "-"],
 				["Trigger", triggerLabel(scan.trigger)],
 				["CVEs found", scan.cves_found ?? "-"],

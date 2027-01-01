@@ -8,8 +8,10 @@ import {
 	within,
 } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { formatDate, setGlobalTimezone } from "../../utils/api";
 import HostVulnerabilitiesTab from "../vulnerabilities/HostVulnerabilitiesTab";
+import { RelativeTime, ShortTime } from "../vulnerabilities/shared";
 import Vulnerabilities from "../vulnerabilities/Vulnerabilities";
 import VulnerabilitiesOverview from "../vulnerabilities/VulnerabilitiesOverview";
 import {
@@ -425,7 +427,7 @@ describe("Vulnerabilities page", () => {
 				severity: "critical",
 				kev: "true",
 				host_id: "h-web",
-				status: "no_fix",
+				status: "no_fix,unconfirmed",
 				sort: "cvss",
 				order: "asc",
 				page: 1,
@@ -800,6 +802,24 @@ describe("Vulnerabilities coverage on all-clear states", () => {
 		await screen.findByText(/Nothing to do right now/);
 		const notes = await screen.findAllByTestId("coverage-note");
 		expect(notes[0]).toHaveTextContent("Checked 3 of 4 hosts");
+	});
+});
+
+describe("exact times", () => {
+	afterEach(() => setGlobalTimezone(null));
+
+	it("use the time zone of the organisation", () => {
+		setGlobalTimezone("Asia/Tokyo");
+		render(
+			<>
+				<ShortTime value="2026-11-11T20:30:00Z" />
+				<RelativeTime value="2026-11-11T20:30:00Z" />
+			</>,
+		);
+		const times = document.querySelectorAll("time");
+		expect(times).toHaveLength(2);
+		for (const t of times)
+			expect(t.title).toBe(formatDate("2026-11-11T20:30:00Z", "Asia/Tokyo"));
 	});
 });
 

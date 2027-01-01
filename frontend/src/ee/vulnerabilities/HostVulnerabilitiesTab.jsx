@@ -56,11 +56,12 @@ const KernelNote = ({ os }) =>
 
 export const cvesOnHost = (row, vulns) => {
 	if (row.cves === null || !row.name || row.isKernel) return row.cves;
+	const known = row.cveIds.length >= row.cves ? new Set(row.cveIds) : null;
 	const ids = new Set(
 		vulns
 			.filter(
 				(v) =>
-					v.status === row.fix &&
+					(known ? known.has(v.cve_id) : v.status === row.fix) &&
 					(v.source_package === row.name || v.package === row.name),
 			)
 			.map((v) => v.cve_id),

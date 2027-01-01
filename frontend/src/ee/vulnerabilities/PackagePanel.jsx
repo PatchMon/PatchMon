@@ -41,9 +41,13 @@ const PackagePanel = ({
 			}
 		>
 			<p className="text-sm text-secondary-700 dark:text-white/90 [overflow-wrap:anywhere]">
-				{pkg.fix_version && (
+				{(pkg.offered_fix_version || pkg.fix_version) && (
 					<>
-						Fixed in <span className="font-mono">{pkg.fix_version}</span>.{" "}
+						Fixed in{" "}
+						<span className="font-mono">
+							{pkg.offered_fix_version || pkg.fix_version}
+						</span>
+						.{" "}
 					</>
 				)}
 				{FIX_TEXT[pkg.fix]}
