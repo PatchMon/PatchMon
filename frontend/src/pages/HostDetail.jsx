@@ -95,7 +95,10 @@ import { useHostDetailTab } from "../hooks/useHostDetailTab";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import { useReadinessNotice } from "../hooks/useReadinessNotice";
 import { useTick } from "../hooks/useTick";
-import { hostFilterOptionsQuery } from "../queries/pageQueries";
+import {
+	hostFilterOptionsQuery,
+	publicSettingsQuery,
+} from "../queries/pageQueries";
 import {
 	adminHostsAPI,
 	alertsAPI,
@@ -438,29 +441,7 @@ const HostDetail = () => {
 		}
 	}, [openGuestsOnMobile]);
 
-	// Fetch global settings to check if auto-update master toggle is enabled
-	// Try public endpoint first (works for all users), fallback to full settings if user has permissions
-	const { data: settings } = useQuery({
-		queryKey: ["settings", "public"],
-		queryFn: async () => {
-			try {
-				// Try public endpoint first (available to all authenticated users)
-				return await settingsAPI.getPublic().then((res) => res.data);
-			} catch (error) {
-				// If public endpoint fails, try full settings (requires can_manage_settings)
-				if (error.response?.status === 403 || error.response?.status === 401) {
-					try {
-						return await settingsAPI.get().then((res) => res.data);
-					} catch (_e) {
-						// If both fail, return minimal default
-						return { auto_update: false, alerts_enabled: true };
-					}
-				}
-				// For other errors, return minimal default
-				return { auto_update: false, alerts_enabled: true };
-			}
-		},
-	});
+	const { data: settings } = useQuery(publicSettingsQuery);
 
 	// WebSocket connection status using polling (secure - uses httpOnly cookies)
 	const [wsStatus, setWsStatus] = useState(null);

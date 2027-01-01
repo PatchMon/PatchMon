@@ -12,6 +12,8 @@ import {
 	hostGroupsAPI,
 	licenseAPI,
 	readOnlyHostsAPI,
+	setGlobalTimezone,
+	settingsAPI,
 	supportTicketsAPI,
 	userPreferencesAPI,
 } from "../utils/api";
@@ -23,6 +25,15 @@ import { patchingAPI } from "../utils/patchingApi";
 import { coordinationAPI, policiesAPI, policyKeys } from "../utils/policiesApi";
 import { readServerHealth } from "../utils/serverHealth";
 import { supportRefusal, withArrival } from "../utils/supportTickets";
+
+export const publicSettingsQuery = {
+	queryKey: ["settings", "public"],
+	queryFn: async () => {
+		const { data } = await settingsAPI.getPublic();
+		if (data?.timezone) setGlobalTimezone(data.timezone);
+		return data;
+	},
+};
 
 export const licenseEntitlementsQuery = {
 	queryKey: ["license", "entitlements"],

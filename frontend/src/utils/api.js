@@ -618,7 +618,7 @@ export const formatError = (error) => {
 
 /**
  * Module-level timezone used by all date formatting helpers.
- * Set once via setGlobalTimezone() when settings load.
+ * Set by publicSettingsQuery, the only query that may load the public settings.
  */
 let _globalTimezone = null;
 
