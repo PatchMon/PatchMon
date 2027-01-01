@@ -94,6 +94,7 @@ const (
 	MCPEventClientMetadataInvalid     = "client_metadata_invalid"
 	MCPEventClientMetadataRejected    = "client_metadata_rejected"
 	MCPEventClientMetadataUnreachable = "client_metadata_unreachable"
+	MCPEventToolFailed                = "tool_failed"
 )
 
 func optString(s string) *string {

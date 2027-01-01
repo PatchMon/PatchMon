@@ -5,10 +5,11 @@ import (
 	"unicode"
 )
 
-var nameReplacer = strings.NewReplacer(`"`, "'", "\u201c", "'", "\u201d", "'", "\u201e", "'", "\u201f", "'", "\u2033", "'", "\uff02", "'", "`", "'", "[", "(", "]", ")")
+var nameReplacer = strings.NewReplacer(`"`, "'", "\u201c", "'", "\u201d", "'", "\u201e", "'", "\u201f", "'", "\u2033", "'", "\uff02", "'",
+	"\u02ba", "'", "\u301d", "'", "\u301e", "'", "\u275d", "'", "\u275e", "'", "`", "'", "[", "(", "]", ")")
 
 // SafeName makes a name that a user or another system chose fit for an alert's text: on one line, and without the characters
-// that could end its quotes or make a Markdown link.
+// that could end its quotes or make a Markdown link. A name with nothing left is "(unnamed)".
 func SafeName(s string) string {
 	s = strings.Join(strings.Fields(strings.ToValidUTF8(s, "")), " ")
 	s = strings.Map(func(r rune) rune {
@@ -17,5 +18,8 @@ func SafeName(s string) string {
 		}
 		return r
 	}, s)
-	return strings.TrimSpace(nameReplacer.Replace(s))
+	if s = strings.TrimSpace(nameReplacer.Replace(s)); s == "" {
+		return "(unnamed)"
+	}
+	return s
 }

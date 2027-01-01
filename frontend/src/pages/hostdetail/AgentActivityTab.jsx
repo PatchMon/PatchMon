@@ -377,6 +377,7 @@ const AgentActivityTab = ({ hostId, canReboot = false }) => {
 			queryClient.invalidateQueries({ queryKey: activityKey });
 			queryClient.invalidateQueries({ queryKey: ["host", hostId] });
 			queryClient.invalidateQueries({ queryKey: ["host-reboots", hostId] });
+			queryClient.invalidateQueries({ queryKey: ["patching-runs", hostId] });
 		},
 	});
 

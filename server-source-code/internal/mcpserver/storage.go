@@ -26,7 +26,7 @@ type storage struct {
 	requestClient string
 	redirect      string
 	fetch         func(context.Context, string) (Client, time.Duration, error)
-	added         func(context.Context, Client)
+	reserve       func(context.Context) (added func(c Client, source string), release func(), ok bool)
 	log           *slog.Logger
 }
 
@@ -132,7 +132,24 @@ func (s *storage) metadataClient(ctx context.Context, id string) (Client, error)
 		}
 		return Client{}, clientError{refusal}
 	}
-	enabled, added, err := s.q(ctx).UpsertMetadataClient(ctx, id, c.Name, c.RedirectURIs, time.Now().Add(ttl))
+	announce, saving := func(Client, string) {}, ctx
+	if !cached && s.reserve != nil {
+		added, release, ok := s.reserve(ctx)
+		defer release()
+		if !ok {
+			// Another request may have stored the client meanwhile. A known client needs no place.
+			if _, err := s.q(ctx).ClientRecord(ctx, id); errors.Is(err, pgx.ErrNoRows) {
+				return Client{}, clientError{clientBusy}
+			} else if err != nil {
+				return Client{}, lookupError(err)
+			}
+		}
+		var saved context.CancelFunc
+		saving, saved = savingContext(ctx)
+		defer saved()
+		announce = added
+	}
+	enabled, added, err := s.q(ctx).UpsertMetadataClient(saving, id, c.Name, c.RedirectURIs, time.Now().Add(ttl))
 	if errors.Is(err, pgx.ErrNoRows) {
 		r, err := s.q(ctx).Client(ctx, id)
 		if err != nil {
@@ -143,8 +160,8 @@ func (s *storage) metadataClient(ctx context.Context, id string) (Client, error)
 	if err != nil {
 		return Client{}, lookupError(err)
 	}
-	if added && s.added != nil {
-		s.added(ctx, c)
+	if added {
+		announce(c, SourceMetadataDocument)
 	}
 	if !enabled {
 		return Client{}, clientError{clientDisabled}

@@ -37,6 +37,10 @@ describe("describeAuditEvent", () => {
 			"Client metadata could not be fetched",
 		);
 	});
+
+	it("labels a failed tool", () => {
+		expect(describeAuditEvent("tool_failed")).toBe("Tool failed");
+	});
 });
 
 describe("recentUnreachableClient", () => {

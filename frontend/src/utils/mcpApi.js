@@ -72,6 +72,7 @@ const AUDIT_LABELS = {
 	client_metadata_invalid: "Client metadata became invalid",
 	client_metadata_rejected: "Client metadata rejected",
 	client_metadata_unreachable: "Client metadata could not be fetched",
+	tool_failed: "Tool failed",
 };
 
 export const describeAuditEvent = (event) => AUDIT_LABELS[event] ?? event;

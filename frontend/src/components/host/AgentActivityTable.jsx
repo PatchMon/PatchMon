@@ -136,14 +136,17 @@ const ExpandableText = ({ text, expanded, onToggle, tone = "neutral" }) => {
 		<button
 			type="button"
 			onClick={onToggle}
-			className={`text-left text-xs ${toneClasses} hover:underline focus:outline-none focus:ring-2 focus:ring-primary-500 rounded`}
-			title={expanded ? "Click to collapse" : "Click to expand"}
+			aria-expanded={expanded}
+			className={`min-h-[44px] md:min-h-0 text-left text-xs ${toneClasses} hover:underline focus:outline-none focus:ring-2 focus:ring-primary-500 rounded`}
 		>
 			{expanded ? (
 				<span className="break-words whitespace-pre-wrap">{str}</span>
 			) : (
 				<span className="break-words">{truncate(str, 80)}</span>
-			)}
+			)}{" "}
+			<span className="whitespace-nowrap font-medium underline">
+				{expanded ? "Show less" : "Show all"}
+			</span>
 		</button>
 	);
 };
