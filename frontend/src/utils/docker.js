@@ -1,3 +1,5 @@
+import { formatDate } from "./api";
+
 /**
  * Docker-related utility functions for the frontend
  */
@@ -228,7 +230,7 @@ export function getUpdateStatusMeta(status, opts = {}) {
 		tooltip: meta.tooltip({
 			checkedAt: opts.checkedAt,
 			reason: opts.reason,
-			formatTime: opts.formatTime || ((d) => new Date(d).toLocaleString()),
+			formatTime: opts.formatTime || ((d) => formatDate(d)),
 		}),
 	};
 }

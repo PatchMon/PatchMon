@@ -11,7 +11,7 @@ import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useToast } from "../../contexts/ToastContext";
 import { useReadinessNotice } from "../../hooks/useReadinessNotice";
-import { adminHostsAPI } from "../../utils/api";
+import { adminHostsAPI, formatDate } from "../../utils/api";
 import { isHostsNotReady } from "../../utils/hypervisorApi";
 import { notReadySentences } from "../../utils/hypervisorText";
 import { failedToLoad } from "../../utils/loadErrors";
@@ -573,9 +573,7 @@ const OverridesList = ({ onOpen }) => {
 											{sectionList(row.sections)}
 										</td>
 										<td className="px-3 sm:px-4 py-2 text-sm text-secondary-700 dark:text-secondary-200 xl:whitespace-nowrap">
-											{row.updated_at
-												? new Date(row.updated_at).toLocaleString()
-												: ""}
+											{row.updated_at ? formatDate(row.updated_at) : ""}
 										</td>
 									</tr>
 								))}
