@@ -903,6 +903,7 @@ func (h *PatchingHandler) PreviewRun(w http.ResponseWriter, r *http.Request) {
 		hostName = hostID
 	}
 	JSON(w, http.StatusOK, map[string]interface{}{
+		"patch_all":        h.patchAllPlan(r.Context(), host),
 		"host_id":          hostID,
 		"host_name":        hostName,
 		"run_at_iso":       timing.startISO(),
@@ -913,6 +914,24 @@ func (h *PatchingHandler) PreviewRun(w http.ResponseWriter, r *http.Request) {
 		"timing_error":     timing.problemPtr(),
 		"agent_connected":  agentConnectedState(r.Context(), h.registry, host.ApiID),
 	})
+}
+
+func patchRunWasTried(status string) bool {
+	switch status {
+	case "completed", "failed", "timed_out", "agent_disconnected":
+		return true
+	}
+	return false
+}
+
+// patchAllPlan is nil for a host that is not Windows, and when it could not be read.
+func (h *PatchingHandler) patchAllPlan(ctx context.Context, host *models.Host) *store.PatchAllPlan {
+	plan, err := h.hosts.PatchAllPlan(ctx, host.ID, host.OSType)
+	if err != nil {
+		h.log.Warn("patching: could not count what Patch all leaves out", "host_id", host.ID, "error", err)
+		return nil
+	}
+	return plan
 }
 
 func agentConnectedState(ctx context.Context, reg *agentregistry.Registry, apiID string) *bool {
@@ -1074,6 +1093,11 @@ func (h *PatchingHandler) GetRun(w http.ResponseWriter, r *http.Request) {
 			// swap the "awaiting" pill for a "received" pill.
 			if !host.LastUpdate.IsZero() {
 				hosts["last_update"] = host.LastUpdate.UTC().Format(time.RFC3339)
+			}
+		}
+		if run.PatchType == "patch_all" && !run.DryRun && patchRunWasTried(run.Status) {
+			if plan := h.patchAllPlan(r.Context(), host); plan != nil {
+				resp["patch_all_left_out"] = plan.LeftOut
 			}
 		}
 	}

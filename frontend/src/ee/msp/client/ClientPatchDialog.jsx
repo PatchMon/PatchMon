@@ -7,6 +7,10 @@ import { useAuth } from "../../../contexts/AuthContext";
 import { useConfirm } from "../../../contexts/ConfirmContext";
 import { useToast } from "../../../contexts/ToastContext";
 import { offerImmediate } from "../../../utils/offerImmediate";
+import {
+	leftOutLines,
+	patchAllCountText,
+} from "../../../utils/patchAllLeftOut";
 import { patchingAPI } from "../../../utils/patchingApi";
 import { RESTART_CHOICES } from "../../../utils/patchReview";
 import FleetDialog, { CancelButton, SubmitButton } from "../fleet/FleetDialog";
@@ -131,6 +135,20 @@ const ClientPatchDialog = ({ host, canReboot, onClose }) => {
 					{support.allHint ||
 						"All pending updates on this host will be installed."}
 				</Hint>
+			)}
+			{all && host.patch_all && (
+				<div className="space-y-1 text-sm text-secondary-600 dark:text-secondary-300">
+					<p>{patchAllCountText(host.patch_all)}</p>
+					{leftOutLines(
+						host.patch_all.left_out,
+						"“Only packages I choose”",
+					).map(({ reason, text, choose }) => (
+						<p key={reason}>
+							{text}
+							{choose && canChoose && ` ${choose}`}
+						</p>
+					))}
+				</div>
 			)}
 			{listLoading && <Hint>Loading the list of updates to choose from.</Hint>}
 			{listError && !windowsRows && (

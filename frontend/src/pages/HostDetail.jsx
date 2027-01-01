@@ -131,6 +131,7 @@ import {
 	loadState,
 	nullWhenMissing,
 } from "../utils/loadErrors";
+import { patchAllHint } from "../utils/patchAllLeftOut";
 import { patchingAPI, patchRunsToast } from "../utils/patchingApi";
 import {
 	APPLY_DELIVERY,
@@ -269,6 +270,7 @@ const HostDetail = () => {
 		canManageCompliance,
 		canManageHosts,
 		canManagePatching,
+		canViewPackages,
 		canManagePolicies,
 		canRebootHosts,
 		canUseRemoteAccess,
@@ -542,17 +544,23 @@ const HostDetail = () => {
 	const isFreeBSDHost = hostIsFreeBSD(host);
 	const showSELinux = showsSELinuxStatus(host);
 	const nothingToPatch = host?.stats?.outdated_packages === 0;
+	const patchAllNote = patchAllHint(
+		host?.patch_all,
+		host?.stats?.security_updates,
+	);
 	const patchAllTitle = nothingToPatch
 		? "Nothing to patch"
 		: !wsStatus?.connected
 			? "Agent must be connected to patch"
-			: isWindowsHost
-				? "Install pending Windows updates and winget app upgrades on this host"
-				: isFreeBSDHost
-					? "Run pkg updates on this host"
-					: isMacOSHost(host)
-						? MACOS_PATCH_ALL_TITLE
-						: "Run system package updates on this host";
+			: patchAllNote
+				? patchAllNote
+				: isWindowsHost
+					? "Install pending Windows updates and winget app upgrades on this host"
+					: isFreeBSDHost
+						? "Run pkg updates on this host"
+						: isMacOSHost(host)
+							? MACOS_PATCH_ALL_TITLE
+							: "Run system package updates on this host";
 
 	const deleteHostMutation = useMutation({
 		mutationFn: (hostId) => adminHostsAPI.delete(hostId),
@@ -1946,7 +1954,9 @@ const HostDetail = () => {
 				actions={
 					<>
 						{canManagePatching() && (
-							<EmphasisFrame active={host.stats?.outdated_packages > 0}>
+							<EmphasisFrame
+								active={host.stats?.outdated_packages > 0 && !patchAllNote}
+							>
 								<Tooltip content={patchAllTitle} side="bottom" variant="label">
 									<button
 										type="button"
@@ -2136,6 +2146,7 @@ const HostDetail = () => {
 								hostId={hostId}
 								connected={Boolean(wsStatus?.connected)}
 								onPatchAll={() => setShowPatchConfirmModal(true)}
+								canViewPackages={canViewPackages()}
 								onPatchSuccess={handlePatchWizardSuccess}
 							/>
 						)}
@@ -3415,6 +3426,7 @@ const HostDetail = () => {
 										hostId={hostId}
 										connected={Boolean(wsStatus?.connected)}
 										onPatchAll={() => setShowPatchConfirmModal(true)}
+										canViewPackages={canViewPackages()}
 										onPatchSuccess={handlePatchWizardSuccess}
 									/>
 								)}
