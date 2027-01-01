@@ -93,10 +93,10 @@ func TestANewCredentialRaisesOneEvent(t *testing.T) {
 	h := credentialHandler(d, newSecurityEvents(d, sinkFunc(func(e sentEvent) { events <- e }), nil))
 
 	for name, tc := range map[string]struct{ body, title, message string }{
-		"api": {`{"token_name":"Ansible\ninventory","metadata":{"integration_type":"api"},"scopes":{"host":["get","delete","get"]},"expires_at":"2099-12-31T23:59:00Z","allowed_ip_ranges":["10.0.0.0/24","10.0.1.1"]}`,
+		"api": {`{"token_name":"Ansible\ninventory","all_hosts":true,"metadata":{"integration_type":"api"},"scopes":{"host":["get","delete","get"]},"expires_at":"2099-12-31T23:59:00Z","allowed_ip_ranges":["10.0.0.0/24","10.0.1.1"]}`,
 			"API Credential Created - Ansible inventory",
 			`The scoped API credential "Ansible inventory" was created.` + "\nCreated by: " + admin.Username + "\nAccess: host: delete, get\nReaches all hosts.\nExpires: 31 December 2099, 23:59 UTC\nAllowed IP addresses: 10.0.0.0/24, 10.0.1.1"},
-		"api without scopes": {`{"token_name":"a","metadata":{"integration_type":"api"}}`, "API Credential Created - a",
+		"api without scopes": {`{"token_name":"a","all_hosts":true,"metadata":{"integration_type":"api"}}`, "API Credential Created - a",
 			`The scoped API credential "a" was created.` + "\nCreated by: " + admin.Username + "\nAccess: none\nReaches all hosts.\nExpires: never\nAllowed IP addresses: any address"},
 		"gethomepage": {`{"token_name":"b","metadata":{"integration_type":"gethomepage"}}`, "API Credential Created - b",
 			`The GetHomepage credential "b" was created.` + "\nCreated by: " + admin.Username + "\nAccess: dashboard statistics (read only)\nExpires: never\nAllowed IP addresses: any address"},

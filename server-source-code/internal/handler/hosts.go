@@ -958,6 +958,10 @@ func (h *HostsHandler) DockerImageCheck(w http.ResponseWriter, r *http.Request) 
 		Error(w, http.StatusNotFound, "Host not found")
 		return
 	}
+	if !host.DockerEnabled {
+		Error(w, http.StatusBadRequest, "The Docker integration is turned off for this host, so its images cannot be checked")
+		return
+	}
 	if h.registry == nil || !h.registry.IsConnected(host.ApiID) || h.registry.Get(host.ApiID).Scope != hostctx.TenantHostKey(r.Context()) {
 		Error(w, http.StatusConflict, "Agent is not connected, so the image update check cannot be started")
 		return

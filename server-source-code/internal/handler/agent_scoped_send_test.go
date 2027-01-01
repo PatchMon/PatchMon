@@ -99,6 +99,9 @@ func TestHandlerSendsReachOnlyAConnectionInTheRequestScope(t *testing.T) {
 		reg := agentregistry.New()
 		h := &HostsHandler{hosts: store.NewHostsStore(d), registry: reg}
 		host := insertBulkTestHost(t, d, "apt")
+		if _, err := d.Exec(ctx, `UPDATE hosts SET docker_enabled = true WHERE id = $1`, host); err != nil {
+			t.Fatal(err)
+		}
 		agent := connectHeldByAnotherScope(t, reg, host)
 		rec := httptest.NewRecorder()
 		h.DockerImageCheck(rec, requestWithParam(ctx, http.MethodPost, "", "hostId", host))

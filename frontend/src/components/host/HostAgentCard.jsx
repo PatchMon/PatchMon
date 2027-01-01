@@ -1,5 +1,6 @@
 import { AlertTriangle, RefreshCw } from "lucide-react";
 import InlineMultiGroupEdit from "../InlineMultiGroupEdit";
+import CutText, { ONE_LINE } from "../ui/CutText";
 import Toggle from "../ui/Toggle";
 import { AgentVersionIndicators, ConfigVersionValue } from "./HostIdentity";
 import OverviewCard, { Field } from "./OverviewCard";
@@ -22,7 +23,7 @@ const HostAgentCard = ({
 	return (
 		<OverviewCard
 			title="Agent information"
-			bodyClassName="grid grid-cols-2 content-start gap-x-4 gap-y-3"
+			bodyClassName="grid grid-cols-2 content-start gap-x-4 gap-y-3 lg:gap-y-2"
 		>
 			<Field label="Host Groups">
 				<InlineMultiGroupEdit
@@ -37,9 +38,10 @@ const HostAgentCard = ({
 			</Field>
 			{host.machine_id && (
 				<Field label="Machine ID">
-					<span className="block font-mono text-xs break-all">
-						{host.machine_id}
-					</span>
+					<CutText
+						text={host.machine_id}
+						className={`font-mono text-xs ${ONE_LINE}`}
+					/>
 				</Field>
 			)}
 			<Field label="Agent Version">

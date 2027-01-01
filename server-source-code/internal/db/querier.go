@@ -438,6 +438,7 @@ type Querier interface {
 	DeleteRepository(ctx context.Context, id string) error
 	DeleteRolePermissions(ctx context.Context, role string) error
 	DeleteRunningComplianceScans(ctx context.Context, ids []string) error
+	DeleteRunningComplianceScansOfHost(ctx context.Context, hostID string) error
 	DeleteScheduledReport(ctx context.Context, id string) error
 	DeleteStaleContainers(ctx context.Context, arg DeleteStaleContainersParams) error
 	DeleteStaleDockerHostImages(ctx context.Context, arg DeleteStaleDockerHostImagesParams) error
@@ -476,6 +477,7 @@ type Querier interface {
 	ExportPolicyUpgradeNotes(ctx context.Context, arg ExportPolicyUpgradeNotesParams) ([]ExportPolicyUpgradeNotesRow, error)
 	ExtendSnapshot(ctx context.Context, arg ExtendSnapshotParams) (int64, error)
 	FailStaleVulnScans(ctx context.Context, arg FailStaleVulnScansParams) error
+	FailStalledComplianceScansOfHost(ctx context.Context, arg FailStalledComplianceScansOfHostParams) (int64, error)
 	FailUnansweredJobHistory(ctx context.Context, arg FailUnansweredJobHistoryParams) (int64, error)
 	FailUnfinishedJobHistory(ctx context.Context, arg FailUnfinishedJobHistoryParams) error
 	FailWorkspace(ctx context.Context, arg FailWorkspaceParams) error
@@ -890,8 +892,10 @@ type Querier interface {
 	HostGroupNames(ctx context.Context, ids []string) ([]string, error)
 	HostHasActivePatchRun(ctx context.Context, hostID string) (bool, error)
 	HostHasActiveReboot(ctx context.Context, hostID string) (bool, error)
+	HostHasGivenUpComplianceScan(ctx context.Context, arg HostHasGivenUpComplianceScanParams) (bool, error)
 	HostHasJobHistory(ctx context.Context, arg HostHasJobHistoryParams) (bool, error)
 	HostHasRecentCompletedJob(ctx context.Context, arg HostHasRecentCompletedJobParams) (bool, error)
+	HostHasRunningComplianceScan(ctx context.Context, hostID string) (bool, error)
 	HostInHostGroup(ctx context.Context, arg HostInHostGroupParams) (bool, error)
 	HostIsPatchingOrRebooting(ctx context.Context, hostID string) (bool, error)
 	HostNeedsDelivery(ctx context.Context, id string) (bool, error)
@@ -1569,6 +1573,7 @@ type Querier interface {
 	TouchVulnCveStubs(ctx context.Context, ids []string) error
 	TouchVulnScan(ctx context.Context, id string) error
 	TryLicenseProvisionLock(ctx context.Context) (bool, error)
+	TryLockScansOfHost(ctx context.Context, hostID string) (bool, error)
 	TryLockVulnEnrich(ctx context.Context) (bool, error)
 	TryLockVulnFetch(ctx context.Context) (bool, error)
 	TwinWentSilent(ctx context.Context, arg TwinWentSilentParams) (bool, error)

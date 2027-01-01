@@ -39,6 +39,7 @@ import api, { dashboardAPI, formatDate, settingsAPI } from "../../utils/api";
 import {
 	canCreateHosts,
 	canPatchOrReboot,
+	orderedScopes,
 	readCatalogue,
 	widensLimit,
 } from "../../utils/apiScopes";
@@ -197,7 +198,7 @@ const EMPTY_FORM = {
 	allowed_ip_ranges: "",
 	expires_at: "",
 	scopes: {},
-	limit_to_groups: false,
+	limit_to_groups: null,
 	allowed_host_group_ids: [],
 	limit_error: "",
 };
@@ -759,7 +760,10 @@ const Integrations = () => {
 																token.scopes && (
 																	<p>
 																		Scopes:{" "}
-																		{Object.entries(token.scopes)
+																		{orderedScopes(
+																			token.scopes,
+																			catalogueQuery.data,
+																		)
 																			.map(
 																				([resource, actions]) =>
 																					`${resource}: ${Array.isArray(actions) ? actions.join(", ") : actions}`,

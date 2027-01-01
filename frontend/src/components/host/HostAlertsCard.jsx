@@ -38,7 +38,7 @@ const HostAlertsCard = ({ hostId, className, shown = SHOWN }) => {
 					{alerts.map((alert) => (
 						<li
 							key={alert.id}
-							className="flex flex-wrap items-center gap-x-3 gap-y-1 py-1.5 text-sm"
+							className="flex flex-wrap items-center gap-x-3 gap-y-1 py-1.5 text-sm xl:flex-nowrap xl:[&>*:not(:first-child)]:shrink-0 xl:[&>*]:whitespace-nowrap"
 						>
 							<Tooltip
 								content={alert.title}

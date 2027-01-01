@@ -150,6 +150,8 @@ const openCreate = async () => {
 		target: { value: "CI" },
 	});
 };
+const chooseAllHosts = () =>
+	fireEvent.click(screen.getByRole("radio", { name: "All hosts" }));
 const openEdit = async (extra) => {
 	tokens = [token(extra)];
 	show();
@@ -179,6 +181,9 @@ describe("scopes from the catalogue", () => {
 		expect(button("Create Token")).toBeDisabled();
 		expect(screen.getByText("Choose at least one permission.")).toBeVisible();
 		press("Read everything");
+		expect(button("Create Token")).toBeDisabled();
+		expect(screen.getByText(/^Choose which hosts it can reach/)).toBeVisible();
+		chooseAllHosts();
 		press("Create Token");
 		const body = await sent(api.post);
 		expect(body.scopes).toEqual({ host: ["get"], patching: ["get"] });
@@ -220,6 +225,8 @@ describe("scopes from the catalogue", () => {
 		const warning = screen.getByText(
 			"This credential can start patching and delete hosts.",
 		).parentElement;
+		expect(warning).not.toHaveTextContent("It reaches");
+		chooseAllHosts();
 		expect(warning).toHaveTextContent("It reaches all hosts.");
 		fireEvent.click(screen.getByRole("radio", { name: /only these/i }));
 		expect(warning).toHaveTextContent("No host group is chosen yet.");
@@ -286,6 +293,7 @@ describe("hosts created per day", () => {
 		await openCreate();
 		press("Hosts Create Write");
 		fireEvent.change(field(), { target: { value: "5" } });
+		chooseAllHosts();
 		press("Create Token");
 		expect((await sent(api.post)).max_hosts_per_day).toBe(5);
 	});
@@ -466,7 +474,8 @@ describe("host group limit", () => {
 			"aria-pressed",
 			"false",
 		);
-		expect(screen.getByRole("radio", { name: "All hosts" })).toBeChecked();
+		for (const name of ["All hosts", /only these/i])
+			expect(screen.getByRole("radio", { name })).not.toBeChecked();
 	});
 });
 

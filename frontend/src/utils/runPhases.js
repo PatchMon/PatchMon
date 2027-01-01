@@ -81,8 +81,13 @@ const elapsed = (run, now) => {
 	return start == null ? null : roughSpan(now - start);
 };
 
+export const credentialOf = (run) =>
+	`API credential ${run.api_credential_name}${run.triggered_by_username ? ` of ${run.triggered_by_username}` : ""}`;
+
 const askedPhase = (run, viewer) => {
-	const by = person(run.triggered_by_username, viewer);
+	const by = run.api_credential_name
+		? credentialOf(run)
+		: person(run.triggered_by_username, viewer);
 	return phase("asked", by ? `Asked for by ${by}` : "Asked for", PHASE.DONE, {
 		time: iso(run.created_at),
 	});

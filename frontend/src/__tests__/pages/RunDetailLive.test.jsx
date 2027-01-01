@@ -240,6 +240,7 @@ describe("RunDetail live to completed", () => {
 		getRunById.mockResolvedValue({
 			...baseRun,
 			status: "completed",
+			started_at: "2026-12-26T12:00:00Z",
 			policy_name: "Weekly",
 			policy_snapshot: {
 				patch_delay_type: "delayed",
@@ -251,6 +252,19 @@ describe("RunDetail live to completed", () => {
 		renderPage();
 		expect(await screen.findByText(/^Started immediately/)).toBeVisible();
 		expect(screen.queryByText(/Delayed by/)).toBeNull();
+	});
+
+	it("says that a waiting run is set to start immediately", async () => {
+		getRunById.mockResolvedValue({
+			...baseRun,
+			status: "queued",
+			started_at: null,
+			policy_name: "Weekly",
+			policy_snapshot: { patch_delay_type: "delayed", started_at_once: true },
+		});
+		renderPage();
+		expect(await screen.findByText(/^Set to start immediately/)).toBeVisible();
+		expect(screen.queryByText(/^Started immediately/)).toBeNull();
 	});
 
 	it("says that a dry run starts immediately under a policy with a delay", async () => {
