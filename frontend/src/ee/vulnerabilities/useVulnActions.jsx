@@ -5,6 +5,7 @@ import { useClientMode } from "../msp/useClientMode";
 import PatchActionWizard from "./PatchActionWizard";
 import PatchHostsDialog from "./PatchHostsDialog";
 import PatchLimitDialog from "./PatchLimitDialog";
+import PatchNextDialog from "./PatchNextDialog";
 import { MAX_RUN_HOSTS, usePatchTargets } from "./patchTarget";
 
 export const useVulnActions = () => {
@@ -30,7 +31,13 @@ export const useVulnActions = () => {
 			),
 		dialogs: (
 			<>
-				{target?.tooMany?.length > 0 ? (
+				{target?.asNext ? (
+					<PatchNextDialog
+						target={target}
+						onClose={() => setTarget(null)}
+						onPatch={setTarget}
+					/>
+				) : target?.tooMany?.length > 0 ? (
 					<PatchLimitDialog
 						target={target}
 						onClose={() => setTarget(null)}
@@ -43,7 +50,11 @@ export const useVulnActions = () => {
 						onPatch={setTarget}
 					/>
 				) : (
-					<PatchActionWizard target={target} onClose={() => setTarget(null)} />
+					<PatchActionWizard
+						target={target}
+						onClose={() => setTarget(null)}
+						onNext={(next) => setTarget({ ...next, asNext: true })}
+					/>
 				)}
 				<RebootHostsModal
 					isOpen={rebootHosts.length > 0}

@@ -379,7 +379,19 @@ describe("Vulnerabilities page", () => {
 			lockHosts: true,
 			presetHosts: [{ id: "h-web" }],
 		});
+		act(() => patchWizard.props.onSuccess("patch", { runs: [] }));
+		const next = await screen.findByRole("dialog", {
+			name: "Still to do: 1 host",
+		});
+		expect(screen.queryByTestId("patch-wizard")).toBeNull();
+		fireEvent.click(within(next).getByRole("button", { name: "Patch 1 host" }));
+		await screen.findByTestId("patch-wizard");
+		expect(patchWizard.props).toMatchObject({
+			patchType: "patch_package",
+			presetHosts: [{ id: "h-db" }],
+		});
 		act(() => patchWizard.props.onClose());
+		expect(screen.queryByRole("dialog")).toBeNull();
 		await open();
 		dialog = await screen.findByRole("dialog", { name: /more than 100/i });
 		fireEvent.click(

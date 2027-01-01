@@ -5,7 +5,7 @@ import { useToast } from "../../contexts/ToastContext";
 import { patchRunsToast } from "../../utils/patchingApi";
 import { invalidateVulnData } from "./vulnApi";
 
-const PatchActionWizard = ({ target, onClose }) => {
+const PatchActionWizard = ({ target, onClose, onNext }) => {
 	const queryClient = useQueryClient();
 	const navigate = useNavigate();
 	const toast = useToast();
@@ -17,13 +17,16 @@ const PatchActionWizard = ({ target, onClose }) => {
 		queryClient.invalidateQueries({ queryKey: ["patching-runs"] });
 		invalidateVulnData(queryClient);
 		const runs = info?.runs || [];
+		const { next } = target;
+		const goOn = next && !info?.deferred;
+		if (goOn) onNext(next);
 		if (mode === "approval") {
 			toast.success(
 				runs.length === 1
 					? "Submitted 1 run for approval"
 					: `Submitted ${runs.length} runs for approval`,
 			);
-			if (!info?.deferred) navigate("/patching?tab=runs");
+			if (!info?.deferred && !goOn) navigate("/patching?tab=runs");
 			return;
 		}
 		if (info?.deferred) return;
@@ -31,6 +34,7 @@ const PatchActionWizard = ({ target, onClose }) => {
 			const t = patchRunsToast(runs);
 			toast[t.type](t.message);
 		}
+		if (goOn) return;
 		const immediate = runs.filter((r) => r.immediate);
 		if (mode === "patch" && immediate.length === 1) {
 			navigate(`/patching/runs/${immediate[0].runId}`);
