@@ -47,6 +47,16 @@ vi.mock("../../utils/api", async (importOriginal) => {
 					destination_id: "internal-alerts",
 					created_at: new Date().toISOString(),
 				},
+				{
+					id: "d2",
+					status: "held_back",
+					event_type: "alerts_held_back",
+					reference_type: "",
+					reference_id: "",
+					error_message: "198 alerts held back by the limit",
+					destination_id: "internal-alerts",
+					created_at: new Date().toISOString(),
+				},
 			]),
 			listScheduledReports: ok([]),
 		},
@@ -83,5 +93,15 @@ describe("event type labels", () => {
 		renderPanel("log");
 		expect(await screen.findByText("Reboot failed")).toBeInTheDocument();
 		expect(screen.queryByText("host_reboot_failed")).toBeNull();
+	});
+
+	it("shows alerts held back by the limit as one entry, not as a failure", async () => {
+		renderPanel("log");
+		const badge = await screen.findByText("held back");
+		expect(badge.className).toContain("yellow");
+		expect(screen.getByText("Alerts held back")).toBeInTheDocument();
+		const text = screen.getByText("198 alerts held back by the limit");
+		expect(text.className).not.toContain("red");
+		expect(badge.closest("tr").textContent).not.toContain(":");
 	});
 });

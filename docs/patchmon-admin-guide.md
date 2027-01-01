@@ -5534,10 +5534,31 @@ For each outgoing event, the server:
 3. Drops routes whose `min_severity` is above the event's severity.
 4. For each remaining route, applies the host-group and host-ID filters.
 5. Deduplicates: events that repeat within a 2-minute window for the same destination are collapsed into one delivery. The fingerprint key is `event_type + reference_id + destination_id + 2-minute bucket`.
-6. Rate-limits: each destination is capped at **60 deliveries per minute**. Deliveries over the cap are dropped with a warning in the server log. The cap does not apply to **API credential created** and **MCP client added** on Internal Alerts, so the limit never keeps them off the Alerts page; on other destinations it does.
+6. Rate-limits: each destination is capped at **60 deliveries per minute**. Alerts over the cap are held back and counted, and the destination gets one summary of them (see [Alerts held back by the limit](#alerts-held-back)). The cap does not apply to **API credential created** and **MCP client added** on Internal Alerts, so the limit never keeps them off the Alerts page; on other destinations it does.
 7. Enqueues an asynq task to the `notifications` queue with `MaxRetry=5`.
 
 The queue worker then dispatches the delivery according to the destination's channel type (SMTP send, HTTP POST, ntfy publish, or internal alert write).
+
+#### Alerts held back by the limit {#alerts-held-back}
+
+An alert over the cap of 60 a minute is not sent to that destination one by one. Shortly after the next minute starts, the destination gets one message about all of them, for example:
+
+> **198 alerts were held back, including new API credentials**
+>
+> PatchMon sends at most 60 messages a minute to one destination, so it held back 198 alerts for this one.
+> Held back: API credential created (198).
+> Includes 198 new API credentials: check that you expected each of them.
+> If PatchMon raises one of these alerts again, it arrives as a message of its own.
+
+- The summary names the kinds of alert with a count for each, new API credentials and MCP clients first. Its link opens the **Delivery Log**.
+- It comes on top of the 60 messages. A destination gets at most one summary a minute, so in a longer burst each summary covers what was held back since the last one.
+- Its severity is the highest among the alerts it counts, and at least **warning**. Generic webhooks receive it with the event type `alerts_held_back`, and with `held_back_count` and `held_back_types` in `metadata`.
+- It goes to the destination itself, whatever its event rules say. You cannot choose it in an event rule.
+- Some alerts are raised again until they have been sent, such as reminders about pending updates. One that arrives before the summary is not counted in it.
+- A delayed alert is counted when its delay has passed, and not at all if the host or container has recovered by then.
+- Several alerts of the same kind about the same host, user or other item count as one within a summary.
+- **Internal Alerts** gets no summary, only the entry in the delivery log. A destination that was disabled in the meantime also gets only the entry.
+- While a summary cannot be delivered it is retried like any other message, and alerts held back during that time are counted for the next one.
 
 ### The Delivery Log
 
@@ -5548,11 +5569,11 @@ The **Delivery Log** tab shows every outbound notification attempt with its resu
 | Column | Meaning |
 |--------|---------|
 | **Time** | When the delivery was processed, shown as a relative time ("5m ago"). Hover for the exact timestamp. |
-| **Status** | `sent` for success (green), anything else for failure (red). |
+| **Status** | `sent` for success (green), `held back` for alerts that the limit of 60 messages a minute kept from the destination (yellow), anything else for failure (red). |
 | **Event** | The event type that produced the delivery, by name (e.g. **Host agent down**, **Patch run failed**). |
 | **Destination** | The destination's current display name. |
 | **Reference** | `reference_type:reference_id`, clickable for `host`, `patch_run`, and `alert` references so you can jump to the source. |
-| **Error** | Error message returned by the delivery attempt. Empty for successful deliveries. |
+| **Error** | Error message returned by the delivery attempt. Empty for successful deliveries. For `held back`, how many alerts and which kinds. |
 
 #### Pagination
 
@@ -5580,11 +5601,11 @@ If an expected entry is missing, check that the route is enabled, the destinatio
 
 #### Deduplication and rate-limiting in the log
 
-Duplicates suppressed by the 2-minute dedup window do **not** appear in the delivery log; they are silently skipped before a delivery task is created. Rate-limited deliveries are also skipped silently (a warning goes to the server log, not the delivery log). If a destination suddenly stops receiving events, check:
+Duplicates suppressed by the 2-minute dedup window do **not** appear in the delivery log; they are silently skipped before a delivery task is created. Alerts held back by the per-minute limit appear as one **Alerts held back** entry for each summary, with their number and kinds, not as an entry for each alert. The summary sent to the destination has an entry of its own. If a destination suddenly stops receiving events, check:
 
 1. The destination is enabled.
 2. No route has been deleted.
-3. The per-minute rate cap is not being exceeded upstream. 60 messages/minute is per-destination.
+3. There is no **Alerts held back** entry for it. The limit of 60 messages a minute is per destination.
 
 #### Diagnosing a webhook with `LOG_LEVEL=debug`
 

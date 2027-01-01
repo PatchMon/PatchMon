@@ -96,6 +96,10 @@ func (h *NotificationDeliverHandler) deliver(ctx context.Context, t *asynq.Task,
 	if err != nil || !dest.Enabled {
 		return nil
 	}
+	return h.send(ctx, d, dest, p)
+}
+
+func (h *NotificationDeliverHandler) send(ctx context.Context, d *database.DB, dest db.NotificationDestination, p notifications.NotificationDeliverPayload) error {
 	plain, err := h.decryptConfig(dest.ConfigEncrypted)
 	if err != nil {
 		h.logDelivery(ctx, d, p, "failed", fmt.Errorf("decrypt config: %w", err), "")

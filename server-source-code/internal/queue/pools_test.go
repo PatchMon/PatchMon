@@ -45,30 +45,31 @@ var jobQueues = map[string][]string{
 	TypeScanIntervals:     {QueueContextWork},
 	TypeHypervisorMatch:   {QueueContextWork},
 
-	TypeRunScan:                           {QueueCompliance},
-	TypeInstallComplianceTools:            {QueueCompliance},
-	TypeSSGUpgrade:                        {QueueCompliance},
-	TypeSSGUpdateCheck:                    {QueueSSGUpdateCheck, QueueCompliance},
-	TypeComplianceScanCleanup:             {QueueComplianceScanCleanup},
-	notifications.TypeNotificationDeliver: {notifications.QueueNotifications},
-	TypeScheduledReportsDispatch:          {QueueScheduledReports},
-	TypeScheduledReportRun:                {QueueScheduledReports},
-	TypeUpdateThresholdMonitor:            {QueueUpdateThresholdMonitor},
-	TypeCalendarRebuild:                   {QueueCalendar},
-	TypeCalendarMaintain:                  {QueueCalendar},
-	TypeAccountLinkSweep:                  {QueueAccountLink},
-	TypeAccountLinkOutbox:                 {QueueAccountLink},
-	TypeAccountLinkContext:                {QueueAccountLink},
-	TypeAlertCleanup:                      {QueueAlertCleanup},
-	TypeSessionCleanup:                    {QueueSessionCleanup},
-	TypeOrphanedRepoCleanup:               {QueueOrphanedRepoCleanup},
-	TypeOrphanedPkgCleanup:                {QueueOrphanedPkgCleanup},
-	TypeDockerInvCleanup:                  {QueueDockerInvCleanup},
-	TypeSystemStatistics:                  {QueueSystemStatistics},
-	TypeVersionUpdateCheck:                {QueueVersionUpdateCheck},
-	TypeAgentReportsCleanup:               {QueueAgentReportsCleanup},
-	TypePackageStatsRefresh:               {QueuePackageStatsRefresh},
-	TypeMetricsSend:                       {QueueMetricsSend},
+	TypeRunScan:                            {QueueCompliance},
+	TypeInstallComplianceTools:             {QueueCompliance},
+	TypeSSGUpgrade:                         {QueueCompliance},
+	TypeSSGUpdateCheck:                     {QueueSSGUpdateCheck, QueueCompliance},
+	TypeComplianceScanCleanup:              {QueueComplianceScanCleanup},
+	notifications.TypeNotificationDeliver:  {notifications.QueueNotifications},
+	notifications.TypeNotificationHeldBack: {notifications.QueueNotifications},
+	TypeScheduledReportsDispatch:           {QueueScheduledReports},
+	TypeScheduledReportRun:                 {QueueScheduledReports},
+	TypeUpdateThresholdMonitor:             {QueueUpdateThresholdMonitor},
+	TypeCalendarRebuild:                    {QueueCalendar},
+	TypeCalendarMaintain:                   {QueueCalendar},
+	TypeAccountLinkSweep:                   {QueueAccountLink},
+	TypeAccountLinkOutbox:                  {QueueAccountLink},
+	TypeAccountLinkContext:                 {QueueAccountLink},
+	TypeAlertCleanup:                       {QueueAlertCleanup},
+	TypeSessionCleanup:                     {QueueSessionCleanup},
+	TypeOrphanedRepoCleanup:                {QueueOrphanedRepoCleanup},
+	TypeOrphanedPkgCleanup:                 {QueueOrphanedPkgCleanup},
+	TypeDockerInvCleanup:                   {QueueDockerInvCleanup},
+	TypeSystemStatistics:                   {QueueSystemStatistics},
+	TypeVersionUpdateCheck:                 {QueueVersionUpdateCheck},
+	TypeAgentReportsCleanup:                {QueueAgentReportsCleanup},
+	TypePackageStatsRefresh:                {QueuePackageStatsRefresh},
+	TypeMetricsSend:                        {QueueMetricsSend},
 }
 
 const jobQueueHelp = "add it to jobQueues in pools_test.go: a job that sends one message to one agent goes on QueueAgentCommands, " +
@@ -135,7 +136,7 @@ func TestJobsAreQueuedWhereTheTableSays(t *testing.T) {
 	}
 	for typ := range jobQueues {
 		// The emitter queues notifications through a helper that this check cannot follow.
-		if !seen[typ] && typ != notifications.TypeNotificationDeliver {
+		if !seen[typ] && typ != notifications.TypeNotificationDeliver && typ != notifications.TypeNotificationHeldBack {
 			t.Errorf("no code found that queues %q; the check above does not cover it", typ)
 		}
 	}

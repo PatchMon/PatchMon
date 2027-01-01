@@ -71,7 +71,7 @@ func TestCancelPending_DownUpDownStillAlerts(t *testing.T) {
 	if IsDelayedCancelled(rdb, "", key, second) {
 		t.Error("second outage after the recovery must still alert")
 	}
-	if fingerprint(hostDown("h1"), "d1", genBefore) == fingerprint(hostDown("h1"), "d1", genAfter) {
+	if fingerprint(hostDown("h1"), "d1", genBefore, base) == fingerprint(hostDown("h1"), "d1", genAfter, base) {
 		t.Error("second outage shares a dedup fingerprint with the first and would be dropped")
 	}
 }
@@ -147,7 +147,8 @@ func TestIsDelayedCancelled_LegacyPayload(t *testing.T) {
 func TestFingerprint_IncludesRecoveryGeneration(t *testing.T) {
 	t.Parallel()
 	ev := hostDown("h1")
-	if fingerprint(ev, "d1", "") == fingerprint(ev, "d1", "123") {
+	now := time.Now()
+	if fingerprint(ev, "d1", "", now) == fingerprint(ev, "d1", "123", now) {
 		t.Fatal("recovery generation not part of the fingerprint")
 	}
 }

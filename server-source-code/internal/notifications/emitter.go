@@ -42,11 +42,17 @@ type Emitter struct {
 	qc  *asynq.Client
 	rdb *redis.Client
 	log *slog.Logger
+	now func() time.Time
 }
 
 // NewEmitter returns a notification emitter. Any nil dependency disables emitting.
 func NewEmitter(qc *asynq.Client, rdb *redis.Client, log *slog.Logger) *Emitter {
-	return &Emitter{qc: qc, rdb: rdb, log: log}
+	return &Emitter{qc: qc, rdb: rdb, log: log, now: time.Now}
+}
+
+func (e *Emitter) WithClock(now func() time.Time) *Emitter {
+	e.now = now
+	return e
 }
 
 // Event is a normalised notification payload.
@@ -221,10 +227,11 @@ func (e *Emitter) emit(ctx context.Context, d *database.DB, tenantHost string, e
 		if !matchRulesOK(row.MatchRules, ev.Metadata, ev.Type) {
 			continue
 		}
-		fp := fingerprint(ev, row.DestinationID, recoveryGen)
+		fp := fingerprint(ev, row.DestinationID, recoveryGen, e.now())
 		if e.rdb != nil && !e.tryDedup(tenantHost, fp) {
 			continue
 		}
+		held := HeldBackPayload{Host: tenantHost, ContextID: hostctx.ContextID(ctx), DestinationID: row.DestinationID}
 		unlimited := alwaysOnAlertsPage[ev.Type] && strings.EqualFold(row.ChannelType, "internal")
 		if e.rdb != nil && !unlimited && !e.allowRate(tenantHost, row.DestinationID) {
 			if e.log != nil {
@@ -232,6 +239,7 @@ func (e *Emitter) emit(ctx context.Context, d *database.DB, tenantHost string, e
 			}
 			delivered = false
 			e.releaseDedup(tenantHost, fp)
+			e.holdBack(ctx, held, HeldAlert{Type: ev.Type, Rank: evSev, Subject: heldSubject(ev), CancelKey: cancelKey, EmittedAt: emittedAt}, alertDelay)
 			continue
 		}
 		payload := NotificationDeliverPayload{
@@ -276,6 +284,10 @@ func (e *Emitter) emit(ctx context.Context, d *database.DB, tenantHost string, e
 			Settled(ctx, e.rdb, payload)
 			delivered = false
 			e.releaseDedup(tenantHost, fp)
+			continue
+		}
+		if e.rdb != nil {
+			e.gotThrough(ctx, held, heldSubject(ev))
 		}
 	}
 	return delivered
@@ -296,7 +308,7 @@ func (e *Emitter) EnqueueToDestination(ctx context.Context, d *database.DB, tena
 	if !dest.Enabled {
 		return ErrDestinationDisabled
 	}
-	fp := fingerprint(ev, destinationID, "")
+	fp := fingerprint(ev, destinationID, "", e.now())
 	if e.rdb != nil && !e.tryDedup(tenantHost, fp) {
 		return nil
 	}
@@ -449,8 +461,8 @@ func intFromInterface(v interface{}) int {
 	}
 }
 
-func fingerprint(ev Event, destinationID, recoveryGen string) string {
-	bucket := time.Now().Unix() / 120
+func fingerprint(ev Event, destinationID, recoveryGen string, now time.Time) string {
+	bucket := now.Unix() / 120
 	raw := fmt.Sprintf("%s|%s|%s|%d", ev.Type, ev.ReferenceID, destinationID, bucket)
 	if recoveryGen != "" {
 		raw += "|" + recoveryGen
@@ -488,7 +500,7 @@ func (e *Emitter) releaseDedup(tenantHost, fp string) {
 
 func (e *Emitter) allowRate(tenantHost, destinationID string) bool {
 	ctx := context.Background()
-	min := time.Now().Unix() / 60
+	min := e.now().Unix() / 60
 	key := tenantRedisKey(tenantHost, fmt.Sprintf("notif:rl:%s:%d", destinationID, min))
 	n, err := e.rdb.Incr(ctx, key).Result()
 	if err != nil {
