@@ -211,7 +211,9 @@ describe("list addresses", () => {
 		});
 		expect(next.toString()).toBe("tab=cves&severity=low%2Chigh");
 		expect(
-			applyListChanges("page=4&q=a", { action: "x" }, true).get("page"),
+			applyListChanges("page=4&q=a", { action: "x" }, { keepPage: true }).get(
+				"page",
+			),
 		).toBe("4");
 	});
 });

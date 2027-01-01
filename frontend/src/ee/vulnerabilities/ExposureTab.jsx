@@ -38,6 +38,7 @@ import {
 	RelativeTime,
 	SearchBox,
 	SeverityBadge,
+	ShortTime,
 	TABLE_CLASS,
 	TBODY_CLASS,
 	TD_CLASS,
@@ -359,9 +360,9 @@ const FINDING_COLUMNS = [
 		id: "first_seen",
 		label: "First seen",
 		sort: "first_seen",
-		width: 150,
+		width: 120,
 		drop: 2,
-		cell: (f) => <RelativeTime value={f.first_seen} fallback="-" />,
+		cell: (f) => <ShortTime value={f.first_seen} fallback="-" />,
 	},
 ];
 

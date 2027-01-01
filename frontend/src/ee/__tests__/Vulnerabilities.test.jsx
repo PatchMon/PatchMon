@@ -803,6 +803,93 @@ describe("Vulnerabilities coverage on all-clear states", () => {
 	});
 });
 
+describe("the vulnerabilities of one host", () => {
+	const vuln = (n, rest) => ({
+		cve_id: `CVE-2026-000${n}`,
+		severity: "high",
+		package: "libssl3",
+		source_package: "openssl",
+		source: "package",
+		status: "fixable",
+		...rest,
+	});
+	const showHost = () =>
+		render(
+			<QueryClientProvider
+				client={
+					new QueryClient({ defaultOptions: { queries: { retry: false } } })
+				}
+			>
+				<MemoryRouter initialEntries={["/hosts/h-db?tab=vulnerabilities"]}>
+					<HostVulnerabilitiesTab hostId="h-db" hostName="db-01" />
+				</MemoryRouter>
+			</QueryClientProvider>,
+		);
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		auth.manage = true;
+		auth.patch = true;
+		auth.reboot = true;
+		auth.module = true;
+		patchWizard.props = null;
+		vulnAPI.getActions.mockResolvedValue(actionsFixture);
+		vulnAPI.getSummary.mockResolvedValue(summaryFixture);
+		vulnAPI.getHost.mockResolvedValue({
+			host: { host_id: "h-db", hostname: "db-01", scanned: true, risk: 61 },
+			vulnerabilities: [
+				vuln(1),
+				vuln(2),
+				vuln(3, { package: "rpcbind", source_package: "rpcbind" }),
+			],
+			listening: [
+				{ port: 22, proto: "tcp", process: "sshd", public: true, cves: 4 },
+				{ port: 5432, proto: "tcp", process: "postgres", public: false },
+			],
+			firewall: { active: true, default_inbound: "deny" },
+			findings: [],
+		});
+	});
+
+	it("lists only its own actions, with its own number of CVEs", async () => {
+		showHost();
+		const todo = await screen.findByRole("region", {
+			name: "What to do on this host",
+		});
+		await within(todo).findByText("Update openssl");
+		expect(todo).toHaveTextContent("Update openssl 2 CVEs");
+		expect(within(todo).queryByText("Turn on the firewall")).toBeNull();
+		expect(
+			within(todo).getByRole("link", { name: /view all 2 actions/i }),
+		).toHaveAttribute("href", "/vulnerabilities?tab=actions&host_id=h-db");
+	});
+
+	it("patches only this host", async () => {
+		vulnAPI.getInstalls.mockResolvedValue([
+			install("h-db", "openssl-libs"),
+			install("h-web", "libssl3"),
+		]);
+		showHost();
+		fireEvent.click(
+			await screen.findByRole("button", {
+				name: "Patch: Update openssl on 1 host",
+			}),
+		);
+		await screen.findByTestId("patch-wizard");
+		expect(patchWizard.props.presetHosts.map((h) => h.id)).toEqual(["h-db"]);
+		expect(patchWizard.props.packageNames).toEqual(["openssl-libs"]);
+	});
+
+	it("names the ports other machines can reach", async () => {
+		showHost();
+		const ports = await screen.findByRole("table", {
+			name: "Reachable from the network",
+		});
+		expect(ports).toHaveTextContent("22/tcpsshdWhere the firewall allows4");
+		expect(ports).not.toHaveTextContent("5432");
+	});
+});
+
 describe("the monthly CVE limit", () => {
 	const year = new Date().getFullYear() + 1;
 	const resets_at = `${year}-02-01T00:00:00Z`;
@@ -931,7 +1018,7 @@ describe("the monthly CVE limit", () => {
 			);
 			await screen.findByText(
 				host.scanned
-					? `Vulnerabilities (${vulnerabilities.length})`
+					? `CVEs on this host (${vulnerabilities.length})`
 					: "This host has not been scanned yet",
 			);
 			expect(
@@ -962,7 +1049,7 @@ describe("the monthly CVE limit", () => {
 
 	it("says nothing when every program has a version", async () => {
 		showHost({ cve_limit: null }, { no_version: null, last_scan: null });
-		await screen.findByText("Vulnerabilities (0)");
+		await screen.findByText("CVEs on this host (0)");
 		expect(screen.queryByText(/no version/)).toBeNull();
 	});
 

@@ -1,6 +1,15 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { DESKTOP_QUERY, useMediaQuery } from "../../hooks/useMediaQuery";
 
+const paddingBelow = (el) => {
+	let space = 0;
+	for (let node = el.parentElement; node; node = node.parentElement) {
+		space += Number.parseFloat(getComputedStyle(node).paddingBottom) || 0;
+		if (node.tagName === "MAIN") return space;
+	}
+	return 0;
+};
+
 export const fillHeight = ({ viewport, top, bottom = 0, min }) =>
 	Math.max(min, Math.floor(viewport - top - bottom));
 
@@ -18,14 +27,11 @@ const FillView = ({
 		const el = ref.current;
 		if (!fills || !el) return undefined;
 		const measure = () => {
-			const main = el.closest("main");
 			setHeight(
 				fillHeight({
 					viewport: window.innerHeight,
 					top: el.getBoundingClientRect().top + window.scrollY,
-					bottom: main
-						? Number.parseFloat(getComputedStyle(main).paddingBottom) || 0
-						: 0,
+					bottom: paddingBelow(el),
 					min,
 				}),
 			);

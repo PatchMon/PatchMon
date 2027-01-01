@@ -41,6 +41,7 @@ import {
 import { sortRows } from "./sortable";
 import { useListParams } from "./useListParams";
 import { useNothingChecked, useVulnCoverage } from "./useVulnCoverage";
+import { planImpact } from "./vulnUtils";
 
 const ASCENDING = ["action", "type", "fix"];
 const NO_FILTERS = {
@@ -51,6 +52,23 @@ const NO_FILTERS = {
 	group_id: null,
 	host_id: null,
 	q: null,
+};
+
+const planText = (rows) => {
+	const plan = planImpact(rows.map((r) => r.action));
+	const n = (value, one, many) =>
+		`${value.toLocaleString("en-GB")} ${value === 1 ? one : many}`;
+	if (plan.cves === 0) return "";
+	return [
+		`${n(rows.length, "action", "actions")} in this list: up to ${n(plan.cves, "CVE", "CVEs")}`,
+		plan.kernel > 0
+			? `, ${plan.kernel.toLocaleString("en-GB")} through the kernel update`
+			: "",
+		plan.kev > 0
+			? `, ${plan.kev.toLocaleString("en-GB")} known to be exploited`
+			: "",
+		".",
+	].join("");
 };
 
 const number = (n) => (n === null ? "" : n.toLocaleString("en-GB"));
@@ -317,7 +335,7 @@ const ActionsTab = ({
 						</div>
 						<InfoTooltip
 							label="About the order of the actions"
-							content="Work top to bottom. The list starts with what is known to be exploited, then goes by severity and by how much each action fixes."
+							content={`Work top to bottom. The list starts with what is known to be exploited, then goes by severity and by how much each action fixes. ${planText(filtered)}`}
 						/>
 					</div>
 					<div className="flex flex-col sm:flex-row sm:flex-wrap lg:flex-nowrap gap-2 sm:items-center">

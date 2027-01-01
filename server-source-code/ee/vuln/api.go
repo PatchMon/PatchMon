@@ -909,18 +909,25 @@ func (a *api) listServerNames(w http.ResponseWriter, r *http.Request) {
 
 func (a *api) listScans(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	q := a.q(r)
-	var hostID *string
-	if h := r.URL.Query().Get("host_id"); h != "" {
-		hostID = &h
-	}
+	qs := r.URL.Query()
 	page, size := pageParams(r, 50)
-	rows, err := q.ListVulnScans(ctx, db.ListVulnScansParams{HostID: hostID, Lim: int32(size), Off: int32((page - 1) * size)})
+	f := scanFilter{Search: strings.TrimSpace(qs.Get("search")), Status: qs.Get("status"), Trigger: qs.Get("trigger"),
+		Sort: qs.Get("sort"), Order: qs.Get("order"), Limit: size, Offset: (page - 1) * size}
+	if h := qs.Get("host_id"); h != "" {
+		f.Host = &h
+	}
+	if g := qs.Get("group_id"); g != "" {
+		f.Group = &g
+	}
+	if strings.Contains(f.Search+f.Status+f.Trigger+qs.Get("host_id")+qs.Get("group_id"), "\x00") {
+		handler.JSON(w, http.StatusOK, map[string]any{"items": []any{}, "total": 0, "page": page, "page_size": size})
+		return
+	}
+	rows, total, err := findScans(ctx, a.d.DB.DB(ctx), f)
 	if err != nil {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load scans")
 		return
 	}
-	total, _ := q.CountVulnScans(ctx, hostID)
 	out := make([]map[string]any, 0, len(rows))
 	for _, s := range rows {
 		reached, resets, rest := readLimitNote(s.Error)

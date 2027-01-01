@@ -1389,6 +1389,15 @@ On Windows Server the tab shows results against Microsoft's Azure security basel
 
 Every host has this tab. Without a licence that includes CVE scanning it shows a padlock and a licence notice. With one it shows the CVEs of Linux and macOS hosts with the package or program each one is in, the fixed version and whether this host can install it, plus the host's findings: firewall state, open ports, local accounts (empty passwords, unused administrators, accounts that never logged in), expiring certificates and running programs that no package manager updates.
 
+The tab shows, without scrolling in a usual desktop window:
+
+- The risk score, the critical CVEs, the updates you can install, whether the host needs a restart, and the last scan.
+- **What to do on this host**: the most important actions, each with its button. The arrow opens all of them on the Vulnerabilities page.
+- **Reachable from the network**: the ports other machines can reach, the program behind each and its CVEs. The number of findings and the arrow open everything about the host's exposure: findings, listening ports, firewall rules, users, websites and programs that belong to no package.
+- **CVEs on this host**: search, sort and filter them, and click one for its details. The arrow opens the same list on the Vulnerabilities page.
+
+Notes about the last scan stand above these lists. **Read all** shows them in full.
+
 **CVE scanning is off until you turn it on.** On a new install the **Default** policy has **CVE scanning** set to **Off**, so no host is scanned, even with a licence that includes it. To turn it on you need `can_manage_policies` and `can_manage_hosts`:
 
 1. Click **Host Policies** in the sidebar and, on the **Policies** tab, open the **Default** policy. To turn it on for some hosts only, open the policy that is assigned to them, or pick one host on the **Host overrides** tab.
@@ -1418,11 +1427,13 @@ The **Fix** column uses the same words on every Vulnerabilities page:
 | **Fix not in your repos** | A fixed version exists, but the host's repositories do not offer it |
 | **No fix yet** | Nobody has published a fixed version |
 
-Three more tabs of the **Vulnerabilities** page show the details. Their tables work like the Actions table: sort, filter, choose columns, and click a line for a panel with the details.
+Five more tabs of the **Vulnerabilities** page show the details. Their tables work like the Actions table: sort, filter, choose columns, and click a line for a panel with the details.
 
 - **CVEs**: every open CVE once, with one line on what it is, its severity, CVSS and EPSS scores, packages, hosts and fix. Search by CVE ID, package, host or summary. Filter by severity, fix, host or group, or with **Exploit public**, **Known exploited** and **On an open port**. The panel shows the full details and the affected hosts. **All CVEs** on a host's own tab opens this list for that host.
 - **Packages**: the packages with known CVEs, with the worst severity, the number of CVEs and hosts, the fixed version and the fix. The panel shows the installed packages behind a name, its CVEs and its hosts. **Patch** opens the patch wizard for a package that has a fix, and **Patch selected** for the packages you tick. Both need **Manage Patching**.
 - **Exposure**: findings other than CVEs: **Ports** (exposed or risky listening ports), **Firewall** (hosts without an active firewall), **Firewall per host** (the state on each host), **Users** (stale or insecure accounts), **Websites** (website and certificate problems), **Blind spots** (running programs that belong to no package) and **Kernel** (hosts that do not run their newest installed kernel).
+- **Hosts**: every host with its risk, CVEs, restart state, exposure and firewall. Filter with **Exposed**, **Restart needed** and **Not scanned**, or tick hosts and choose **Scan selected**.
+- **Scans**: every scan of the last 90 days, with its status, how long it took, what it looked up and a note if something was left out.
 
 Each CVE on a host has one status:
 

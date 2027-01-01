@@ -149,10 +149,8 @@ export const vulnAPI = {
 		api
 			.get(`${BASE}/findings/server-names`, { params: { host_id, ref, page } })
 			.then((res) => res.data),
-	getScans: () =>
-		api
-			.get(`${BASE}/scans`, { params: { page_size: 100 } })
-			.then((res) => asItems(res.data)),
+	getScans: (params = {}) =>
+		api.get(`${BASE}/scans`, { params: clean(params) }).then((res) => res.data),
 	scan: (body) => api.post(`${BASE}/scan`, body).then((res) => res.data),
 };
 
@@ -206,7 +204,7 @@ export const vulnKeys = {
 	host: (hostId) => [VULN_KEY, "host", hostId],
 	findings: (kind) => [VULN_KEY, "findings", kind],
 	serverNames: (f) => [VULN_KEY, "server-names", f.host_id, f.ref],
-	scans: [VULN_KEY, "scans"],
+	scanPage: (params) => [VULN_KEY, "scans", params],
 };
 
 export const invalidateVulnData = (queryClient) =>

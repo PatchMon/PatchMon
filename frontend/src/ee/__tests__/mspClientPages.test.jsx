@@ -221,7 +221,7 @@ describe("values the server leaves blank for clients", () => {
 				collector_errors: sent,
 			});
 			openApp(server, "/hosts/h1?tab=vulnerabilities");
-			await screen.findByText("Exposure");
+			await screen.findByText("Reachable from the network");
 			expect(screen.queryByText(/could not run/)).toBeNull();
 		},
 	);
@@ -250,6 +250,8 @@ describe("values the server leaves blank for clients", () => {
 		});
 		server.state.answer = (...call) => findings(...call) || host(...call);
 		openApp(server, page);
+		if (page.startsWith("/hosts"))
+			fireEvent.click(await screen.findByRole("button", { name: "1 finding" }));
 		expect(
 			(await screen.findAllByText(/a\.example and 699 more/)).length,
 		).toBeGreaterThan(0);
@@ -427,7 +429,7 @@ describe("a server that is busy with this client", () => {
 		["/", "OS Distribution"],
 		["/hosts", "coastline-web"],
 		["/hosts/h1", "Host information"],
-		["/hosts/h1?tab=vulnerabilities", "Exposure"],
+		["/hosts/h1?tab=vulnerabilities", "Reachable from the network"],
 		["/packages", "openssl"],
 		["/packages/p1", "coastline-web"],
 		["/patching", "coastline-web"],
@@ -560,9 +562,15 @@ describe("client pages", () => {
 			"Vulnerabilities",
 		]);
 		expect(screen.queryByText("What to do on this host")).toBeNull();
-		expect(screen.getByRole("region", { name: "Firewall" })).toBeVisible();
+		fireEvent.click(
+			screen.getByRole("button", { name: "All exposure details" }),
+		);
+		expect(
+			await screen.findByRole("region", { name: "Firewall" }),
+		).toBeVisible();
 		expect(screen.queryByRole("region", { name: "Users" })).toBeNull();
 		expect(screen.queryByRole("region", { name: "Blind spots" })).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: "Close" }));
 		fireEvent.click(
 			screen.getAllByRole("button", { name: /CVE-2026-0001/ })[0],
 		);

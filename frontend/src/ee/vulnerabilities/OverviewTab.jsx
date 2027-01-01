@@ -16,12 +16,12 @@ export const BOARD_QUERY = "(min-width: 1024px)";
 const MAX_ACTIONS = 7;
 const ACTION_ROW = 41;
 
-const lineOf = (row) =>
+const lineOf = (row, showHosts) =>
 	[
 		row.cves
 			? `${row.cves.toLocaleString("en-GB")} ${row.cves === 1 ? "CVE" : "CVEs"}`
 			: null,
-		hostsLabel(row.hosts),
+		showHosts ? hostsLabel(row.hosts) : null,
 	]
 		.filter(Boolean)
 		.join(", ");
@@ -34,6 +34,11 @@ export const WhatToDoNext = ({
 	todo,
 	onOpen,
 	onViewAll,
+	linkTo,
+	title = "What to do next",
+	showHosts = true,
+	emptyText = "Nothing to do right now. Keep agents reporting and scans running so new CVEs are caught the day they are published.",
+	known = true,
 	className = "",
 }) => {
 	const areaRef = useRef(null);
@@ -53,11 +58,11 @@ export const WhatToDoNext = ({
 			className={`card p-4 w-full min-h-0 flex flex-col ${className}`}
 		>
 			<ChartCardHeader
-				title={<span id="vuln-next-heading">What to do next</span>}
+				title={<span id="vuln-next-heading">{title}</span>}
 				link={
 					rows?.length
 						? {
-								onClick: onViewAll,
+								...(linkTo ? { to: linkTo } : { onClick: onViewAll }),
 								label: `View all ${rows.length} actions`,
 							}
 						: undefined
@@ -73,14 +78,19 @@ export const WhatToDoNext = ({
 						title="Could not load the action plan"
 					/>
 				) : !rows?.length ? (
-					<div className="flex items-center gap-3 rounded-lg bg-success-50 dark:bg-success-900/20 border border-success-200 dark:border-success-700 p-4">
-						<CheckCircle className="h-6 w-6 flex-shrink-0 text-success-600 dark:text-success-400" />
-						<div className="text-sm text-success-800 dark:text-success-200">
-							<p>
-								Nothing to do right now. Keep agents reporting and scans running
-								so new CVEs are caught the day they are published.
-							</p>
-							{coverage && (
+					<div
+						className={`flex items-center gap-3 rounded-lg border p-4 ${
+							known
+								? "bg-success-50 dark:bg-success-900/20 border-success-200 dark:border-success-700 text-success-800 dark:text-success-200"
+								: "border-secondary-200 dark:border-secondary-600 text-secondary-600 dark:text-white/80"
+						}`}
+					>
+						{known && (
+							<CheckCircle className="h-6 w-6 flex-shrink-0 text-success-600 dark:text-success-400" />
+						)}
+						<div className="text-sm">
+							<p>{emptyText}</p>
+							{showHosts && coverage && (
 								<p data-testid="coverage-note" className="mt-1 text-xs">
 									{coverage}
 								</p>
@@ -101,13 +111,15 @@ export const WhatToDoNext = ({
 									type="button"
 									onClick={() => onOpen(row.id)}
 									aria-haspopup="dialog"
-									title={`${row.title}: ${lineOf(row)}`}
+									title={[row.title, lineOf(row, showHosts)]
+										.filter(Boolean)
+										.join(": ")}
 									className="min-w-0 flex-1 truncate text-left text-sm text-secondary-900 dark:text-white hover:underline min-h-[44px] lg:min-h-0"
 								>
 									<span className="font-medium">{row.title}</span>
 									<span className="text-secondary-500 dark:text-white/70">
 										{" "}
-										{lineOf(row)}
+										{lineOf(row, showHosts)}
 									</span>
 								</button>
 								<ActionButton

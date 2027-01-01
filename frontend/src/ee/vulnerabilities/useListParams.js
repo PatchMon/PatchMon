@@ -8,45 +8,48 @@ const isEmpty = (v) =>
 	v === "all" ||
 	(Array.isArray(v) && v.length === 0);
 
-export const applyListChanges = (current, changes, keepPage = false) => {
+export const applyListChanges = (
+	current,
+	changes,
+	{ keepPage = false, prefix = "" } = {},
+) => {
 	const next = new URLSearchParams(current);
-	for (const [key, value] of Object.entries(changes)) {
+	for (const [name, value] of Object.entries(changes)) {
+		const key = prefix + name;
 		if (isEmpty(value)) next.delete(key);
 		else next.set(key, Array.isArray(value) ? value.join(",") : String(value));
 	}
-	if (!keepPage) next.delete("page");
+	if (!keepPage) next.delete(`${prefix}page`);
 	return next;
 };
 
-export const useListParams = ({ ascending = [] } = {}) => {
+export const useListParams = ({ ascending = [], prefix = "" } = {}) => {
 	const [sp, setSp] = useSearchParams();
 	const latest = useRef(null);
 	latest.current = { setSp, ascending };
 
-	const set = useCallback((changes) => {
-		latest.current.setSp((prev) => applyListChanges(prev, changes), {
-			replace: true,
-		});
-	}, []);
+	const write = useCallback(
+		(changes, { keepPage = false, replace = true } = {}) =>
+			latest.current.setSp(
+				(prev) => applyListChanges(prev, changes, { keepPage, prefix }),
+				{ replace },
+			),
+		[prefix],
+	);
+	const set = useCallback((changes) => write(changes), [write]);
+	const setPage = useCallback(
+		(page, replace = false) =>
+			write({ page: page > 1 ? page : null }, { keepPage: true, replace }),
+		[write],
+	);
+	const openPanel = useCallback(
+		(key, id) => write({ [key]: id }, { keepPage: true }),
+		[write],
+	);
 
-	const setPage = useCallback((page, replace = false) => {
-		latest.current.setSp(
-			(prev) => applyListChanges(prev, { page: page > 1 ? page : null }, true),
-			{ replace },
-		);
-	}, []);
-
-	const openPanel = useCallback((key, id) => {
-		latest.current.setSp(
-			(prev) => applyListChanges(prev, { [key]: id }, true),
-			{
-				replace: true,
-			},
-		);
-	}, []);
-
-	const sortField = sp.get("sort");
-	const sortOrder = sp.get("order") === "asc" ? "asc" : "desc";
+	const get = (key) => sp.get(prefix + key) || "";
+	const sortField = get("sort");
+	const sortOrder = get("order") === "asc" ? "asc" : "desc";
 	const onSort = (field) => {
 		const first = latest.current.ascending.includes(field) ? "asc" : "desc";
 		const order =
@@ -55,10 +58,10 @@ export const useListParams = ({ ascending = [] } = {}) => {
 	};
 
 	return {
-		get: (key) => sp.get(key) || "",
-		list: (key) => (sp.get(key) || "").split(",").filter(Boolean),
+		get,
+		list: (key) => get(key).split(",").filter(Boolean),
 		set,
-		page: Math.max(1, Number.parseInt(sp.get("page"), 10) || 1),
+		page: Math.max(1, Number.parseInt(get("page"), 10) || 1),
 		setPage,
 		openPanel,
 		sort: sortField ? { field: sortField, order: sortOrder } : null,

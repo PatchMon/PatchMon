@@ -111,3 +111,45 @@ func TestInstallsNameThePackagesOfEachHost(t *testing.T) {
 		t.Errorf("%d installs in all, want 6", len(all.Items))
 	}
 }
+
+func TestScansSortFilterAndPage(t *testing.T) {
+	pages := vulnPages(t, seedVulnHosts,
+		`INSERT INTO host_groups (id, name, updated_at) VALUES ('g', 'Group', NOW())`,
+		`INSERT INTO host_group_memberships (id, host_id, host_group_id) VALUES ('m', 'b', 'g')`,
+		`INSERT INTO vuln_scans (id, host_id, trigger, status, started_at, finished_at, cves_found) VALUES
+			('1', 'a', 'agent', 'completed', '2026-01-01 10:00Z', '2026-01-01 10:05Z', 9), ('2', 'b', 'manual', 'failed', '2026-01-02 10:00Z', '2026-01-02 10:01Z', 0),
+			('3', 'c', 'agent', 'partial', '2026-01-03 10:00Z', NULL, 4), ('4', 'c', 'agent', 'completed', '2026-01-03 10:00Z', '2026-01-03 10:02Z', 4)`)
+	for query, want := range map[string]string{
+		"":                               "3 4 2 1",
+		"sort=unknown":                   "3 4 2 1",
+		"sort=started&order=asc":         "1 2 3 4",
+		"sort=host&order=asc":            "1 2 3 4",
+		"sort=duration":                  "1 4 2 3",
+		"sort=cves":                      "1 3 4 2",
+		"status=failed,partial":          "3 2",
+		"trigger=manual":                 "2",
+		"search=GAMMA":                   "3 4",
+		"group_id=g":                     "2",
+		"host_id=a":                      "1",
+		"search=%00":                     "",
+		"page=2&page_size=3":             "1",
+		"sort=cves&page=2&page_size=2":   "4 2",
+		"status=completed&search=nobody": "",
+	} {
+		var out struct {
+			Items []struct{ ID string }
+			Total int
+		}
+		getJSON(t, pages, "/scans?"+query, &out)
+		var got []string
+		for _, s := range out.Items {
+			got = append(got, s.ID)
+		}
+		if strings.Join(got, " ") != want {
+			t.Errorf("%q: %q, want %q", query, got, want)
+		}
+		if strings.Contains(query, "page") && out.Total != 4 || !strings.Contains(query, "page") && out.Total != len(got) {
+			t.Errorf("%q: total %d for %q", query, out.Total, got)
+		}
+	}
+}

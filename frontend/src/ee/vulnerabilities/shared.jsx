@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
+import { timeAgo } from "../../utils/securityCoverage";
 import { riskMeta, severityMeta, statusMeta } from "./vulnUtils";
 
 export const SeverityBadge = ({ severity, className = "" }) => {
@@ -101,6 +102,17 @@ export const RelativeTime = ({ value, fallback = "Never" }) => {
 	);
 };
 
+export const ShortTime = ({ value, fallback = "Never" }) => {
+	const ago = value ? timeAgo(value) : null;
+	if (!ago) return <span>{fallback}</span>;
+	const d = new Date(value);
+	return (
+		<time dateTime={d.toISOString()} title={d.toLocaleString("en-GB")}>
+			{ago}
+		</time>
+	);
+};
+
 export const ErrorPanel = ({
 	error,
 	onRetry,
@@ -166,7 +178,7 @@ export const useDebouncedValue = (value, delay = 400) => {
 	return debounced;
 };
 
-export const useUrlSearch = (key = "q") => {
+export const useUrlSearch = (key = "q", pageKey = "page") => {
 	const [sp, setSp] = useSearchParams();
 	const urlValue = sp.get(key) || "";
 	const [value, setValue] = useState(urlValue);
@@ -183,12 +195,12 @@ export const useUrlSearch = (key = "q") => {
 				const next = new URLSearchParams(prev);
 				if (debounced) next.set(key, debounced);
 				else next.delete(key);
-				next.delete("page");
+				next.delete(pageKey);
 				return next;
 			},
 			{ replace: true },
 		);
-	}, [debounced, key]);
+	}, [debounced, key, pageKey]);
 
 	useEffect(() => {
 		pushed.current = urlValue;

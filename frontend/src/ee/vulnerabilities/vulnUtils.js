@@ -51,40 +51,6 @@ export const statusMeta = (status) =>
 		badge: "badge-secondary",
 	};
 
-export const ACTION_KINDS = [
-	"upgrade_package",
-	"update_application",
-	"reboot",
-	"mitigate_no_fix",
-	"close_port",
-	"enable_firewall",
-	"lock_user",
-	"renew_cert",
-	"investigate_unmanaged",
-];
-
-export const ACTION_KIND_LABELS = {
-	upgrade_package: "Upgrade packages",
-	update_application: "Update applications",
-	reboot: "Reboot",
-	mitigate_no_fix: "Mitigate (no fix)",
-	close_port: "Close ports",
-	enable_firewall: "Enable firewall",
-	lock_user: "Lock users",
-	renew_cert: "Renew certificates",
-	investigate_unmanaged: "Investigate software",
-};
-
-export const PRIORITY_META = {
-	1: { label: "Urgent", badge: "badge-danger" },
-	2: { label: "High", badge: "badge-warning" },
-	3: { label: "Medium", badge: "badge-primary" },
-	4: { label: "Low", badge: "badge-secondary" },
-};
-
-export const priorityMeta = (priority) =>
-	PRIORITY_META[priority] || PRIORITY_META[4];
-
 export const riskTone = (score) => {
 	const s = Number(score) || 0;
 	if (s >= 70) return "critical";
@@ -215,12 +181,6 @@ export const planImpact = (actions) => {
 		for (const h of actionHosts(a)) hostIds.add(h.id);
 	}
 	return { ...sum, hosts: hostIds.size };
-};
-
-export const countByKind = (actions) => {
-	const counts = {};
-	for (const a of actions || []) counts[a.kind] = (counts[a.kind] || 0) + 1;
-	return counts;
 };
 
 export const pct = (part, whole) => {
