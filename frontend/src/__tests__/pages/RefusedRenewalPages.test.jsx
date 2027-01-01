@@ -167,6 +167,7 @@ describe.each(PAGES)("a refused renewal on the %s page", (path, Page) => {
 			fireEvent.click(
 				screen.getByRole("button", { name: "Get a new licence" }),
 			);
+			await waitFor(() => expect(assign).toHaveBeenCalled());
 			const url = new URL(assign.mock.calls[0][0]);
 			expect(url.origin + url.pathname).toBe(`${PORTAL}/customer-signup`);
 			expect(url.searchParams.get("install")).toBe("inst-1");

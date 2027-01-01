@@ -20,6 +20,10 @@ export const policyKeys = {
 
 export const policiesAPI = {
 	list: () => api.get("/policies").then((res) => res.data?.policies ?? []),
+	newHost: (groupIds) =>
+		api
+			.get("/policies/new-host", { params: { group_ids: groupIds.join(",") } })
+			.then((res) => res.data),
 	get: (id) => api.get(`/policies/${enc(id)}`).then((res) => res.data),
 	create: (body) => api.post("/policies", body).then((res) => res.data),
 	update: (id, body) =>
@@ -189,12 +193,17 @@ const REFUSALS = {
 	legacy_patch_policies_read_only:
 		"The old patch policies are read-only. Change patch schedules in Host Policies.",
 	patching_permission_required:
-		'Starting patch runs automatically needs the "Manage Patching" permission.',
+		'Starting or changing automatic patch runs needs the "Manage Patching" permission.',
 };
 
 export const refusalMessage = (error, fallback = "Something went wrong") => {
 	const code = apiErrorCode(error);
-	if (code && REFUSALS[code]) return REFUSALS[code];
+	if (code && REFUSALS[code]) {
+		const group = error.response?.data?.group_name;
+		return group
+			? `${REFUSALS[code]} Hosts that join the group "${group}" later would be affected.`
+			: REFUSALS[code];
+	}
 	if (!error?.response) return "Could not reach the server. Try again.";
 	return error.response.data?.error || fallback;
 };

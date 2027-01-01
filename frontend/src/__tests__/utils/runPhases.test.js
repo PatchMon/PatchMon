@@ -376,6 +376,24 @@ describe("runPhases", () => {
 			},
 		);
 
+		it("used without an approval: says so and names no approval", () => {
+			const used = dry({
+				status: "approved",
+				completed_at: ago(MIN),
+				used_without_approval: true,
+			});
+			expect(shape(phasesOf(used))).toEqual([
+				["asked", PHASE.DONE, "Asked for by alice"],
+				["preview", PHASE.DONE, "Preview finished"],
+				["handoff", PHASE.DONE, "Used for a patch run"],
+			]);
+			expect(
+				shape(phasesOf({ ...used, used_without_approval: false })).map(
+					(p) => p[2],
+				),
+			).toContain("Approved");
+		});
+
 		it("approved: hands over to the patch run", () => {
 			expect(
 				shape(

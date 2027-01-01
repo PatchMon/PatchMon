@@ -392,9 +392,9 @@ describe("Hosts table default layout", () => {
 			"Updates",
 			"Security",
 			"Reboot",
+			"Last patched",
+			"Last patch status",
 			"Group",
-			"OS",
-			"Last update",
 		]);
 		for (const hidden of ["Hostname", "Auto-update", "Uptime"]) {
 			expect(texts).not.toContain(hidden);

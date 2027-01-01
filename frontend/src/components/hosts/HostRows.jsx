@@ -658,7 +658,7 @@ const renderHostCell = (column, host, p) => {
 			);
 		case "last_patched":
 			return (
-				<div className="text-sm text-secondary-500 dark:text-white">
+				<div className="w-24 whitespace-normal text-sm text-secondary-500 dark:text-white">
 					{host.last_patched_at ? formatDate(host.last_patched_at) : "Never"}
 				</div>
 			);

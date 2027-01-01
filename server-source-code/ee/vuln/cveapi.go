@@ -41,13 +41,17 @@ type cveapiClient struct {
 	usage     func(ctx context.Context, h http.Header)
 }
 
-func newCVEAPIClient() *cveapiClient {
-	base := strings.TrimRight(strings.TrimSpace(os.Getenv("CVEAPI_URL")), "/")
-	if base == "" {
-		base = defaultCVEAPIURL
+// ServiceURL is the address of the CVE service this server uses.
+func ServiceURL() string {
+	if base := strings.TrimRight(strings.TrimSpace(os.Getenv("CVEAPI_URL")), "/"); base != "" {
+		return base
 	}
+	return defaultCVEAPIURL
+}
+
+func newCVEAPIClient() *cveapiClient {
 	return &cveapiClient{
-		base:   base,
+		base:   ServiceURL(),
 		apiKey: strings.TrimSpace(os.Getenv("CVEAPI_API_KEY")),
 		http: &http.Client{Timeout: 60 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse

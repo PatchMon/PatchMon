@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -129,10 +130,10 @@ func boundedLists(t *testing.T) []listFixture {
 			return map[string]any{"destination_id": "d", "host_ids": []string{strings.Repeat("h", n)}}
 		}, http.MethodPut},
 		{f, "scheduled reports", "/reports", "scheduled_reports", func(n int) map[string]any {
-			return map[string]any{"name": "r", "cron_expr": "0 9 * * *", "enabled": false, "destination_ids": []string{"d"}, "definition": map[string]any{"version": 1, "sections": []string{"open_alerts"}, "note": strings.Repeat("n", n)}}
+			return map[string]any{"name": "r", "cron_expr": "0 9 * * *", "enabled": false, "destination_ids": []string{"d"}, "definition": map[string]any{"version": 1, "sections": []string{"open_alerts"}, "host_group_ids": []string{strings.Repeat("n", n)}}}
 		}, http.MethodPut},
 		{f, "tokens", "/tokens", "auto_enrollment_tokens", func(n int) map[string]any {
-			return map[string]any{"token_name": "t", "allowed_ip_ranges": []string{strings.Repeat("1", n)}}
+			return map[string]any{"token_name": "t", "allowed_ip_ranges": addresses(n)}
 		}, http.MethodPatch},
 	}
 }
@@ -157,6 +158,14 @@ func (l listFixture) fill(n int) (id string) {
 		l.exec(`INSERT INTO auto_enrollment_tokens (id, token_name, token_key, token_secret, allowed_ip_ranges, metadata, updated_at) SELECT 'e' || i, 't', 'k' || i, 's', ARRAY[repeat('1', 100000)], '{}', NOW() FROM generate_series(1, $1::int) i`, n)
 	}
 	return "e1"
+}
+
+// addresses is a list of IP addresses that takes about n bytes.
+func addresses(n int) []string {
+	if n < 40 {
+		return []string{"10.0.0.1"}
+	}
+	return slices.Repeat([]string{"2001:0db8:0000:0000:0000:0000:0000:0001"}, n/40)
 }
 
 func (l listFixture) stored() (rows int, bytes int64) {
@@ -210,7 +219,7 @@ func TestATokenCannotGrowPastTheLimit(t *testing.T) {
 	id := l.fill(170)
 	l.exec(`UPDATE auto_enrollment_tokens SET allowed_ip_ranges = '{10.0.0.1}' WHERE id = $1`, id)
 	for size, want := range map[int]int{7: http.StatusOK, 50000: http.StatusConflict} {
-		if code, body := l.send(http.MethodPatch, "/tokens/"+id, map[string]any{"allowed_ip_ranges": []string{strings.Repeat("1", size)}}); code != want {
+		if code, body := l.send(http.MethodPatch, "/tokens/"+id, map[string]any{"allowed_ip_ranges": addresses(size)}); code != want {
 			t.Errorf("%d bytes: %d %.200s", size, code, body)
 		}
 	}

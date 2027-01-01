@@ -9,7 +9,7 @@ import { patchingAPI } from "../../utils/patchingApi";
 const EVERY = 60 * 1000;
 
 const LINK =
-	"inline-flex items-center min-h-[44px] md:min-h-0 text-left text-primary-600 dark:text-primary-400 hover:underline";
+	"inline-flex min-w-0 items-center min-h-[44px] md:min-h-0 text-left text-primary-600 dark:text-primary-400 hover:underline";
 
 const HostNextActivity = ({ hostId, onOpenPolicy }) => {
 	const now = useTick(EVERY);
@@ -26,8 +26,10 @@ const HostNextActivity = ({ hostId, onOpenPolicy }) => {
 			: nextActivityText(data, { now, timezone: getGlobalTimezone() });
 	if (!text) return null;
 	const byPolicy = ["window", "available", "halted"].includes(data?.kind);
+	const label = <span className="min-[1400px]:truncate">{text}</span>;
 	return (
 		<p
+			title={text}
 			className="flex min-w-0 items-start gap-1.5 text-sm text-secondary-600 dark:text-secondary-300"
 			data-testid="host-next-activity"
 		>
@@ -37,15 +39,15 @@ const HostNextActivity = ({ hostId, onOpenPolicy }) => {
 			/>
 			{data?.run_id ? (
 				<Link to={`/patching/runs/${data.run_id}`} className={LINK}>
-					{text}
+					{label}
 				</Link>
 			) : byPolicy && onOpenPolicy ? (
 				<button type="button" onClick={onOpenPolicy} className={LINK}>
-					{text}
+					{label}
 				</button>
 			) : (
-				<span className="inline-flex items-center min-h-[44px] md:min-h-0">
-					{text}
+				<span className="inline-flex min-w-0 items-center min-h-[44px] md:min-h-0">
+					{label}
 				</span>
 			)}
 		</p>

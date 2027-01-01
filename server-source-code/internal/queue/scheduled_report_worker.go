@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
@@ -52,6 +53,7 @@ func (h *ScheduledReportsDispatchHandler) resolveDB(ctx context.Context, payload
 }
 
 func (h *ScheduledReportsDispatchHandler) processDB(ctx context.Context, d *database.DB, tenantHost string) {
+	keepReportClients(ctx, d, h.log)
 	rows, err := d.Queries.ListScheduledReportsDue(ctx, pgtime.From(time.Now()))
 	if err != nil {
 		if h.log != nil {
@@ -208,13 +210,17 @@ func (h *ScheduledReportRunHandler) ProcessTask(ctx context.Context, t *asynq.Ta
 		}
 	}
 
-	subject, htmlBody, csvBody, err := notifications.BuildScheduledReport(workCtx, d, rep.Name, rep.Definition, branding)
+	var subject, htmlBody, csvBody string
+	if err = keepReportClient(workCtx, d, &rep); err == nil {
+		subject, htmlBody, csvBody, err = notifications.BuildScheduledReport(workCtx, d, rep.Name, rep.Definition, branding)
+	}
 	if err != nil {
-		h.insertRun(ctx, d, p.ReportID, "failed", err.Error(), "")
 		h.notSent(rep.ID, p.Host, err.Error())
-		if errors.Is(err, notifications.ErrReportTooLarge) {
+		if errors.Is(err, asynq.SkipRetry) {
+			h.insertRun(ctx, d, p.ReportID, "failed", err.Error(), "")
 			return fmt.Errorf("%w: %w", err, asynq.SkipRetry)
 		}
+		h.insertRun(ctx, d, p.ReportID, "failed", reportNotBuilt, "")
 		return err
 	}
 	sum := sha256.Sum256([]byte(htmlBody + csvBody))
@@ -278,7 +284,54 @@ func (h *ScheduledReportRunHandler) ProcessTask(ctx context.Context, t *asynq.Ta
 	return nil
 }
 
-const noReportDestinations = "no destination that is switched on"
+const (
+	noReportDestinations = "no destination that is switched on"
+	reportNotBuilt       = "the report could not be built; the server log says why"
+)
+
+// keepReportClients does keepReportClient for every report, switched off ones too, so that a host group that goes to
+// another client before a report runs does not take the report with it.
+func keepReportClients(ctx context.Context, d *database.DB, log *slog.Logger) {
+	hook := clientscope.Installed()
+	if hook == nil {
+		return
+	}
+	if has, err := hook.HasClients(ctx, d.RawQueryRow); err == nil && !has {
+		return
+	}
+	rows, err := d.Queries.ListScheduledReports(ctx)
+	if err != nil {
+		if log != nil {
+			log.Error("scheduled_report: could not read the reports to store their clients", "error", err)
+		}
+		return
+	}
+	for i := range rows {
+		if err := keepReportClient(ctx, d, &rows[i]); err != nil && log != nil {
+			log.Warn("scheduled_report: could not store the client", "report_id", rows[i].ID, "error", err)
+		}
+	}
+}
+
+// keepReportClient stores the client of a report that was saved before reports had one.
+func keepReportClient(ctx context.Context, d *database.DB, rep *db.ScheduledReport) error {
+	if notifications.ReportHasClient(rep.Definition) {
+		return nil
+	}
+	def, err := notifications.SetReportClient(ctx, d, rep.Definition)
+	if err != nil || !notifications.ReportHasClient(def) {
+		return err
+	}
+	stored, err := d.Queries.SetScheduledReportClient(ctx, db.SetScheduledReportClientParams{ID: rep.ID, Definition: def, Was: rep.Definition})
+	if err != nil {
+		return err
+	}
+	if stored == 0 {
+		return errors.New("the report was changed while it started")
+	}
+	rep.Definition = def
+	return nil
+}
 
 func (h *ScheduledReportRunHandler) notSent(reportID, host, reason string) {
 	if h.log != nil {

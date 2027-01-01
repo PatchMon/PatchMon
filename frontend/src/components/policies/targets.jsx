@@ -69,6 +69,8 @@ export const TargetChip = ({ type, name, onRemove, removeLabel, tone }) => {
 	);
 };
 
+const SHOWN = 20;
+
 const isPicked = (picked, type, id) =>
 	(picked || []).some((t) => t.type === type && t.id === id);
 
@@ -141,19 +143,21 @@ export const TargetPicker = ({
 		queryKey: ["hostOptions", "search", debounced],
 		queryFn: () =>
 			dashboardAPI
-				.getHostOptions({ search: debounced || undefined, limit: 20 })
+				.getHostOptions({ search: debounced || undefined, limit: SHOWN + 1 })
 				.then((res) => res.data ?? []),
 		enabled: type === "host",
 		staleTime: 30 * 1000,
 	});
 
-	const groupResults = (groups.data || [])
-		.filter((g) => g.name?.toLowerCase().includes(debounced.toLowerCase()))
-		.slice(0, 20);
+	const groupMatches = (groups.data || []).filter((g) =>
+		g.name?.toLowerCase().includes(debounced.toLowerCase()),
+	);
+	const matches = type === "group" ? groupMatches : hosts.data || [];
+	const shown = matches.slice(0, SHOWN);
 	const results =
 		type === "group"
-			? groupResults.map((g) => ({ id: g.id, name: g.name }))
-			: (hosts.data || []).map((h) => ({
+			? shown.map((g) => ({ id: g.id, name: g.name }))
+			: shown.map((h) => ({
 					id: h.id,
 					name: h.friendly_name || h.hostname || h.id,
 					sub: h.hostname && h.hostname !== h.friendly_name ? h.hostname : "",
@@ -250,6 +254,16 @@ export const TargetPicker = ({
 						);
 					})}
 			</ul>
+			<p
+				role="status"
+				className="text-xs text-secondary-600 dark:text-secondary-300"
+			>
+				{!loading &&
+					matches.length > SHOWN &&
+					(type === "group"
+						? `Showing the first ${SHOWN} of ${matches.length}. Type to narrow the list.`
+						: `Showing the first ${SHOWN}. Type to narrow the list.`)}
+			</p>
 		</div>
 	);
 };

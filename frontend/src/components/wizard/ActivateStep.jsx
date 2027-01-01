@@ -1,13 +1,8 @@
 import { RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { useSettings } from "../../contexts/SettingsContext";
+import { usePortalSignup } from "../../hooks/usePortalSignup";
 import { licenseAPI } from "../../utils/api";
 import { managerName } from "../../utils/edition";
-import {
-	installUsage,
-	portalBaseURL,
-	startSignup,
-} from "../../utils/licenceSignup";
 import PlanComparison from "../licence/PlanComparison";
 
 export {
@@ -32,7 +27,7 @@ export const activateAllowed = ({ status, entitlements }, adminMode) =>
 	Boolean(status?.install?.install_id);
 
 const ActivateStep = ({ adminMode, onFinish }) => {
-	const { settings } = useSettings();
+	const portal = usePortalSignup();
 	const [licence, setLicence] = useState(null);
 	const onFinishRef = useRef(onFinish);
 	onFinishRef.current = onFinish;
@@ -61,15 +56,11 @@ const ActivateStep = ({ adminMode, onFinish }) => {
 		);
 	}
 
-	const signup = () => {
-		onFinish({ leaving: true });
-		startSignup(
-			portalBaseURL(settings),
-			licence.status.install.install_id,
-			installUsage(licence.status),
-			{ fromWizard: true },
-		);
-	};
+	const signup = (label) => () =>
+		portal.signup(licence.status, label, {
+			fromWizard: true,
+			onLeave: () => onFinish({ leaving: true }),
+		});
 
 	return (
 		<>
@@ -91,11 +82,16 @@ const ActivateStep = ({ adminMode, onFinish }) => {
 						onClick: () => onFinish(),
 					},
 					registered: {
-						label: "Register free",
-						onClick: signup,
+						label: portal.text("Register free"),
+						onClick: signup("Register free"),
+						disabled: portal.busy,
 						primary: true,
 					},
-					pro: { label: "See prices", onClick: signup },
+					pro: {
+						label: portal.text("See prices"),
+						onClick: signup("See prices"),
+						disabled: portal.busy,
+					},
 				}}
 			/>
 			<p className="mt-4 text-center text-sm text-secondary-600 dark:text-secondary-300">

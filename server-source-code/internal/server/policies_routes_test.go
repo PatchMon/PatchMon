@@ -96,6 +96,7 @@ func TestPoliciesRoutesNeedTheirPermissions(t *testing.T) {
 		want                    int
 	}{
 		{viewer, http.MethodGet, "/api/v1/policies", "", http.StatusOK},
+		{viewer, http.MethodGet, "/api/v1/server/status", "", http.StatusForbidden},
 		{viewer, http.MethodGet, "/api/v1/policies/upgrade-notes", "", http.StatusOK},
 		{viewer, http.MethodGet, "/api/v1/policies/upgrade-notes/groups?kind=start_changed", "", http.StatusOK},
 		{viewer, http.MethodGet, "/api/v1/policies/upgrade-notes/hosts?kind=start_changed&group=x", "", http.StatusOK},

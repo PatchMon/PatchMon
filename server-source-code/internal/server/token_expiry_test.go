@@ -23,6 +23,9 @@ func (b *browser) issueToken(kind string, more map[string]any) (issuedToken, int
 	for k, v := range more {
 		body[k] = v
 	}
+	if _, chosen := more["allowed_host_group_ids"]; kind == "api" && !chosen {
+		body["all_hosts"] = true
+	}
 	rec := b.do(http.MethodPost, "/api/v1/auto-enrollment/tokens", body)
 	var out struct {
 		Token struct {

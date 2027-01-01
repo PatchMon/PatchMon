@@ -53,15 +53,26 @@ func (s *AutoEnrollmentStore) DailyLimitReached(ctx context.Context, id string) 
 	return d.Queries.AutoEnrollmentDailyLimitReached(ctx, id)
 }
 
-func (s *AutoEnrollmentStore) Create(ctx context.Context, arg db.CreateAutoEnrollmentTokenParams) error {
+func (s *AutoEnrollmentStore) Create(ctx context.Context, arg db.CreateAutoEnrollmentTokenParams, checks ...func(q *db.Queries) error) error {
 	return EnrolmentTokens.Write(ctx, s.db.DB(ctx), arg.ID, func(q *db.Queries) error {
+		for _, check := range checks {
+			if err := q.LockPolicyWrites(ctx); err != nil {
+				return err
+			}
+			if err := check(q); err != nil {
+				return err
+			}
+		}
 		return tokenOwnerError(q.CreateAutoEnrollmentToken(ctx, arg))
 	})
 }
 
+// TokenEditCheck refuses an edit by returning an error. It runs in the edit's transaction, under the policy lock.
+type TokenEditCheck func(q *db.Queries, before, after db.AutoEnrollmentToken) error
+
 // Edit applies change to the locked token and saves it, unless change returns an error. change must not use another connection:
 // that could exhaust the pool while others wait for the row.
-func (s *AutoEnrollmentStore) Edit(ctx context.Context, id string, change func(t *db.AutoEnrollmentToken) error) error {
+func (s *AutoEnrollmentStore) Edit(ctx context.Context, id string, change func(t *db.AutoEnrollmentToken) error, checks ...TokenEditCheck) error {
 	d := s.db.DB(ctx)
 	tx, err := d.Begin(ctx)
 	if err != nil {
@@ -71,17 +82,28 @@ func (s *AutoEnrollmentStore) Edit(ctx context.Context, id string, change func(t
 	if err := EnrolmentTokens.lock(ctx, tx); err != nil {
 		return err
 	}
+	q := d.Queries.WithTx(tx)
+	if len(checks) > 0 {
+		if err := q.LockPolicyWrites(ctx); err != nil {
+			return err
+		}
+	}
 	// The owner is locked before the token, as deleting or converting the owner does.
 	if _, err := tx.Exec(ctx, `SELECT 1 FROM users WHERE id = (SELECT created_by_user_id FROM auto_enrollment_tokens WHERE id = $1) FOR SHARE`, id); err != nil {
 		return err
 	}
-	q := d.Queries.WithTx(tx)
 	t, err := q.GetAutoEnrollmentTokenForUpdate(ctx, id)
 	if err != nil {
 		return err
 	}
+	before := t
 	if err := change(&t); err != nil {
 		return err
+	}
+	for _, check := range checks {
+		if err := check(q, before, t); err != nil {
+			return err
+		}
 	}
 	if err := EnrolmentTokens.guarded(ctx, tx, id, func() error {
 		return tokenOwnerError(q.UpdateAutoEnrollmentToken(ctx, db.UpdateAutoEnrollmentTokenParams{
@@ -94,6 +116,8 @@ func (s *AutoEnrollmentStore) Edit(ctx context.Context, id string, change func(t
 			Scopes:             t.Scopes,
 			UpdatedAt:          pgtime.Now(),
 			ID:                 id,
+
+			AllowedHostGroupIds: t.AllowedHostGroupIds,
 		}))
 	}); err != nil {
 		return err
@@ -134,6 +158,8 @@ type TokenListItem struct {
 	Scopes             json.RawMessage `json:"scopes"`
 	HostGroups         *HostGroupBrief `json:"host_groups"`
 	Users              *UserBrief      `json:"users"`
+	// AllowedHostGroupIDs is empty for a credential that reaches every host. It keeps the IDs of deleted groups.
+	AllowedHostGroupIDs []string `json:"allowed_host_group_ids"`
 }
 
 type HostGroupBrief struct {
@@ -165,6 +191,7 @@ func RowToTokenListItem(r db.ListAutoEnrollmentTokensRow) TokenListItem {
 		Metadata:           nullableJSON(r.Metadata),
 		Scopes:             nullableJSON(r.Scopes),
 	}
+	item.AllowedHostGroupIDs = append([]string{}, r.AllowedHostGroupIds...)
 	if item.AllowedIPRanges == nil {
 		item.AllowedIPRanges = []string{}
 	}
@@ -202,6 +229,7 @@ func IDRowToTokenListItem(r db.GetAutoEnrollmentTokenByIDRow) TokenListItem {
 		Metadata:           nullableJSON(r.Metadata),
 		Scopes:             nullableJSON(r.Scopes),
 	}
+	item.AllowedHostGroupIDs = append([]string{}, r.AllowedHostGroupIds...)
 	if item.AllowedIPRanges == nil {
 		item.AllowedIPRanges = []string{}
 	}

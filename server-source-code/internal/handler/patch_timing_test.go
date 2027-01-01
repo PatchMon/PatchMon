@@ -170,6 +170,10 @@ func TestManualRunTimingFollowsTheHostPolicy(t *testing.T) {
 				if out := asAlice.getRun(f.h, id); out["policy_id"] != w.policyID {
 					t.Errorf("%s: policy_id in the API is %v, want %s", where, out["policy_id"], w.policyID)
 				}
+				var atOnce bool
+				if err := d.RawQueryRow(context.Background(), `SELECT COALESCE(policy_snapshot->>'started_at_once', 'false')::boolean FROM patch_runs WHERE id = $1`, id).Scan(&atOnce); err != nil || atOnce != strings.Contains(where, "immediate") {
+					t.Errorf("%s: started_at_once = %v, %v", where, atOnce, err)
+				}
 				clarityExec(t, d, `UPDATE patch_runs SET status = 'cancelled' WHERE host_id = $1`, h)
 			}
 

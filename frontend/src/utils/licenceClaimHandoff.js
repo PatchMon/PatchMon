@@ -36,3 +36,42 @@ export const clearLicenceClaim = () => {
 		sessionStorage.removeItem(KEY);
 	} catch {}
 };
+
+const WAITING_KEY = "patchmon.licence.waiting_claim";
+const WAITING_TTL_MS = 60 * 60 * 1000;
+
+export const clearWaitingClaim = () => {
+	try {
+		sessionStorage.removeItem(WAITING_KEY);
+	} catch {}
+};
+
+export const keepWaitingClaim = (claim, userId, now = Date.now()) => {
+	try {
+		sessionStorage.setItem(
+			WAITING_KEY,
+			JSON.stringify({ ...claim, userId: userId ?? null, at: claim.at ?? now }),
+		);
+		return true;
+	} catch {
+		return false;
+	}
+};
+
+export const readWaitingClaim = (userId, now = Date.now()) => {
+	try {
+		const claim = JSON.parse(sessionStorage.getItem(WAITING_KEY) ?? "null");
+		if (!claim) return null;
+		const age = now - claim.at;
+		if (
+			typeof claim.code === "string" &&
+			claim.userId === (userId ?? null) &&
+			age >= 0 &&
+			age < WAITING_TTL_MS
+		) {
+			return claim;
+		}
+	} catch {}
+	clearWaitingClaim();
+	return null;
+};

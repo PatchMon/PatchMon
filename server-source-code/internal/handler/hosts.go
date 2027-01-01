@@ -11,11 +11,13 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/apiscope"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
@@ -55,6 +57,13 @@ type HostsHandler struct {
 	loopNotes         *CoordinationLoopNotifier
 	rebootAvail       *RebootAvailability
 	rdb               *redis.Client
+	scans             *ScanIntervals
+}
+
+// WithScanIntervals makes Apply on one host also send its compliance scan interval.
+func (h *HostsHandler) WithScanIntervals(s *ScanIntervals) *HostsHandler {
+	h.scans = s
+	return h
 }
 
 // WithCoordinationLoops records when a group membership change puts hosts in a loop of after rules.
@@ -343,23 +352,18 @@ func (h *HostsHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	complianceEnabled := false
-	complianceOnDemandOnly := true
-	if req.ComplianceEnabled != nil {
-		complianceEnabled = *req.ComplianceEnabled
-		complianceOnDemandOnly = !complianceEnabled
-	}
-	s, _ := h.settings.GetFirst(r.Context())
-	if s != nil && s.DefaultComplianceMode == "enabled" {
-		complianceOnDemandOnly = false
+	start := policy.NewHostCompliance{Mode: "off", Chosen: req.ComplianceEnabled != nil}
+	if start.Chosen && *req.ComplianceEnabled {
+		start.Mode = "scheduled"
 	}
 
 	machineID := "pending-" + uuid.New().String()
 	host := newPendingHost(req.FriendlyName, machineID, apiID, apiKeyHash)
 	host.DockerEnabled = req.DockerEnabled != nil && *req.DockerEnabled
-	host.ComplianceEnabled = complianceEnabled
-	host.ComplianceOnDemandOnly = complianceOnDemandOnly
+	host.ComplianceEnabled = start.Mode == "scheduled"
+	host.ComplianceOnDemandOnly = !host.ComplianceEnabled
 	host.ExpectedPlatform = req.ExpectedPlatform
+	host.EnrolmentTokenID, _ = apiscope.CredentialOf(r.Context())
 	if host.ID == "" {
 		host.ID = uuid.New().String()
 	}
@@ -369,6 +373,16 @@ func (h *HostsHandler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := h.hosts.CreateWithGroups(r.Context(), host, req.HostGroupIds, check); err != nil {
 		if writePolicyPermissionError(w, err) {
+			return
+		}
+		if errors.Is(err, store.ErrEnrolmentDailyLimit) {
+			now := time.Now().UTC()
+			w.Header().Set("Retry-After", strconv.Itoa(int(now.Truncate(24*time.Hour).Add(24*time.Hour).Sub(now).Seconds())+1))
+			writeEnrolmentDailyLimit(w)
+			return
+		}
+		if errors.Is(err, store.ErrEnrolmentTokenUnusable) {
+			Error(w, http.StatusUnauthorized, "API key is disabled")
 			return
 		}
 		var pgErr *pgconn.PgError
@@ -388,8 +402,14 @@ func (h *HostsHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if _, err := policy.SyncHosts(r.Context(), h.db.DB(r.Context()), []string{host.ID}); err != nil {
-		slog.Warn("create host: could not write the policy's integrations as pending config", "host_id", host.ID, "error", err)
+	override, err := policy.SettleNewHost(r.Context(), h.db.DB(r.Context()), host.ID, start)
+	if err == nil && override != nil {
+		actor, _ := r.Context().Value(middleware.UserIDKey).(string)
+		h.recordAudit(r.Context(), newAuditEntry(r, auditEventHostOverrideSet, actor, "", true, map[string]any{"host_id": host.ID,
+			"settings_before": settingsJSON(nil), "settings_after": settingsJSON(override)}))
+	}
+	if err != nil {
+		slog.Warn("create host: could not give the host its policy's integrations", "host_id", host.ID, "error", err)
 	}
 	if len(req.HostGroupIds) > 0 {
 		h.noteLoops(r, req.HostGroupIds)
@@ -430,6 +450,21 @@ func (h *HostsHandler) Create(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// editHost makes all changes of e or none, and then does what follows from a change of the groups.
+func (h *HostsHandler) editHost(r *http.Request, hostID string, e store.HostEdit) error {
+	if e.GroupIDs == nil {
+		return h.hosts.EditHost(r.Context(), hostID, e, nil)
+	}
+	before := h.vulnFlips.Before(r.Context(), []string{hostID})
+	groups := h.groupsOf(r, []string{hostID})
+	if err := h.hosts.EditHost(r.Context(), hostID, e, h.policyGuard.ForGroups(r, hostsOf(hostID))); err != nil {
+		return err
+	}
+	h.vulnFlips.After(r, before)
+	h.noteLoops(r, append(groups, *e.GroupIDs...))
+	return nil
+}
+
 // UpdateGroups handles PUT /hosts/:hostId/groups.
 func (h *HostsHandler) UpdateGroups(w http.ResponseWriter, r *http.Request) {
 	hostID := chi.URLParam(r, "hostId")
@@ -459,17 +494,13 @@ func (h *HostsHandler) UpdateGroups(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	before := h.vulnFlips.Before(r.Context(), []string{hostID})
-	oldGroups := h.groupsOf(r, []string{hostID})
-	if err := h.hosts.SetHostGroupsChecked(r.Context(), []string{hostID}, groupIds, h.policyGuard.ForGroups(r, hostsOf(hostID))); err != nil {
+	if err := h.editHost(r, hostID, store.HostEdit{GroupIDs: &groupIds}); err != nil {
 		if writePolicyPermissionError(w, err) {
 			return
 		}
 		Error(w, http.StatusInternalServerError, "Failed to update host groups")
 		return
 	}
-	h.vulnFlips.After(r, before)
-	h.noteLoops(r, append(oldGroups, groupIds...))
 
 	host, _ = h.hosts.GetByID(r.Context(), hostID)
 	groups, _ := h.hosts.GetHostGroups(r.Context(), hostID)
@@ -1595,6 +1626,7 @@ func (h *HostsHandler) ToggleIntegration(w http.ResponseWriter, r *http.Request)
 const (
 	applySent          = "sent"
 	applyQueued        = "queued_for_next_check_in"
+	applySending       = "sending"
 	applyNothing       = "nothing_pending"
 	applyFailed        = "failed"
 	queuedOffline      = "offline"
@@ -1857,6 +1889,7 @@ func (h *HostsHandler) deliverRequested(ctx context.Context, apiID, trigger stri
 
 // ApplyPendingConfig handles POST /hosts/:hostId/integrations/apply-pending-config. A connected agent gets
 // the pending config now; for an offline one it is sent when the agent next connects. "delivery" says which.
+// With ?resend_scan_interval=true the agent gets its compliance scan interval also when it was already told it.
 func (h *HostsHandler) ApplyPendingConfig(w http.ResponseWriter, r *http.Request) {
 	hostID := chi.URLParam(r, "hostId")
 	host, err := h.hosts.GetByID(r.Context(), hostID)
@@ -1865,10 +1898,31 @@ func (h *HostsHandler) ApplyPendingConfig(w http.ResponseWriter, r *http.Request
 		Error(w, http.StatusNotFound, "Host not found")
 		return
 	}
+	interval, err := h.scans.Apply(r.Context(), host.ID, host.ApiID, r.URL.Query().Get("resend_scan_interval") == "true")
+	if err != nil {
+		slog.Warn("apply-pending-config: scan interval not sent", "host_id", hostID, "error", err)
+	}
 	outcome, installQueued, busy, err := h.applyPending(r.Context(), host, applyOpts{})
 	actor, _ := r.Context().Value(middleware.UserIDKey).(string)
-	if outcome != applyNothing {
-		h.recordAudit(r.Context(), newAuditEntry(r, auditEventPendingConfigApplied, actor, "", outcome != applyFailed, map[string]any{"host_id": host.ID, "outcome": outcome}))
+	if outcome != applyNothing || interval != applyNothing {
+		h.recordAudit(r.Context(), newAuditEntry(r, auditEventPendingConfigApplied, actor, "", outcome != applyFailed && interval != applyFailed,
+			map[string]any{"host_id": host.ID, "outcome": outcome, "compliance_scan_interval": interval}))
+	}
+	if outcome == applyNothing && interval == applyFailed {
+		Error(w, http.StatusServiceUnavailable, "The compliance scan interval could not be sent to the agent")
+		return
+	}
+	if outcome == applyNothing && interval != applyNothing {
+		message := "The compliance scan interval was sent to the agent"
+		switch interval {
+		case applyQueued:
+			message = "The agent is offline; it gets the compliance scan interval when it next connects"
+		case applySending:
+			message = "The compliance scan interval is already being sent to the agent"
+		}
+		JSON(w, http.StatusOK, map[string]interface{}{"success": true, "message": message, "scannerInstallQueued": false, "delivery": interval,
+			"queued_reason": "", "compliance_scan_interval": interval})
+		return
 	}
 	switch outcome {
 	case applyNothing:
@@ -1890,12 +1944,19 @@ func (h *HostsHandler) ApplyPendingConfig(w http.ResponseWriter, r *http.Request
 			message, queuedReason = "The agent is offline; the configuration will be applied when it next connects", queuedOffline
 		}
 	}
+	if interval == applyFailed {
+		if outcome == applySent {
+			message = "Configuration applied"
+		}
+		message += ". The scan interval could not be sent; try Apply again."
+	}
 	JSON(w, http.StatusOK, map[string]interface{}{
-		"success":              true,
-		"message":              message,
-		"scannerInstallQueued": installQueued,
-		"delivery":             outcome,
-		"queued_reason":        queuedReason,
+		"success":                  true,
+		"message":                  message,
+		"scannerInstallQueued":     installQueued,
+		"delivery":                 outcome,
+		"queued_reason":            queuedReason,
+		"compliance_scan_interval": interval,
 	})
 }
 

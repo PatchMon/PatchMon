@@ -32,6 +32,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/patchstream"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
+	redisconn "github.com/PatchMon/PatchMon/server-source-code/internal/redis"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/sshproxy"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/swagger"
@@ -243,8 +244,15 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	}
 	vulnFlips.UseStore(store.NewPoliciesStore(dbProvider))
 	vulnFlips.UseRegistry(registry)
+	scanIntervals := handler.NewScanIntervals(dbProvider, registry)
+	if queueClient != nil {
+		scanIntervals.WithQueue(queueClient)
+	}
+	vulnFlips.UseScanIntervals(scanIntervals)
+	settingsHandler.WithPolicies(store.NewPoliciesStore(dbProvider), permissionsStore, store.NewAuditLogsStore(dbProvider), vulnFlips)
 	hostsHandler := handler.NewHostsHandler(hostsStore, hostGroupsStore, settingsStore, queueClient, registry, integrationStatusStore, pendingConfigStore, dbProvider, notifyEmit).WithQueueInspector(queueInspector).WithVulnScanFlips(vulnFlips).WithPolicyGuard(policyGuard).WithPolicies(store.NewPoliciesStore(dbProvider)).WithAudit(store.NewAuditLogsStore(dbProvider))
 	hostsHandler.WithDefaultRedis(rdb)
+	hostsHandler.WithScanIntervals(scanIntervals)
 	if queueClient != nil {
 		hostsHandler.WithApplyQueue(queueClient)
 	}
@@ -283,12 +291,13 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	dashboardPrefsHandler := handler.NewDashboardPreferencesHandler(dashboardPrefsStore)
 	dockerHandler := handler.NewDockerHandler(dockerStore, registry)
 	reportStore := store.NewReportStore(dbProvider)
-	integrationsHandler := handler.NewIntegrationsHandler(hostsStore, store.NewDockerStore(dbProvider), integrationStatusStore, dbProvider, notifyEmit, reportStore, store.NewJobHistoryStore(dbProvider)).WithScannerAutoInstall(queueClient, queueInspector)
+	integrationsHandler := handler.NewIntegrationsHandler(hostsStore, store.NewDockerStore(dbProvider), integrationStatusStore, dbProvider, notifyEmit, reportStore, store.NewJobHistoryStore(dbProvider)).WithScannerAutoInstall(queueClient, queueInspector).WithScanIntervals(scanIntervals)
 	complianceStore := store.NewComplianceStore(dbProvider)
 	complianceHandler := handler.NewComplianceHandler(complianceStore, hostsStore, registry, queueClient, queueInspector, integrationStatusStore, cfg.SSGContentDir, notifyEmit, reportStore).WithJobHistory(store.NewJobHistoryStore(dbProvider))
 	autoEnrollmentStore := store.NewAutoEnrollmentStore(dbProvider)
+	securityEvents := handler.NewSecurityEvents(dbProvider, notifyEmit, log)
 	autoEnrollmentHandler := handler.NewAutoEnrollmentHandler(autoEnrollmentStore, hostGroupsStore, hostsStore, settingsStore, registry, log, cfg).WithPolicyGuard(policyGuard).
-		WithCoordinationLoops(loopNotes).WithPermissions(permissionsStore)
+		WithCoordinationLoops(loopNotes).WithPermissions(permissionsStore).WithAudit(auditLogsStore).WithModules(apiModuleReason(lic)).WithSecurityEvents(securityEvents)
 
 	var bootstrapStore *store.BootstrapStore
 	var sshTicketStore *store.SshTicketStore
@@ -305,7 +314,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	if queueInspector != nil {
 		hostRebootsHandler.WithTaskInspector(queueInspector)
 	}
-	installHandler := handler.NewInstallHandler(hostsStore, settingsStore, bootstrapStore, reportStore, log).WithLicense(lic).WithReboots(hostRebootsHandler).WithAudit(store.NewAuditLogsStore(dbProvider)).WithVulnScanFlips(vulnFlips).WithCheckinHook(hostsHandler.DeliverOnCheckin).WithNotifier(notifyEmit, dbProvider)
+	installHandler := handler.NewInstallHandler(hostsStore, settingsStore, bootstrapStore, reportStore, log).WithLicense(lic).WithReboots(hostRebootsHandler).WithAudit(store.NewAuditLogsStore(dbProvider)).WithVulnScanFlips(vulnFlips).WithCheckinHook(hostsHandler.DeliverOnCheckin).WithNotifier(notifyEmit, dbProvider).WithScanIntervals(scanIntervals)
 	hypervisorsStore := store.NewHypervisorsStore(dbProvider)
 	hypervisorMatcher := handler.NewHypervisorMatcher(hypervisorsStore, queueClient, redisResolver)
 	installHandler.WithHypervisorLinks(hypervisorsStore, hypervisorMatcher)
@@ -349,8 +358,8 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	var agentWsHandler *handler.AgentWSHandler
 	agentOpts := []handler.AgentWSHandlerOption{
 		handler.WithCurrentContext(poolCache.Current),
-		handler.WithOnAgentDisconnect(handler.NewAgentDisconnectHandler(dbProvider, hostsStore, patchRunsStore, registry, notifyEmit, log)),
-		handler.WithOnAgentConnect(handler.ChainOnAgentConnect(handler.NewAgentConnectHandler(dbProvider, queueClient, queueInspector, integrationStatusStore, notifyEmit, log), vulnFlips.Reconnected, hostsHandler.DeliverOnReconnect, hostRebootsHandler.DeliverOnReconnect)),
+		handler.WithOnAgentDisconnect(handler.ChainOnAgentDisconnect(scanIntervals.Disconnected, handler.NewAgentDisconnectHandler(dbProvider, hostsStore, patchRunsStore, registry, notifyEmit, log))),
+		handler.WithOnAgentConnect(handler.ChainOnAgentConnect(handler.NewAgentConnectHandler(dbProvider, queueClient, queueInspector, integrationStatusStore, notifyEmit, log), vulnFlips.Reconnected, scanIntervals.Connected, hostsHandler.DeliverOnReconnect, hostRebootsHandler.DeliverOnReconnect)),
 	}
 	if sshTicketStore != nil {
 		sshTerminalWSHandler = handler.NewSshTerminalWSHandler(
@@ -411,6 +420,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	calendarHandler := handler.NewCalendarHandler(calendarStore, usersStore, permissionsStore, settingsStore, auditLogsStore, lic, cfg, log).WithRebuild(calendarRebuild)
 
 	r.Get("/health", healthHandler(db, rdb))
+	serverStatusHandler := handler.NewServerStatusHandler(cfg, db, rdb, settingsStore)
 
 	var mcp *mcpserver.Server
 	if cfg.MCPEnabled {
@@ -424,6 +434,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	}
 	if mcp != nil {
 		mcp.SetPatchExecutor(patchingHandler)
+		mcp.SetEvents(securityEvents)
 		mcp.SetPatchExplainer(handler.NewPatchExplainer(dbProvider, patchingHandler))
 		mcp.SetPolicies(policyResolver)
 		if registry != nil {
@@ -590,19 +601,27 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 
 		// Scoped API (Basic Auth with auto_enrollment_tokens, integration_type "api")
 		r.Route("/api", func(r chi.Router) {
-			r.Use(middleware.ApiAuth(autoEnrollmentStore, log))
+			r.Use(middleware.ApiAuth(autoEnrollmentStore, redisResolver, log))
 			r.Use(calendarRebuild.AfterWrite)
-			r.With(middleware.RequireApiScope("host", "get")).Get("/hosts", apiHostsHandler.ListHosts)
-			r.With(middleware.RequireApiScope("host", "get")).Get("/hosts/{id}/stats", apiHostsHandler.GetHostStats)
-			r.With(middleware.RequireApiScope("host", "get")).Get("/hosts/{id}/info", apiHostsHandler.GetHostInfo)
-			r.With(middleware.RequireApiScope("host", "get")).Get("/hosts/{id}/network", apiHostsHandler.GetHostNetwork)
-			r.With(middleware.RequireApiScope("host", "get")).Get("/hosts/{id}/system", apiHostsHandler.GetHostSystem)
-			r.With(middleware.RequireApiScope("host", "get")).Get("/hosts/{id}/packages", apiHostsHandler.GetHostPackages)
-			r.With(middleware.RequireApiScope("host", "get")).Get("/hosts/{id}/package_reports", apiHostsHandler.GetHostPackageReports)
-			r.With(middleware.RequireApiScope("host", "get")).Get("/hosts/{id}/agent_queue", apiHostsHandler.GetHostAgentQueue)
-			r.With(middleware.RequireApiScope("host", "get")).Get("/hosts/{id}/notes", apiHostsHandler.GetHostNotes)
-			r.With(middleware.RequireApiScope("host", "get")).Get("/hosts/{id}/integrations", apiHostsHandler.GetHostIntegrations)
-			r.With(middleware.RequireApiScope("host", "delete")).Delete("/hosts/{id}", apiHostsHandler.DeleteHost)
+			r.Use(jsonlimit.Answer)
+			r.Use(small)
+			api := middleware.NewApiRoutes(r, dbProvider, redisResolver, usersStore, permissionsStore, auditLogsStore, clientscope.Installed())
+			reads := handler.NewAPIReadsHandler(dbProvider)
+			mountAPIRoutes(api, apiHandlers{
+				hosts: apiHostsHandler.WithScopeCheck(api.Refused), reads: reads, workingHost: workingHost,
+				writes:   handler.NewAPIWritesHandler(reads, hostsHandler, hostGroupsHandler, complianceHandler, alertsHandler, dockerHandler, patchingHandler, hostRebootsHandler, usersStore, api.May),
+				policies: policiesHandler,
+			})
+			for _, m := range moduleRoutes {
+				if m.API == nil {
+					continue
+				}
+				gated := api
+				if lic != nil {
+					gated = api.Behind(lic.RequireModule(m.APIModule))
+				}
+				m.API(gated, modDeps)
+			}
 		})
 
 		// GetHomepage widget API (Basic Auth with auto_enrollment_tokens, integration_type "gethomepage")
@@ -639,6 +658,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 				r.Use(middleware.RequirePermission("can_manage_license", permissionsStore))
 				r.Get("/status", licenseHandler.Status)
 				r.Get("/request-file", licenseHandler.RequestFile)
+				r.With(middleware.RateLimitPerContext(redisResolver, "license-reach", 120, time.Hour)).Get("/reach", licenseHandler.Reach)
 				r.With(middleware.RateLimitPerContext(redisResolver, "license-activate", 10, time.Hour)).Post("/activate", licenseHandler.Activate)
 				r.With(middleware.RateLimitPerContext(redisResolver, "license-claim", 10, time.Hour)).Post("/claim", licenseHandler.RedeemClaim)
 				r.With(middleware.RateLimitPerContext(redisResolver, "license-claim-inspect", 20, time.Hour)).Post("/claim/inspect", licenseHandler.InspectClaim)
@@ -712,6 +732,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Post("/metrics/send-now", metricsHandler.SendNow)
 			r.Get("/version/current", settingsHandler.VersionCurrent(cfg.Version))
 			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Get("/version/check-updates", settingsHandler.VersionCheckUpdates(cfg.Version))
+			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Get("/server/status", serverStatusHandler.Get)
 			r.Get("/ai/status", settingsHandler.AIStatus)
 			r.Get("/ai/providers", aiHandler.GetProviders)
 			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Get("/ai/settings", aiHandler.GetSettings)
@@ -894,6 +915,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 			r.With(viewPolicies).Get("/policies/upgrade-notes/groups", policiesHandler.ListUpgradeNoteGroups)
 			r.With(viewPolicies).Get("/policies/upgrade-notes/hosts", policiesHandler.ListUpgradeNoteHosts)
 			r.With(viewPolicies).Get("/policies/upgrade-notes.csv", policiesHandler.ExportUpgradeNotes)
+			r.With(viewPolicies).Get("/policies/new-host", policiesHandler.NewHost)
 			r.With(managePolicies).Post("/policies/upgrade-notes/acknowledge", policiesHandler.AcknowledgeUpgradeNotes)
 			r.With(viewPolicies).Get("/policies/{policyId}", policiesHandler.Get)
 			r.With(managePolicies).Put("/policies/{policyId}", policiesHandler.Update)
@@ -1008,6 +1030,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 			r.With(middleware.RequirePermission("can_manage_docker", permissionsStore), middleware.RateLimitPerContext(redisResolver, "docker-image-checks-run", 6, time.Minute)).Post("/docker/image-checks/run", dockerHandler.RunImageChecks)
 
 			// Auto-enrollment tokens
+			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Get("/auto-enrollment/scopes", autoEnrollmentHandler.Scopes)
 			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Get("/auto-enrollment/tokens", autoEnrollmentHandler.List)
 			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Post("/auto-enrollment/tokens", autoEnrollmentHandler.Create)
 			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Get("/auto-enrollment/tokens/{tokenId}", autoEnrollmentHandler.GetByID)
@@ -1034,7 +1057,7 @@ func healthHandler(db *database.DB, rdb *redisclient.Client) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		dbOK := db.Health(ctx) == nil
-		redisOK := rdb != nil && rdb.Ping(ctx).Err() == nil
+		redisOK := rdb != nil && redisAnswers(ctx, rdb)
 
 		allHealthy := dbOK && redisOK
 
@@ -1061,6 +1084,14 @@ func healthHandler(db *database.DB, rdb *redisclient.Client) http.HandlerFunc {
 			_, _ = w.Write([]byte("unhealthy"))
 		}
 	}
+}
+
+const healthRedisTimeout = 5 * time.Second
+
+func redisAnswers(ctx context.Context, rdb *redisclient.Client) bool {
+	ctx, cancel, rdb := redisconn.Within(ctx, rdb, healthRedisTimeout)
+	defer cancel()
+	return rdb.Ping(ctx).Err() == nil
 }
 
 func boolStatus(ok bool) string {

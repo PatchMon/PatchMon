@@ -955,10 +955,11 @@ const maxLoginIdentifierBytes = 254
 
 // truncateForLog bounds unauthenticated input before it reaches the log.
 func truncateForLog(s string, max int) string {
-	if len(s) <= max {
-		return s
+	end := ""
+	if len(s) > max {
+		s, end = s[:max], "..."
 	}
-	return strings.ToValidUTF8(s[:max], "") + "..."
+	return strings.ReplaceAll(strings.ToValidUTF8(s, ""), "\x00", "") + end
 }
 
 // pendingAuthEvents bounds the background goroutines sign-in events can hold,

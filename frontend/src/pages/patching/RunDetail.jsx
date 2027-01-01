@@ -28,7 +28,9 @@ import { PatchRunStatusBadge } from "../../components/PatchRunStatusBadge";
 import ApprovalReviewCard from "../../components/patching/ApprovalReviewCard";
 import DeclineRunModal from "../../components/patching/DeclineRunModal";
 import FailureCausePanel from "../../components/patching/FailureCausePanel";
+import PatchAllLeftOut from "../../components/patching/PatchAllLeftOut";
 import RemovedPackagesNotice from "../../components/patching/RemovedPackagesNotice";
+import RunApiCredential from "../../components/patching/RunApiCredential";
 import RunItemsCard from "../../components/patching/RunItemsCard";
 import RunOutcomeCard from "../../components/patching/RunOutcomeCard";
 import RunSteps from "../../components/patching/RunSteps";
@@ -47,6 +49,7 @@ import {
 } from "../../utils/hypervisorText";
 import { failedToLoad } from "../../utils/loadErrors";
 import { offerImmediate } from "../../utils/offerImmediate";
+import { leftOutLines } from "../../utils/patchAllLeftOut";
 import { patchingAPI } from "../../utils/patchingApi";
 import {
 	hasExtraDependencies,
@@ -55,6 +58,7 @@ import {
 	splitOverwrittenLines,
 	TERMINAL_STATUSES,
 } from "../../utils/patchRun";
+import { formatPlannedTime } from "../../utils/plannedTime";
 import { rebootAPI } from "../../utils/rebootApi";
 import {
 	canRetryRun,
@@ -64,11 +68,13 @@ import {
 } from "../../utils/runOutcome";
 import {
 	isPreparing,
+	isUsedDryRun,
 	RUN_REBOOT_LOOKUP_LIMIT,
 	restartNeedsLookup,
 	restartStillMoving,
 	restartVerdictPending,
 	runRebootFor,
+	USED_DRY_RUN,
 } from "../../utils/runPhases";
 import { RESTART_REQUIRED_BANNER } from "../../utils/windowsPatching";
 
@@ -461,6 +467,9 @@ const RunDetail = () => {
 	const policyDetail = (() => {
 		const snap = run.policy_snapshot;
 		if (!snap) return null;
+		if (run.dry_run) return "A dry run starts immediately";
+		if (snap.started_at_once)
+			return "Started immediately, without the policy's start time";
 		const type = snap.patch_delay_type;
 		if (type === "immediate") return "Runs immediately on trigger";
 		if (type === "delayed" && snap.delay_minutes != null)
@@ -700,6 +709,7 @@ const RunDetail = () => {
 									<span className="break-words">
 										{run.triggered_by_username || "-"}
 									</span>
+									<RunApiCredential run={run} />
 								</SummaryRow>
 								<SummaryRow label="Approved by" icon={User}>
 									<span className="break-words">
@@ -744,9 +754,20 @@ const RunDetail = () => {
 							{(run.status === "queued" || run.status === "scheduled") &&
 								run.scheduled_at && (
 									<SummaryRow label="Scheduled for">
-										{formatDate(run.scheduled_at)}
+										{formatPlannedTime(run.scheduled_at)}
 									</SummaryRow>
 								)}
+
+							{isUsedDryRun(run) && run.used_by_run_id && (
+								<SummaryRow label={USED_DRY_RUN} icon={Shield}>
+									<Link
+										to={`/patching/runs/${run.used_by_run_id}`}
+										className="text-primary-600 dark:text-primary-400 hover:underline"
+									>
+										View the patch run
+									</Link>
+								</SummaryRow>
+							)}
 
 							{/* Link to related run (validation ↔ patch) */}
 							{run.validation_run_id && (
@@ -849,7 +870,9 @@ const RunDetail = () => {
 					)}
 
 					{/* Error panel (§16.1) */}
-					{failure && <FailureCausePanel run={run} />}
+					{failure && failure.cause !== "cancelled" && (
+						<FailureCausePanel run={run} />
+					)}
 
 					{notice?.tone === "error" && !failure && (
 						<div className="bg-danger-50 border border-danger-200 rounded-md p-4 dark:bg-danger-900/30 dark:border-danger-700">
@@ -902,6 +925,19 @@ const RunDetail = () => {
 					<RemovedPackagesNotice run={run} />
 
 					<RunItemsCard items={run.items} />
+
+					{leftOutLines(run.patch_all_left_out).length > 0 && (
+						<div className="card p-4">
+							<h3 className="text-sm font-medium text-secondary-900 dark:text-white mb-1">
+								Not part of Patch all, waiting on this host now
+							</h3>
+							<PatchAllLeftOut
+								leftOut={run.patch_all_left_out}
+								hostId={run.host_id}
+								canChoose={canManage && Boolean(auth?.canViewPackages?.())}
+							/>
+						</div>
+					)}
 
 					{/* Shell output (§3.4 content card + terminal chrome) */}
 					<div className="card p-4 sm:p-6 flex flex-col">

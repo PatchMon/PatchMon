@@ -1,7 +1,7 @@
 -- patch_runs
 -- name: CreatePatchRun :exec
-INSERT INTO patch_runs (id, host_id, job_id, patch_type, package_name, package_names, status, shell_output, triggered_by_user_id, dry_run, scheduled_at, policy_id, policy_name, policy_snapshot, validation_run_id, approved_by_user_id, windows_include_updates, windows_include_apps, macos_scope, reboot_policy, batch_id, dispatch_deadline, run_options, package_versions, approval_required_by_policy, requested_by_user_id_snapshot, requested_by_username_snapshot, actions, created_at, updated_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, (SELECT username FROM users WHERE id = $26), $27, NOW(), NOW());
+INSERT INTO patch_runs (id, host_id, job_id, patch_type, package_name, package_names, status, shell_output, triggered_by_user_id, dry_run, scheduled_at, policy_id, policy_name, policy_snapshot, validation_run_id, approved_by_user_id, windows_include_updates, windows_include_apps, macos_scope, reboot_policy, batch_id, dispatch_deadline, run_options, package_versions, approval_required_by_policy, requested_by_user_id_snapshot, requested_by_username_snapshot, actions, api_credential_id, api_credential_name, created_at, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, (SELECT username FROM users WHERE id = $26), $27, $28, $29, NOW(), NOW());
 
 -- name: UpdatePatchRunValidated :execrows
 -- Agent streams progress chunks during the run, then sends the final authoritative
@@ -17,6 +17,43 @@ WHERE id = sqlc.arg('id') AND dry_run
 -- only one of them updates a row here, and the loser must be told so rather
 -- than going on to create a second patch run and enqueue a second task.
 UPDATE patch_runs SET status = 'approved', approved_by_user_id = $2, updated_at = NOW() WHERE id = $1 AND status IN ('validated', 'pending_validation', 'pending_approval');
+
+-- name: UseValidatedDryRun :execrows
+-- A dry run that a host policy or rollout made belongs to that policy's own run.
+UPDATE patch_runs SET status = 'approved', policy_snapshot = COALESCE(policy_snapshot, '{}'::jsonb) || '{"used_without_approval": true}', updated_at = NOW()
+WHERE id = sqlc.arg('id') AND host_id = sqlc.arg('host_id') AND dry_run AND status = 'validated'
+  AND (policy_snapshot ->> 'source') IS DISTINCT FROM 'policy';
+
+-- name: GiveBackDryRun :exec
+UPDATE patch_runs SET status = 'validated', policy_snapshot = policy_snapshot - 'used_without_approval', updated_at = NOW()
+WHERE id = $1 AND dry_run AND status = 'approved' AND policy_snapshot ? 'used_without_approval';
+
+-- name: ListApprovedDryRuns :many
+SELECT d.id, COALESCE(d.policy_snapshot ? 'used_without_approval', FALSE)::boolean AS without_approval,
+    COALESCE((SELECT r.id FROM patch_runs r WHERE r.validation_run_id = d.id ORDER BY r.created_at DESC, r.id DESC LIMIT 1), '')::text AS used_by_run_id
+FROM patch_runs d
+WHERE d.id = ANY(sqlc.arg('ids')::text[]) AND d.dry_run AND d.status = 'approved';
+
+-- name: GetWaitingRunOfCredential :one
+-- A run that somebody approved is that person's. One with phase 'pre' has not been sent to the host yet.
+SELECT host_id, api_credential_id, api_credential_name, dry_run, reboot_policy FROM patch_runs
+WHERE id = $1 AND api_credential_id IS NOT NULL AND approved_by_user_id IS NULL
+  AND (status IN ('queued', 'scheduled', 'pending_validation') OR (status = 'running' AND phase = 'pre'));
+
+-- name: CancelWaitingRunOfCredential :execrows
+UPDATE patch_runs SET status = 'cancelled', error_message = sqlc.arg('reason')::text, completed_at = NOW(), updated_at = NOW()
+WHERE id = sqlc.arg('id') AND approved_by_user_id IS NULL
+  AND (status IN ('queued', 'scheduled', 'pending_validation') OR (status = 'running' AND phase = 'pre'));
+
+-- name: GetCredentialStanding :one
+SELECT t.is_active, t.expires_at, t.scopes,
+    u.id AS owner_id, u.is_active AS owner_active, u.role AS owner_role, to_jsonb(p) AS owner_permissions,
+    (t.allowed_host_group_ids IS NULL OR EXISTS (SELECT 1 FROM host_group_memberships m
+        WHERE m.host_id = sqlc.arg('host_id') AND m.host_group_id = ANY(t.allowed_host_group_ids)))::boolean AS reaches_host
+FROM auto_enrollment_tokens t
+LEFT JOIN users u ON u.id = t.created_by_user_id
+LEFT JOIN role_permissions p ON p.role = u.role
+WHERE t.id = sqlc.arg('id');
 
 -- name: SetPatchRunPolicySnapshot :exec
 UPDATE patch_runs SET policy_id = $2, policy_name = $3, policy_snapshot = $4, updated_at = NOW() WHERE id = $1;
@@ -71,6 +108,7 @@ SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_
     pr.windows_include_apps, pr.macos_scope, pr.reboot_policy, pr.batch_id, pr.dispatch_deadline, pr.run_options, pr.package_versions,
     pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.requested_by_username_snapshot, pr.failure_cause, pr.failure_evidence,
     pr.declined_by_user_id, pr.declined_at, pr.decline_reason, pr.retried_as_run_id, pr.agent_end_pending, pr.actions, pr.phase,
+    pr.api_credential_id, pr.api_credential_name,
     h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, h.package_manager AS host_package_manager, u.username AS triggered_by_username, au.username AS approved_by_username, du.username AS declined_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
@@ -224,7 +262,7 @@ SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_
     (CASE WHEN jsonb_typeof(pr.packages_affected) = 'array' THEN jsonb_array_length(pr.packages_affected) ELSE 0 END)::int AS packages_affected_count,
     pr.validation_run_id, pr.created_at, pr.updated_at, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.dispatch_deadline,
     pr.reboot_policy, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
-    pr.agent_end_pending,
+    pr.agent_end_pending, pr.api_credential_id, pr.api_credential_name,
     h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
@@ -248,7 +286,7 @@ SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_
     (CASE WHEN jsonb_typeof(pr.packages_affected) = 'array' THEN jsonb_array_length(pr.packages_affected) ELSE 0 END)::int AS packages_affected_count,
     pr.validation_run_id, pr.created_at, pr.updated_at, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.dispatch_deadline,
     pr.reboot_policy, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
-    pr.agent_end_pending,
+    pr.agent_end_pending, pr.api_credential_id, pr.api_credential_name,
     h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
@@ -272,7 +310,7 @@ SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_
     (CASE WHEN jsonb_typeof(pr.packages_affected) = 'array' THEN jsonb_array_length(pr.packages_affected) ELSE 0 END)::int AS packages_affected_count,
     pr.validation_run_id, pr.created_at, pr.updated_at, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.dispatch_deadline,
     pr.reboot_policy, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
-    pr.agent_end_pending,
+    pr.agent_end_pending, pr.api_credential_id, pr.api_credential_name,
     h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
@@ -296,7 +334,7 @@ SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_
     (CASE WHEN jsonb_typeof(pr.packages_affected) = 'array' THEN jsonb_array_length(pr.packages_affected) ELSE 0 END)::int AS packages_affected_count,
     pr.validation_run_id, pr.created_at, pr.updated_at, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.dispatch_deadline,
     pr.reboot_policy, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
-    pr.agent_end_pending,
+    pr.agent_end_pending, pr.api_credential_id, pr.api_credential_name,
     h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
@@ -320,7 +358,7 @@ SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_
     (CASE WHEN jsonb_typeof(pr.packages_affected) = 'array' THEN jsonb_array_length(pr.packages_affected) ELSE 0 END)::int AS packages_affected_count,
     pr.validation_run_id, pr.created_at, pr.updated_at, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.dispatch_deadline,
     pr.reboot_policy, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
-    pr.agent_end_pending,
+    pr.agent_end_pending, pr.api_credential_id, pr.api_credential_name,
     h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
@@ -344,7 +382,7 @@ SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_
     (CASE WHEN jsonb_typeof(pr.packages_affected) = 'array' THEN jsonb_array_length(pr.packages_affected) ELSE 0 END)::int AS packages_affected_count,
     pr.validation_run_id, pr.created_at, pr.updated_at, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.dispatch_deadline,
     pr.reboot_policy, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
-    pr.agent_end_pending,
+    pr.agent_end_pending, pr.api_credential_id, pr.api_credential_name,
     h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
@@ -368,7 +406,7 @@ SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_
     (CASE WHEN jsonb_typeof(pr.packages_affected) = 'array' THEN jsonb_array_length(pr.packages_affected) ELSE 0 END)::int AS packages_affected_count,
     pr.validation_run_id, pr.created_at, pr.updated_at, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.dispatch_deadline,
     pr.reboot_policy, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
-    pr.agent_end_pending,
+    pr.agent_end_pending, pr.api_credential_id, pr.api_credential_name,
     h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
@@ -392,7 +430,7 @@ SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_
     (CASE WHEN jsonb_typeof(pr.packages_affected) = 'array' THEN jsonb_array_length(pr.packages_affected) ELSE 0 END)::int AS packages_affected_count,
     pr.validation_run_id, pr.created_at, pr.updated_at, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.dispatch_deadline,
     pr.reboot_policy, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
-    pr.agent_end_pending,
+    pr.agent_end_pending, pr.api_credential_id, pr.api_credential_name,
     h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
@@ -458,7 +496,7 @@ SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_
     (CASE WHEN jsonb_typeof(pr.packages_affected) = 'array' THEN jsonb_array_length(pr.packages_affected) ELSE 0 END)::int AS packages_affected_count,
     pr.validation_run_id, pr.created_at, pr.updated_at, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.dispatch_deadline,
     pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
-    pr.agent_end_pending,
+    pr.agent_end_pending, pr.api_credential_id, pr.api_credential_name,
     h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
@@ -520,7 +558,7 @@ SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_
     (CASE WHEN jsonb_typeof(pr.packages_affected) = 'array' THEN jsonb_array_length(pr.packages_affected) ELSE 0 END)::int AS packages_affected_count,
     pr.validation_run_id, pr.created_at, pr.updated_at, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.dispatch_deadline,
     pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
-    pr.agent_end_pending,
+    pr.agent_end_pending, pr.api_credential_id, pr.api_credential_name,
     h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id

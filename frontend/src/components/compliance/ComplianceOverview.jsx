@@ -38,6 +38,7 @@ import {
 import { scanWaitsForHost } from "../../utils/complianceStatus";
 import ErrorPanel from "../ErrorPanel";
 import PageHeader, { HeaderIconButton } from "../layout/PageHeader";
+import RunApiCredential from "../patching/RunApiCredential";
 import ComplianceCoverageNote from "./ComplianceCoverageNote";
 import ComplianceStats from "./ComplianceStats";
 import {
@@ -319,6 +320,11 @@ const ComplianceOverview = () => {
 										{scanWaitsForHost(scan) ? ", waiting for the host" : ""}
 									</span>
 								</div>
+								<RunApiCredential
+									run={scan}
+									colour="text-white"
+									className="mt-2"
+								/>
 							</Link>
 						))}
 					</div>

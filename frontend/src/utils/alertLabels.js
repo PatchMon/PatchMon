@@ -68,6 +68,8 @@ export const EVENT_TYPE_OPTIONS = [
 	{ value: "user_created", label: "User created" },
 	{ value: "user_role_changed", label: "User role changed" },
 	{ value: "user_tfa_disabled", label: "2FA disabled" },
+	{ value: "api_credential_created", label: "API credential created" },
+	{ value: "mcp_client_added", label: "MCP client added" },
 ];
 
 const EVENT_TYPE_LABELS = Object.fromEntries(

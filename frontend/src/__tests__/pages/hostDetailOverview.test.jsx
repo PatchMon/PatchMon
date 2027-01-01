@@ -12,7 +12,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConfirmProvider } from "../../contexts/ConfirmContext";
 import { ToastProvider } from "../../contexts/ToastContext";
 import HostDetail from "../../pages/HostDetail";
-import { adminHostsAPI, alertsAPI, dashboardAPI } from "../../utils/api";
+import {
+	adminHostsAPI,
+	alertsAPI,
+	dashboardAPI,
+	formatDate,
+	setGlobalTimezone,
+} from "../../utils/api";
 import { complianceAPI } from "../../utils/complianceApi";
 import { patchingAPI } from "../../utils/patchingApi";
 import { DESKTOP_WIDTH, MOBILE_WIDTH, setViewport } from "../viewport";
@@ -273,6 +279,49 @@ beforeEach(() => {
 
 afterEach(() => vi.unstubAllGlobals());
 
+describe("the Patch all button in the header", () => {
+	const SECURITY_LEFT =
+		"Patch all installs none of the waiting updates; 1 is a security update. Choose it with Patch selected.";
+	const openWithLeftOut = (security_updates) => {
+		dashboardAPI.getHostDetail.mockResolvedValue({
+			data: {
+				...host,
+				os_type: "Windows 11",
+				stats: { ...host.stats, outdated_packages: 1, security_updates },
+				patch_all: { updates: 0, apps: 0, left_out: { optional: 1 } },
+			},
+		});
+		return renderAt();
+	};
+
+	it.each([
+		[0, "This host is up to date with Patch all."],
+		[1, SECURITY_LEFT],
+	])("stays on and says what is left, %i security updates", async (n, text) => {
+		const sentence = await openWithLeftOut(n);
+		const button = await screen.findByRole("button", {
+			name: `Patch all: ${text}`,
+		});
+		expect(button).toBeEnabled();
+		if (n > 0) expect(sentence).toHaveTextContent(SECURITY_LEFT);
+	});
+
+	it("does not call the host up to date while its agent is offline", async () => {
+		fetch.mockResolvedValue({
+			ok: true,
+			json: () => Promise.resolve({ data: { connected: false } }),
+		});
+		const sentence = await openWithLeftOut(0);
+		expect(
+			await screen.findByRole("button", {
+				name: "Patch all: Agent must be connected to patch",
+			}),
+		).toBeDisabled();
+		await waitFor(() => expect(sentence).toHaveTextContent(/offline/));
+		expect(sentence).not.toHaveTextContent(/up to date/);
+	});
+});
+
 describe("Host page tabs", () => {
 	it("lists the tabs in order and opens on Overview", async () => {
 		await renderAt();
@@ -464,6 +513,31 @@ describe("Host page Overview", () => {
 			await within(compliance).findByText("12 passed, 3 failed"),
 		).toBeInTheDocument();
 		expect(within(compliance).getByText("On demand only")).toBeInTheDocument();
+	});
+
+	it("shows the dates in the organisation's time zone", async () => {
+		setGlobalTimezone("Asia/Tokyo");
+		try {
+			await renderAt();
+			const inTokyo = formatDate("2026-12-30T10:00:00Z", "Asia/Tokyo");
+			expect(inTokyo).toMatch(/0?7:00:00|19:00:00/);
+			for (const name of ["Recent patch runs", "Compliance"])
+				expect(
+					await within(await card(name)).findByText(inTokyo),
+				).toBeInTheDocument();
+		} finally {
+			setGlobalTimezone(null);
+		}
+	});
+
+	it("keeps the notes low until somebody opens them", async () => {
+		await renderAt();
+		const box = within(await card("Notes")).getByRole("textbox");
+		expect(box).toHaveClass("lg:min-h-[3.75rem]");
+		fireEvent.focus(box);
+		expect(box).not.toHaveClass("lg:min-h-[3.75rem]");
+		fireEvent.blur(box);
+		expect(box).not.toHaveClass("lg:min-h-[3.75rem]");
 	});
 
 	it("saves the notes", async () => {

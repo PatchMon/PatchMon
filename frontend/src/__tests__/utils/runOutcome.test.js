@@ -449,4 +449,43 @@ describe("retry and summary", () => {
 		expect(text).toContain("Run: https://pm.example/patching/runs/r1");
 		expect(text).not.toMatch(/—/);
 	});
+
+	it("says that a dry run was used when nobody approved it", () => {
+		const used = {
+			status: "approved",
+			dry_run: true,
+			used_without_approval: true,
+			hosts: { friendly_name: "web-1" },
+		};
+		expect(runOutcome(used).headline).toBe("Used for a patch run on web-1.");
+		expect(runSummaryText(used)).toContain("Status: Used for a patch run");
+		expect(runOutcome({ ...used, dry_run: false }).headline).toMatch(
+			/^Approved/,
+		);
+	});
+});
+
+describe("approval of a run that a credential started", () => {
+	const run = {
+		status: "pending_approval",
+		patch_type: "patch_all",
+		hosts: { friendly_name: "web-1" },
+		triggered_by_username: "alice",
+		api_credential_name: "Nightly job",
+	};
+
+	it("names the credential and its owner", () => {
+		expect(approvalReview(run, "bob")).toContain(
+			"Started by API credential Nightly job of alice.",
+		);
+		expect(approvalReview({ ...run, triggered_by_username: null })).toContain(
+			"Started by API credential Nightly job.",
+		);
+	});
+
+	it("says nothing of a credential for a run without one", () => {
+		expect(
+			approvalReview({ ...run, api_credential_name: null }).join(" "),
+		).not.toContain("API credential");
+	});
 });

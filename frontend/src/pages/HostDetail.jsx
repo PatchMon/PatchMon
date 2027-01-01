@@ -66,7 +66,6 @@ import HostPolicyTab from "../components/host/HostPolicyTab";
 import HostRebootCard from "../components/host/HostRebootCard";
 import HostRunsCard from "../components/host/HostRunsCard";
 import HostStatusSentence from "../components/host/HostStatusSentence";
-import HypervisorCard from "../components/host/HypervisorCard";
 import InstallWarningBanner from "../components/host/InstallWarningBanner";
 import ReadOnlyHostBanner from "../components/host/ReadOnlyHostBanner";
 import ReportRejectedBanner from "../components/host/ReportRejectedBanner";
@@ -76,6 +75,7 @@ import PageHeader, { HeaderTabs } from "../components/layout/PageHeader";
 import { PackageListDisplay } from "../components/PackageListDisplay";
 import { PatchRunStatusBadge } from "../components/PatchRunStatusBadge";
 import PatchWizard from "../components/PatchWizard";
+import RunApiCredential from "../components/patching/RunApiCredential";
 import LatestRebootStatus from "../components/reboot/LatestRebootStatus";
 import RebootHostsModal from "../components/reboot/RebootHostsModal";
 import SshTerminal from "../components/SshTerminal";
@@ -94,7 +94,10 @@ import { useHostDetailTab } from "../hooks/useHostDetailTab";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import { useReadinessNotice } from "../hooks/useReadinessNotice";
 import { useTick } from "../hooks/useTick";
-import { hostFilterOptionsQuery } from "../queries/pageQueries";
+import {
+	hostFilterOptionsQuery,
+	publicSettingsQuery,
+} from "../queries/pageQueries";
 import {
 	adminHostsAPI,
 	alertsAPI,
@@ -130,6 +133,7 @@ import {
 	loadState,
 	nullWhenMissing,
 } from "../utils/loadErrors";
+import { patchAllHint } from "../utils/patchAllLeftOut";
 import { patchingAPI, patchRunsToast } from "../utils/patchingApi";
 import {
 	APPLY_DELIVERY,
@@ -268,6 +272,7 @@ const HostDetail = () => {
 		canManageCompliance,
 		canManageHosts,
 		canManagePatching,
+		canViewPackages,
 		canManagePolicies,
 		canRebootHosts,
 		canUseRemoteAccess,
@@ -435,29 +440,7 @@ const HostDetail = () => {
 		}
 	}, [openGuestsOnMobile]);
 
-	// Fetch global settings to check if auto-update master toggle is enabled
-	// Try public endpoint first (works for all users), fallback to full settings if user has permissions
-	const { data: settings } = useQuery({
-		queryKey: ["settings", "public"],
-		queryFn: async () => {
-			try {
-				// Try public endpoint first (available to all authenticated users)
-				return await settingsAPI.getPublic().then((res) => res.data);
-			} catch (error) {
-				// If public endpoint fails, try full settings (requires can_manage_settings)
-				if (error.response?.status === 403 || error.response?.status === 401) {
-					try {
-						return await settingsAPI.get().then((res) => res.data);
-					} catch (_e) {
-						// If both fail, return minimal default
-						return { auto_update: false, alerts_enabled: true };
-					}
-				}
-				// For other errors, return minimal default
-				return { auto_update: false, alerts_enabled: true };
-			}
-		},
-	});
+	const { data: settings } = useQuery(publicSettingsQuery);
 
 	// WebSocket connection status using polling (secure - uses httpOnly cookies)
 	const [wsStatus, setWsStatus] = useState(null);
@@ -541,17 +524,23 @@ const HostDetail = () => {
 	const isFreeBSDHost = hostIsFreeBSD(host);
 	const showSELinux = showsSELinuxStatus(host);
 	const nothingToPatch = host?.stats?.outdated_packages === 0;
+	const patchAllNote = patchAllHint(
+		host?.patch_all,
+		host?.stats?.security_updates,
+	);
 	const patchAllTitle = nothingToPatch
 		? "Nothing to patch"
 		: !wsStatus?.connected
 			? "Agent must be connected to patch"
-			: isWindowsHost
-				? "Install pending Windows updates and winget app upgrades on this host"
-				: isFreeBSDHost
-					? "Run pkg updates on this host"
-					: isMacOSHost(host)
-						? MACOS_PATCH_ALL_TITLE
-						: "Run system package updates on this host";
+			: patchAllNote
+				? patchAllNote
+				: isWindowsHost
+					? "Install pending Windows updates and winget app upgrades on this host"
+					: isFreeBSDHost
+						? "Run pkg updates on this host"
+						: isMacOSHost(host)
+							? MACOS_PATCH_ALL_TITLE
+							: "Run system package updates on this host";
 
 	const deleteHostMutation = useMutation({
 		mutationFn: (hostId) => adminHostsAPI.delete(hostId),
@@ -1798,6 +1787,11 @@ const HostDetail = () => {
 			});
 	};
 
+	const openGuests = () => {
+		handleTabChange("guests");
+		mobileGuestsRef.current?.scrollIntoView?.({ block: "start" });
+	};
+
 	const networkSection = (
 		<HostNetworkSection
 			host={host}
@@ -1821,7 +1815,7 @@ const HostDetail = () => {
 	const notesFillRow = complianceOn !== showAlertsCard;
 
 	const overview = (
-		<div className="grid grid-cols-1 lg:grid-cols-6 gap-4 pb-4">
+		<div className="grid grid-cols-1 lg:grid-cols-6 gap-4 pb-4 lg:pb-0">
 			<div className="min-w-0 grid grid-cols-1 lg:col-span-6 lg:grid-cols-2 xl:grid-cols-3 gap-4">
 				<HostInfoCard
 					host={host}
@@ -1848,6 +1842,11 @@ const HostDetail = () => {
 				/>
 				<HostIntegrationsCard
 					query={integrationsQuery}
+					hostId={hostId}
+					host={host}
+					nodeKnown={!nodeSummaryPending}
+					isHypervisor={isHypervisor}
+					onOpenGuests={openGuests}
 					onOpenPolicy={openPolicy}
 				/>
 			</div>
@@ -1903,11 +1902,14 @@ const HostDetail = () => {
 				/>
 			)}
 			{showAlertsCard && (
-				<HostAlertsCard hostId={hostId} className="lg:col-span-3" />
+				<HostAlertsCard
+					hostId={hostId}
+					className="lg:col-span-3"
+					shown={complianceOn ? 2 : 3}
+				/>
 			)}
 			<HostNotesCard
 				className={notesFillRow ? "lg:col-span-6" : "lg:col-span-3"}
-				low={notesFillRow}
 				notes={notes}
 				onChange={setNotes}
 				onSave={() => updateNotesMutation.mutate({ hostId: host.id, notes })}
@@ -1915,16 +1917,6 @@ const HostDetail = () => {
 				canManage={mayManageHost}
 				message={notesMessage}
 			/>
-			{!nodeSummaryPending && (
-				<div className="min-w-0 lg:col-span-6 empty:hidden">
-					<HypervisorCard
-						framed
-						hostId={hostId}
-						host={host}
-						isHypervisor={isHypervisor}
-					/>
-				</div>
-			)}
 		</div>
 	);
 
@@ -1945,7 +1937,9 @@ const HostDetail = () => {
 				actions={
 					<>
 						{canManagePatching() && (
-							<EmphasisFrame active={host.stats?.outdated_packages > 0}>
+							<EmphasisFrame
+								active={host.stats?.outdated_packages > 0 && !patchAllNote}
+							>
 								<Tooltip content={patchAllTitle} side="bottom" variant="label">
 									<button
 										type="button"
@@ -2012,7 +2006,7 @@ const HostDetail = () => {
 					hostId={hostId}
 					hostName={host.friendly_name || host.hostname}
 				/>
-				<div className="basis-full flex flex-wrap items-center gap-x-4 md:gap-y-1">
+				<div className="basis-full min-w-0 flex flex-wrap items-center gap-x-4 md:gap-y-1">
 					<HostStatusSentence
 						hostId={hostId}
 						host={hostForPills}
@@ -2074,7 +2068,7 @@ const HostDetail = () => {
 
 			<ReadOnlyHostBanner host={host} />
 
-			<div className={`motion-stagger mb-6 ${statPillGridClass(4)}`}>
+			<div className={`motion-stagger mb-4 ${statPillGridClass(4)}`}>
 				<StatPill
 					icon={Package}
 					iconClass="text-primary-600"
@@ -2135,6 +2129,7 @@ const HostDetail = () => {
 								hostId={hostId}
 								connected={Boolean(wsStatus?.connected)}
 								onPatchAll={() => setShowPatchConfirmModal(true)}
+								canViewPackages={canViewPackages()}
 								onPatchSuccess={handlePatchWizardSuccess}
 							/>
 						)}
@@ -3414,6 +3409,7 @@ const HostDetail = () => {
 										hostId={hostId}
 										connected={Boolean(wsStatus?.connected)}
 										onPatchAll={() => setShowPatchConfirmModal(true)}
+										canViewPackages={canViewPackages()}
 										onPatchSuccess={handlePatchWizardSuccess}
 									/>
 								)}
@@ -3700,6 +3696,7 @@ const HostDetail = () => {
 												<p className="text-sm text-warning-700 dark:text-warning-300 mt-1">
 													{complianceLastScan.error_message || "Scan failed"}
 												</p>
+												<RunApiCredential run={complianceLastScan} />
 											</div>
 										</div>
 									</div>
@@ -3784,6 +3781,9 @@ const HostDetail = () => {
 											}
 										/>
 									</div>
+								)}
+								{complianceLatest && (
+									<RunApiCredential run={complianceLatest} />
 								)}
 
 								{windowsNotice && (

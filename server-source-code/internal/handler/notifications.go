@@ -775,6 +775,11 @@ func (h *NotificationsHandler) CreateScheduledReport(w http.ResponseWriter, r *h
 		Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	def, err := notifications.SetReportClient(r.Context(), h.db.DB(r.Context()), def)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "Failed to read the host groups")
+		return
+	}
 	dest, ok := h.reportDestinations(w, r, req.DestinationIDs)
 	if !ok {
 		return
@@ -818,6 +823,28 @@ func (h *NotificationsHandler) CreateScheduledReport(w http.ResponseWriter, r *h
 	JSON(w, http.StatusCreated, h.scheduledReportToMap(row))
 }
 
+var errReportLeavesClient = errors.New("The host groups of this report no longer belong to the client it was saved for. Choose other host groups, or create a new report.") //nolint:staticcheck // shown to the user as it is
+
+// reportKeepsClient holds the row until the save ends, so that the hourly job cannot store a client in between.
+func reportKeepsClient(ctx context.Context, q *db.Queries, id string, def []byte) error {
+	stored, err := q.LockScheduledReportDefinition(ctx, id)
+	if err != nil {
+		return err
+	}
+	groups, err := q.ListHostGroups(ctx)
+	if err != nil {
+		return err
+	}
+	existing := make([]string, len(groups))
+	for i, g := range groups {
+		existing[i] = g.ID
+	}
+	if notifications.ReportLeavesClient(stored, def, existing) {
+		return errReportLeavesClient
+	}
+	return nil
+}
+
 // UpdateScheduledReport PUT /notifications/scheduled-reports/{id}
 func (h *NotificationsHandler) UpdateScheduledReport(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
@@ -855,11 +882,15 @@ func (h *NotificationsHandler) UpdateScheduledReport(w http.ResponseWriter, r *h
 	if req.Enabled != nil {
 		en = *req.Enabled
 	}
-	def := ex.Definition
+	var def []byte
 	if req.Definition != nil {
 		def, _ = json.Marshal(req.Definition)
 		if err := notifications.CheckReportDefinition(def); err != nil {
 			Error(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if def, err = notifications.SetReportClient(r.Context(), h.db.DB(r.Context()), def); err != nil {
+			Error(w, http.StatusInternalServerError, "Failed to read the host groups")
 			return
 		}
 	}
@@ -878,6 +909,11 @@ func (h *NotificationsHandler) UpdateScheduledReport(w http.ResponseWriter, r *h
 	}
 	var row db.ScheduledReport
 	err = store.ScheduledReports.Write(r.Context(), h.db.DB(r.Context()), id, func(q *db.Queries) (err error) {
+		if def != nil {
+			if err := reportKeepsClient(r.Context(), q, id, def); err != nil {
+				return err
+			}
+		}
 		row, err = q.UpdateScheduledReport(r.Context(), db.UpdateScheduledReportParams{
 			ID:             id,
 			Name:           name,
@@ -892,6 +928,10 @@ func (h *NotificationsHandler) UpdateScheduledReport(w http.ResponseWriter, r *h
 		return err
 	})
 	if writeNoRoom(w, err) {
+		return
+	}
+	if errors.Is(err, errReportLeavesClient) {
+		Error(w, http.StatusConflict, err.Error())
 		return
 	}
 	if err != nil {

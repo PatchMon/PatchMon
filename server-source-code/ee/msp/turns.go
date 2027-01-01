@@ -7,7 +7,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 )
 
-// A request holds one connection at most, so clientRunning must stay below clientPoolMaxConns to leave some for other clients.
+// A request holds one connection at most, so clientRunning and reportsRunning together must stay below clientPoolMaxConns to leave some for other clients.
 const (
 	clientRunning = 3
 	clientWaiting = 20

@@ -17,7 +17,7 @@ SELECT p.id, p.name, p.category, p.latest_version, COUNT(*)::int AS affected_hos
 FROM packages p
 JOIN host_packages hp ON hp.package_id = p.id AND hp.needs_update = true
 WHERE sqlc.narg('host_ids')::text[] IS NULL OR hp.host_id = ANY(sqlc.narg('host_ids')::text[])
-GROUP BY p.id
+GROUP BY p.id, p.name, p.category, p.latest_version
 HAVING bool_or(hp.is_security_update)
 ORDER BY affected_hosts DESC, p.name
 LIMIT sqlc.arg('row_limit')::int;

@@ -7,7 +7,6 @@ import {
 	ListChecks,
 	Play,
 	RefreshCw,
-	Settings,
 	ShieldAlert,
 	ShieldCheck,
 	ShieldOff,
@@ -18,24 +17,30 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import ComplianceCoverageNote from "../components/compliance/ComplianceCoverageNote";
-import ComplianceSettings from "../components/compliance/ComplianceSettings";
 import ComplianceStats from "../components/compliance/ComplianceStats";
+import OpenScapContentLine from "../components/compliance/OpenScapContentLine";
 import ScanHistoryTab from "../components/compliance/ScanHistoryTab";
 import ScanResultsTab from "../components/compliance/ScanResultsTab";
 import LoadError from "../components/LoadError";
-import PageHeader, { HeaderTabs } from "../components/layout/PageHeader";
+import PageHeader, {
+	HeaderIconButton,
+	HeaderTabs,
+} from "../components/layout/PageHeader";
 import ModalPortal from "../components/ui/ModalPortal";
 import TableShell from "../components/ui/TableShell";
 import Toggle from "../components/ui/Toggle";
 import { useDialogFocus } from "../components/ui/useDialogFocus";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
+import { usePageRefresh } from "../hooks/usePageRefresh";
 import { useTabParam } from "../hooks/useTabParam";
 import {
 	complianceActiveScansQuery,
 	complianceDashboardQuery,
+	hostFilterOptionsQuery,
+	publicSettingsQuery,
 } from "../queries/pageQueries";
-import { adminHostsAPI, settingsAPI } from "../utils/api";
+import { adminHostsAPI } from "../utils/api";
 import { complianceAPI } from "../utils/complianceApi";
 import {
 	MSCP_REPORT_ONLY_NOTE,
@@ -60,7 +65,17 @@ const COMPLIANCE_TABS = [
 	{ id: "hosts", label: "Hosts", icon: Users },
 	{ id: "scan-results", label: "Scan Results", icon: ListChecks },
 	{ id: "history", label: "History", icon: History },
-	{ id: "settings", label: "Settings", icon: Settings },
+];
+
+const REFRESH_KEYS = [
+	complianceDashboardQuery.queryKey,
+	complianceActiveScansQuery.queryKey,
+	["compliance-rules"],
+	["compliance-scan-history"],
+	["hosts-list"],
+	hostFilterOptionsQuery.queryKey,
+	["settings"],
+	["server-ssg-info"],
 ];
 
 const OS_SCANNER_NAMES = {
@@ -159,6 +174,7 @@ const Compliance = () => {
 
 	const hasActiveScans = (activeScansData?.activeScans?.length ?? 0) > 0;
 
+	const { refresh, isRefreshing } = usePageRefresh(REFRESH_KEYS);
 	const dashboardQuery = useQuery({
 		...complianceDashboardQuery,
 		refetchInterval: hasActiveScans ? 30000 : 120000,
@@ -178,8 +194,7 @@ const Compliance = () => {
 	// update_interval drives the host picker's reporting dot, the same ×2
 	// boundary the Hosts table and HostStatusPills use.
 	const { data: complianceSettings } = useQuery({
-		queryKey: ["settings", "public"],
-		queryFn: () => settingsAPI.getPublic().then((res) => res.data),
+		...publicSettingsQuery,
 		staleTime: 5 * 60 * 1000,
 	});
 	const updateIntervalMinutes = (() => {
@@ -386,6 +401,15 @@ const Compliance = () => {
 					active={activeTab}
 					onChange={setActiveTab}
 					label="Compliance sections"
+				/>
+			}
+			actions={
+				<HeaderIconButton
+					icon={RefreshCw}
+					label="Refresh compliance data"
+					onClick={refresh}
+					disabled={isRefreshing}
+					spinning={isRefreshing}
 				/>
 			}
 		/>
@@ -707,6 +731,7 @@ const Compliance = () => {
 			/>
 
 			{/* ==================== HOSTS TAB ==================== */}
+			{activeTab === "hosts" && <OpenScapContentLine />}
 			{activeTab === "hosts" && (
 				<div className="card p-4 md:p-6">
 					{tableFilter === "never-scanned" && (
@@ -1349,9 +1374,6 @@ const Compliance = () => {
 			{activeTab === "history" && (
 				<ScanHistoryTab scanned_hosts={hosts_with_latest_scan} />
 			)}
-
-			{/* ==================== SETTINGS TAB ==================== */}
-			{activeTab === "settings" && <ComplianceSettings />}
 		</div>
 	);
 };

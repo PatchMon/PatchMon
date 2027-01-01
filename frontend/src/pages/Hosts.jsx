@@ -84,6 +84,7 @@ import {
 	HOSTS_CHUNK_SIZE,
 	hostCountsQuery,
 	hostFilterOptionsQuery,
+	publicSettingsQuery,
 } from "../queries/pageQueries";
 import {
 	adminHostsAPI,
@@ -396,23 +397,23 @@ const Hosts = () => {
 					order: 5,
 				},
 				{ id: "needs_reboot", label: "Reboot", visible: true, order: 6 },
-				{ id: "group", label: "Group", visible: true, order: 7 },
-				{ id: "os", label: "OS", visible: true, order: 8 },
-				{ id: "last_update", label: "Last update", visible: true, order: 9 },
 				{
 					id: "last_patched",
 					label: "Last patched",
 					visible: true,
-					order: 9,
-					after: "last_update",
+					order: 6,
+					after: "needs_reboot",
 				},
 				{
 					id: "last_patch_status",
 					label: "Last patch status",
 					visible: true,
-					order: 9,
-					after: "last_update",
+					order: 6,
+					after: "needs_reboot",
 				},
+				{ id: "group", label: "Group", visible: true, order: 7 },
+				{ id: "os", label: "OS", visible: true, order: 8 },
+				{ id: "last_update", label: "Last update", visible: true, order: 9 },
 				{ id: "agent_version", label: "Agent", visible: true, order: 10 },
 				{ id: "integrations", label: "Integrations", visible: true, order: 11 },
 				{ id: "os_version", label: "OS version", visible: false, order: 12 },
@@ -687,33 +688,7 @@ const Hosts = () => {
 	});
 	const { data: hostGroups } = groupsQuery;
 
-	// Fetch global settings to check if auto-update master toggle is enabled
-	// Fetch settings to check global auto-update status
-	// Try public endpoint first (works for all users), fallback to full settings if user has permissions
-	const { data: settings } = useQuery({
-		queryKey: ["settings", "public"],
-		queryFn: async () => {
-			try {
-				// Try public endpoint first (available to all authenticated users)
-				return await settingsAPI.getPublic().then((res) => res.data);
-			} catch (error) {
-				// If public endpoint fails, try full settings (requires can_manage_settings)
-				if (
-					!clientMode &&
-					(error.response?.status === 403 || error.response?.status === 401)
-				) {
-					try {
-						return await settingsAPI.get().then((res) => res.data);
-					} catch (_e) {
-						// If both fail, return minimal default
-						return { auto_update: false };
-					}
-				}
-				// For other errors, return minimal default
-				return { auto_update: false };
-			}
-		},
-	});
+	const { data: settings } = useQuery(publicSettingsQuery);
 
 	const { data: hostFilterOptions } = useQuery(hostFilterOptionsQuery);
 

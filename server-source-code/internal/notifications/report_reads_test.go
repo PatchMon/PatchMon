@@ -1,6 +1,7 @@
 package notifications
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -36,6 +37,20 @@ func TestReportOfHostsByUpdates(t *testing.T) {
 		}
 		if name == "every host" && (!strings.Contains(html, "INACTIVE") || !strings.Contains(html, "PENDING") || !strings.Contains(html, "ACTIVE")) {
 			t.Errorf("the status of the hosts is missing: %s", html)
+		}
+	}
+}
+
+func TestAReportWhoseHostGroupsCannotBeReadIsNotBuilt(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	for _, definition := range []string{`{"host_group_ids":"g"}`, `{"host_group_ids":{"id":"g"}}`, `{"host_group_ids":[1]}`, `{"version":"1","host_group_ids":"g"}`, `["g"]`, `"g"`} {
+		if _, html, csv, err := BuildScheduledReport(t.Context(), d, "Hosts", []byte(definition), ReportBranding{}); !errors.Is(err, ErrReportScopeUnreadable) || html+csv != "" {
+			t.Errorf("%s: %v", definition, err)
+		}
+	}
+	for _, definition := range []string{``, `{}`, `{"host_group_ids":[]}`, `{"version":"1","host_group_ids":["g"]}`} {
+		if _, _, _, err := BuildScheduledReport(t.Context(), d, "Hosts", []byte(definition), ReportBranding{}); err != nil {
+			t.Errorf("%s: %v", definition, err)
 		}
 	}
 }

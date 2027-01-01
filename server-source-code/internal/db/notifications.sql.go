@@ -676,6 +676,36 @@ func (q *Queries) ListScheduledReportsDue(ctx context.Context, nextRunAt pgtype.
 	return items, nil
 }
 
+const lockScheduledReportDefinition = `-- name: LockScheduledReportDefinition :one
+SELECT definition FROM scheduled_reports WHERE id = $1 FOR UPDATE
+`
+
+func (q *Queries) LockScheduledReportDefinition(ctx context.Context, id string) ([]byte, error) {
+	row := q.db.QueryRow(ctx, lockScheduledReportDefinition, id)
+	var definition []byte
+	err := row.Scan(&definition)
+	return definition, err
+}
+
+const setScheduledReportClient = `-- name: SetScheduledReportClient :execrows
+UPDATE scheduled_reports SET definition = $1, updated_at = NOW() WHERE id = $2 AND definition = $3::jsonb
+`
+
+type SetScheduledReportClientParams struct {
+	Definition []byte `json:"definition"`
+	ID         string `json:"id"`
+	Was        []byte `json:"was"`
+}
+
+// Only while the definition is still the one the client was worked out from.
+func (q *Queries) SetScheduledReportClient(ctx context.Context, arg SetScheduledReportClientParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setScheduledReportClient, arg.Definition, arg.ID, arg.Was)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const updateNotificationDestination = `-- name: UpdateNotificationDestination :one
 UPDATE notification_destinations
 SET display_name = $2, config_encrypted = $3, enabled = $4, updated_at = NOW()
@@ -757,13 +787,14 @@ func (q *Queries) UpdateNotificationRoute(ctx context.Context, arg UpdateNotific
 
 const updateScheduledReport = `-- name: UpdateScheduledReport :one
 UPDATE scheduled_reports
-SET name = $2, cron_expr = $3, enabled = $4, definition = $5, destination_ids = $6, timezone = $7, next_run_at = $8, last_run_at = $9, updated_at = NOW()
-WHERE id = $1
+SET name = $1, cron_expr = $2, enabled = $3,
+    definition = COALESCE($4::jsonb, definition), destination_ids = $5,
+    timezone = $6, next_run_at = $7, last_run_at = $8, updated_at = NOW()
+WHERE id = $9
 RETURNING id, name, cron_expr, enabled, definition, destination_ids, timezone, next_run_at, last_run_at, created_at, updated_at
 `
 
 type UpdateScheduledReportParams struct {
-	ID             string           `json:"id"`
 	Name           string           `json:"name"`
 	CronExpr       string           `json:"cron_expr"`
 	Enabled        bool             `json:"enabled"`
@@ -772,11 +803,11 @@ type UpdateScheduledReportParams struct {
 	Timezone       string           `json:"timezone"`
 	NextRunAt      pgtype.Timestamp `json:"next_run_at"`
 	LastRunAt      pgtype.Timestamp `json:"last_run_at"`
+	ID             string           `json:"id"`
 }
 
 func (q *Queries) UpdateScheduledReport(ctx context.Context, arg UpdateScheduledReportParams) (ScheduledReport, error) {
 	row := q.db.QueryRow(ctx, updateScheduledReport,
-		arg.ID,
 		arg.Name,
 		arg.CronExpr,
 		arg.Enabled,
@@ -785,6 +816,7 @@ func (q *Queries) UpdateScheduledReport(ctx context.Context, arg UpdateScheduled
 		arg.Timezone,
 		arg.NextRunAt,
 		arg.LastRunAt,
+		arg.ID,
 	)
 	var i ScheduledReport
 	err := row.Scan(

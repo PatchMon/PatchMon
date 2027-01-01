@@ -1,9 +1,11 @@
 -- name: CreateHostReboot :one
-INSERT INTO host_reboots (id, host_id, status, source, patch_run_id, requested_by_user_id, delay_seconds, scheduled_at, boot_time_before, error_message, reason, completed_at, created_at, updated_at)
+INSERT INTO host_reboots (id, host_id, status, source, patch_run_id, requested_by_user_id, delay_seconds, scheduled_at, boot_time_before, error_message, reason, completed_at, api_credential_id, api_credential_name, created_at, updated_at)
 VALUES (
     sqlc.arg('id'), sqlc.arg('host_id'), sqlc.arg('status'), sqlc.arg('source'), sqlc.narg('patch_run_id'),
     sqlc.narg('requested_by_user_id'), sqlc.arg('delay_seconds'), sqlc.narg('scheduled_at'), sqlc.narg('boot_time_before'),
     sqlc.narg('error_message'), sqlc.narg('reason'), CASE WHEN sqlc.arg('status')::text IN ('queued', 'sent', 'rebooting') THEN NULL ELSE NOW() END,
+    COALESCE(sqlc.narg('api_credential_id')::text, (SELECT p.api_credential_id FROM patch_runs p WHERE p.id = sqlc.narg('patch_run_id'))),
+    COALESCE(sqlc.narg('api_credential_name')::text, (SELECT p.api_credential_name FROM patch_runs p WHERE p.id = sqlc.narg('patch_run_id'))),
     NOW(), NOW()
 )
 RETURNING *;
@@ -49,6 +51,15 @@ WHERE id = sqlc.arg('id') AND host_id = sqlc.arg('host_id') AND status IN ('queu
 UPDATE host_reboots
 SET status = 'cancelled', completed_at = NOW(), updated_at = NOW()
 WHERE id = $1 AND status = 'queued';
+
+-- name: GetWaitingRebootOfCredential :one
+-- A reboot after a patch run follows that run.
+SELECT host_id, api_credential_id, api_credential_name FROM host_reboots
+WHERE id = $1 AND api_credential_id IS NOT NULL AND source = 'manual' AND status = 'queued';
+
+-- name: CancelWaitingRebootOfCredential :execrows
+UPDATE host_reboots SET status = 'cancelled', error_message = sqlc.arg('reason')::text, completed_at = NOW(), updated_at = NOW()
+WHERE id = sqlc.arg('id') AND source = 'manual' AND status = 'queued';
 
 -- name: CancelQueuedRebootsAskedForBy :exec
 UPDATE host_reboots

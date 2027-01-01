@@ -96,8 +96,8 @@ func TestCancelActiveComplianceScansMatchesActivePredicate(t *testing.T) {
 // agent cannot erase or revive a cancelled row.
 func TestDeleteRunningScansLeavesCancelledRows(t *testing.T) {
 	t.Parallel()
-	del := normaliseSQL(complianceScanQuery(t, "DeleteRunningComplianceScansByHost"))
-	if !strings.HasSuffix(strings.TrimSuffix(del, ";"), "WHERE host_id = $1 AND status = 'running'") {
-		t.Errorf("DeleteRunningComplianceScansByHost must only delete status='running' rows, got:\n%s", del)
+	del := normaliseSQL(complianceScanQuery(t, "DeleteRunningComplianceScans"))
+	if !strings.HasSuffix(strings.TrimSuffix(del, ";"), "AND status = 'running'") {
+		t.Errorf("DeleteRunningComplianceScans must only delete status='running' rows, got:\n%s", del)
 	}
 }

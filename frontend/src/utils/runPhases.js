@@ -21,6 +21,14 @@ export const PHASE_SPOKEN = {
 export const REBOOT_QUEUE_GRACE_MS = 2 * 60 * 1000;
 
 const FAILURES = new Set(["failed", "timed_out", "agent_disconnected"]);
+// The server sets used_without_approval on a dry run that a patch run used directly, so nobody approved it.
+export const isUsedDryRun = (run) =>
+	Boolean(run?.dry_run) &&
+	run.status === "approved" &&
+	run.used_without_approval === true;
+
+export const USED_DRY_RUN = "Used for a patch run";
+
 const PREVIEW_DONE = new Set(["validated", "dry_run_completed", "approved"]);
 const ACTIVE_REBOOT = new Set(["queued", "sent", "rebooting"]);
 
@@ -487,6 +495,11 @@ const dryRunPhases = (run, viewer, { now }) => {
 		);
 	} else {
 		phases.push(phase("preview", "Preview on the host", PHASE.UPCOMING));
+	}
+
+	if (isUsedDryRun(run)) {
+		phases.push(phase("handoff", USED_DRY_RUN, PHASE.DONE));
+		return phases;
 	}
 
 	const approver = person(run.approved_by_username, viewer);

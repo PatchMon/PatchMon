@@ -120,6 +120,7 @@ const base = {
 	pending_trial: null,
 	env_file_path: null,
 	actions: { ...ALL_ACTIONS, release: false, refresh: false },
+	offline_files: true,
 };
 
 const licence = {
@@ -238,12 +239,14 @@ describe("SettingsLicence states", () => {
 				client_portal_url: "https://portal.example.invalid",
 			};
 			renderPage(base);
-			fireEvent.click(await screen.findByRole("button", { name: "Buy PRO" }));
-			fireEvent.click(
-				screen.getAllByRole("button", { name: "Register free" })[0],
-			);
-			fireEvent.click(screen.getAllByRole("button", { name: "See prices" })[0]);
-			expect(assign).toHaveBeenCalledTimes(3);
+			for (const [index, name] of [
+				"Buy PRO",
+				"Register free",
+				"See prices",
+			].entries()) {
+				fireEvent.click((await screen.findAllByRole("button", { name }))[0]);
+				await waitFor(() => expect(assign).toHaveBeenCalledTimes(index + 1));
+			}
 			const url = new URL(assign.mock.calls[0][0]);
 			expect(url.origin + url.pathname).toBe(
 				"https://portal.example.invalid/customer-signup",
@@ -953,10 +956,12 @@ describe("SettingsLicence states", () => {
 				});
 				const button = await screen.findByRole("button", { name: "Buy PRO" });
 				fireEvent.click(button);
+				await waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
 				if (state === "read_only") {
 					fireEvent.click(
 						screen.getByRole("button", { name: "Register free" }),
 					);
+					await waitFor(() => expect(assign).toHaveBeenCalledTimes(2));
 					const [buy, register] = assign.mock.calls.map(([u]) => new URL(u));
 					expect(register.pathname).toBe(buy.pathname);
 					expect(register.searchParams.get("install")).toBe(
@@ -2093,7 +2098,10 @@ describe("licence claim links", () => {
 			},
 		});
 		renderPage(base, `/settings/licence#claim=${CODE}`);
-		await waitFor(() => expect(toast.error).toHaveBeenCalled());
+		expect(
+			await screen.findByText("This link has expired or was already used."),
+		).toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
 		expect(confirm).not.toHaveBeenCalled();
 		expect(licenseAPI.redeemClaim).not.toHaveBeenCalled();
 	});
@@ -2121,7 +2129,7 @@ describe("licence claim links", () => {
 		await act(async () => resolve({ data: base }));
 	});
 
-	it("reports a used link through a toast", async () => {
+	it("says on the page that a link was used", async () => {
 		sessionStorage.setItem(SIGNUP_STATE_KEY, STATE);
 		licenseAPI.redeemClaim.mockRejectedValue({
 			response: {
@@ -2134,7 +2142,9 @@ describe("licence claim links", () => {
 			},
 		});
 		renderPage(base, `/settings/licence#claim=${CODE}&state=${STATE}`);
-		await waitFor(() => expect(toast.error).toHaveBeenCalled());
+		expect(
+			await screen.findByText(/This link has expired or was already used/),
+		).toBeInTheDocument();
 		expect(sessionStorage.getItem(SIGNUP_STATE_KEY)).toBeNull();
 	});
 

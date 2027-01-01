@@ -30,8 +30,8 @@ export const canSeeCalendar = ({ canViewCalendar }) => canViewCalendar();
 export const useDashboardTabs = () => {
 	const auth = useAuth();
 	const { canViewDashboard, canViewHosts, canViewReports, hasModule } = auth;
-	const { settings, error } = useSettings();
-	const ready = settings !== undefined || Boolean(error);
+	const { settings, isFetched } = useSettings();
+	const ready = settings !== undefined || Boolean(isFetched);
 	const alertsEnabled = settings?.alerts_enabled !== false;
 
 	const tabs = [

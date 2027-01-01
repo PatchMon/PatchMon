@@ -27,6 +27,8 @@ const applyHostIntegrations = `-- name: ApplyHostIntegrations :exec
 UPDATE hosts SET
     docker_hash = CASE WHEN $1::BOOLEAN AND NOT docker_enabled THEN NULL ELSE docker_hash END,
     docker_enabled = $1::BOOLEAN,
+    compliance_interval_recheck_at = CASE WHEN $2::BOOLEAN AND NOT $3::BOOLEAN
+        AND NOT (compliance_enabled AND NOT compliance_on_demand_only) THEN NOW() ELSE compliance_interval_recheck_at END,
     compliance_enabled = $2::BOOLEAN,
     compliance_on_demand_only = $3::BOOLEAN,
     compliance_openscap_enabled = $4::BOOLEAN,

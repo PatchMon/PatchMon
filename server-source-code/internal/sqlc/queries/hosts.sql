@@ -13,7 +13,7 @@ SELECT h.id, h.friendly_name, h.hostname, h.api_id, h.status, h.last_update,
 FROM hosts h
 LEFT JOIN host_packages hp ON hp.host_id = h.id AND hp.needs_update = true
 WHERE sqlc.narg('host_ids')::text[] IS NULL OR h.id = ANY(sqlc.narg('host_ids')::text[])
-GROUP BY h.id
+GROUP BY h.id, h.friendly_name, h.hostname, h.api_id, h.status, h.last_update
 ORDER BY updates_count DESC, h.friendly_name, h.id
 LIMIT sqlc.arg('row_limit')::int;
 
@@ -59,7 +59,7 @@ SELECT
     notes, needs_reboot, reboot_reason, patch_reboot_pending_boot_time, docker_enabled, compliance_enabled, compliance_on_demand_only,
     compliance_openscap_enabled, compliance_docker_bench_enabled,
     (CASE WHEN jsonb_typeof(compliance_scanner_status) = 'object' THEN compliance_scanner_status - 'install_events' END)::jsonb AS compliance_scanner_status,
-    compliance_scanner_updated_at, compliance_default_profile_id, host_down_alerts_enabled, expected_platform, package_manager, primary_interface,
+    compliance_scanner_updated_at, compliance_default_profile_id, compliance_interval_sent, compliance_interval_sent_at, compliance_interval_recheck_at, compliance_interval_sending_at, compliance_interval_resent, host_down_alerts_enabled, expected_platform, package_manager, primary_interface,
     awaiting_post_patch_report_run_id, packages_hash, repos_hash, interfaces_hash, hostname_hash, docker_hash, compliance_hash, last_full_report_at,
     config_version, reported_host_id, enrolment_token_id, credentials_reissued_at, identity_fingerprint, identity_prev_fingerprint,
     identity_fingerprint_changed_at, identity_conflict_at, enrolment_machine_id, install_warning, license_refused_platform, agent_permissions,
@@ -76,7 +76,7 @@ SELECT
     notes, needs_reboot, reboot_reason, patch_reboot_pending_boot_time, docker_enabled, compliance_enabled, compliance_on_demand_only,
     compliance_openscap_enabled, compliance_docker_bench_enabled,
     (CASE WHEN jsonb_typeof(compliance_scanner_status) = 'object' THEN compliance_scanner_status - 'install_events' END)::jsonb AS compliance_scanner_status,
-    compliance_scanner_updated_at, compliance_default_profile_id, host_down_alerts_enabled, expected_platform, package_manager, primary_interface,
+    compliance_scanner_updated_at, compliance_default_profile_id, compliance_interval_sent, compliance_interval_sent_at, compliance_interval_recheck_at, compliance_interval_sending_at, compliance_interval_resent, host_down_alerts_enabled, expected_platform, package_manager, primary_interface,
     awaiting_post_patch_report_run_id, packages_hash, repos_hash, interfaces_hash, hostname_hash, docker_hash, compliance_hash, last_full_report_at,
     config_version, reported_host_id, enrolment_token_id, credentials_reissued_at, identity_fingerprint, identity_prev_fingerprint,
     identity_fingerprint_changed_at, identity_conflict_at, enrolment_machine_id, install_warning, license_refused_platform, agent_permissions,
@@ -154,6 +154,10 @@ UPDATE hosts SET compliance_scanner_status = $1, compliance_scanner_updated_at =
 UPDATE hosts SET
     api_id = $1,
     api_key = $2,
+    compliance_interval_sent = NULL,
+    compliance_interval_sent_at = NULL,
+    compliance_interval_sending_at = NULL,
+    compliance_interval_resent = NULL,
     reported_host_id = NULL,
     identity_fingerprint = NULL,
     identity_prev_fingerprint = NULL,
@@ -271,6 +275,12 @@ SET compliance_hash = CASE WHEN $1 = true AND compliance_enabled = false THEN NU
     compliance_enabled = $1,
     updated_at = NOW()
 WHERE id = $2;
+
+-- name: LockPolicyWrites :exec
+SELECT pg_advisory_xact_lock(hashtext('policies_write'));
+
+-- name: LockHostRow :one
+SELECT id FROM hosts WHERE id = $1 FOR UPDATE;
 
 -- name: DeleteHost :exec
 DELETE FROM hosts WHERE id = $1;

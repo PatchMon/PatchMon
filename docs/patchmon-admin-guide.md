@@ -128,7 +128,7 @@ Until you change it, the **Overview** tab shows these cards. Each one appears on
 | **Favourite hosts** | The hosts you starred: status, updates, security updates, whether a reboot is needed, and the last report. Hosts that need attention come first. |
 | **Package Trends** | Outdated packages over time. |
 | **OS Distribution** | How many hosts run each operating system. |
-| **PatchMon** | Whether PatchMon's own database and Redis are healthy. With permission to manage the licence, and a licence that includes CVE lookups, also how many of them you have used this month. |
+| **PatchMon** | Whether PatchMon's own database and Redis are healthy. With `can_manage_settings` on a server you run yourself, also the server's version and how long it has been running, whether an update is available (click it to open **Settings → Server Version**), how fast the database and Redis answer, the size of the database and the memory Redis uses. **Not checked** means that PatchMon knows of no newer version, but no version check has succeeded in the last two days. The daily check runs only while alerts are turned on. The database size is up to ten minutes old. With permission to manage the licence, and a licence that includes CVE lookups, also how many of them you have used this month. |
 | **Recent Alerts**, **Recent Runs**, **Recent Users** | The latest alerts, the latest patch runs and the users who signed in last. |
 
 **To choose favourite hosts,** click the star next to a host's name in the host list or on the host's page, or click **Add hosts** on the **Favourite hosts** card (an empty card shows the search box straight away). You can have up to 50. Click the star again to remove a host. Your favourites are your own: other users do not see them. A host that is deleted disappears from the card. MSP client users have no favourites.
@@ -384,7 +384,16 @@ See Managing the PatchMon Agent for how agents consume this information.
 Auto-enrolment tokens and per-integration API credentials:
 
 - **Auto-enrolment tokens**: tokens that let enrolment scripts register new hosts without a human in the loop. Each has a daily host limit, and can have an expiry date, allowed IP addresses and one default host group. A token is for Proxmox LXC containers or for direct hosts.
-- **Integration-type tokens**: the scoped token model used by the integration `/api/*` routes, including `gethomepage` for the dashboard widget. These tokens cannot enrol hosts; create an auto-enrolment token for that.
+- **Scoped credentials**: for scripts and other tools that use the Integration API. You choose what each may read and change, and which host groups it can reach. A credential with **Create** under **Hosts** can add hosts, up to its own daily limit. One with **Run** under **Patching** or **Reboot** under **Reboots** can start patch runs and reboots. See [Integration API Documentation](https://patchmon.net/docs/patchmon-api-integrations-guide#integration-api-documentation).
+- **GetHomepage keys**: for the dashboard widget. They only read its numbers.
+
+Neither of these works with the enrolment scripts; create an auto-enrolment token for that.
+
+Most permissions of a scoped credential work only while the user who created it is active and their role still has the matching permission. Before you disable a user or change a role, check which scripts use credentials that this user created.
+
+When you disable or delete a credential, the patch runs and reboots it started that are still waiting do not start. The same applies when it expires or loses the scope, when its owner is disabled, deleted or loses the permission, and when the host leaves its host groups. Runs that a person approved go on.
+
+Creating any of them raises the **API credential created** alert (`api_credential_created`), which appears on the Alerts page by default. Everyone who can see the Alerts page (`can_view_reports`) can read in it the new credential's scopes, allowed IP addresses, the names of its host groups and who created it, also without `can_manage_settings`. See [Alert types](#alerts-overview).
 
 ##### macOS configuration profiles {#macos-configuration-profile}
 
@@ -508,8 +517,8 @@ On a self-hosted install the page has these parts.
 **Status bar** (top). The licence status (**Community**, **Active**, **Trial** with days left, **Grace period**, **Read-only** or **Not valid**), the name of your licence (for example **Community Registered** or **Pro**), how many hosts were active in the last 30 days, and the server's **Install ID** with a copy button. A licence is bound to this ID; the install fingerprint sent to the licence service also includes the Postgres cluster identifier, so restoring the database into a new Postgres cluster changes the fingerprint but not the install ID. On the right:
 
 - **Apply licence** opens a dialog with three tabs:
-  - **Licence key**: enter your licence key (`PMK1-...`) and click **Activate**. The server then renews the licence in the background. This needs outbound HTTPS from the server to the PatchMon licence service.
-  - **Offline file**: **Download licence request**, send it to us, then **Upload licence file**. Offline licence files are not available yet: this version ships no offline signing key, so every offline licence file is refused; use an online licence key.
+  - **Licence key**: enter your licence key (`PMK1-...`) and click **Activate**. The server then renews the licence in the background. This needs outbound HTTPS from the server to the PatchMon licence service (by default `license.verify.patchmon.cloud`, port 443). If the server can't reach it, the dialog says why and what to change.
+  - **Offline file**: offline licence files are not available yet. This version ships no offline signing key, so it can't verify an offline licence file, and this tab says so instead of offering the steps. Use an online licence.
   - **Claim code**: paste or type a claim code from the PatchMon portal and click **Install**. PatchMon shows what the code installs and asks you to confirm, as described below.
 - **Buy PRO** takes you to the PatchMon client portal (see *Getting a licence from the portal* below). Once a licence is installed, this becomes **Manage in portal**, which opens the client portal in a new tab. During a trial, both show.
 
@@ -548,6 +557,28 @@ Under the status bar: the customer, the term end (not on a Community plan licenc
 Users with **Manage licence** also see **Unlock security on 25 hosts for free**, with a **Register free** button, as a banner on the dashboard of an unlicensed self-hosted install; **Dismiss** hides it for that user in that browser for 30 days.
 
 **Getting a licence from the portal.** **Buy PRO**, **Register free**, **See prices** and, on the Billing page, **Register to connect** take you to the PatchMon client portal, where you sign in or create an account. The link carries this server's install ID, the address you opened PatchMon at, so the portal can send you back, and the number of hosts active in the last 30 days and of enrolled macOS agents, so the portal can size the licence. Trials of PRO start in the portal. When you choose **Connect my server** in the portal, it returns you to **Settings > Licence** and the licence installs automatically. If you started from another browser tab or window, or reconnect a server from the portal, PatchMon first asks you to confirm. The dialog names the plan and the licensee, for example **Install the Pro licence for Example Ltd?**. When the server already holds a licence, it also says **This replaces your current licence** with that licence's plan and licensee. Only click **Install** if you started this from the PatchMon portal just now; otherwise click **Cancel** and nothing changes. If the link cannot be used, PatchMon shows why and offers no **Install** button. If your session has expired, sign in again and PatchMon returns you to **Settings > Licence** to finish. A link works once and expires: if it has expired or was already used, go back to the portal and choose **Connect my server** again. If PatchMon is on an http address, the portal shows a code to paste into **Apply licence**, **Claim code** instead of sending you back.
+
+**If this server can't reach the licence service.** When you click one of these buttons, PatchMon first checks whether the server can reach the licence service. The check takes 5 seconds at most and runs only when it is needed, never in the background. If the server can't reach it, PatchMon says so before you leave, with the reason, what to change and the address that CVE scanning needs as well. **Continue to the portal** goes there all the same, and **Stay here** closes the message.
+
+The server needs two outgoing connections, both https on port 443. PatchMon names the addresses your server is set up to use; these are the defaults:
+
+| Address | What it is for |
+|---|---|
+| `license.verify.patchmon.cloud` | The licence: installing and renewing it |
+| `api.cve.ms` | CVE scanning |
+
+If the server can't reach the licence service, PatchMon says one of these:
+
+| What PatchMon says | What to do for the licence |
+|---|---|
+| Contact with the licence service is turned off on this server | Allow outbound HTTPS to `license.verify.patchmon.cloud`, port 443, then remove `PATCHMON_LICENSE_ONLINE` from the server's environment and apply the change (`docker compose up -d server`; a plain restart keeps the old values) |
+| `PATCHMON_LICENSE_SERVER_URL` is set to an address this server can't use | Allow outbound HTTPS to `license.verify.patchmon.cloud`, port 443, then remove `PATCHMON_LICENSE_SERVER_URL` from the server's environment and apply the change (`docker compose up -d server`; a plain restart keeps the old values) |
+| This server got no answer | Allow outbound HTTPS to `license.verify.patchmon.cloud`, port 443. If a proxy is the only way out of your network, set `HTTPS_PROXY` in the server's environment (for example `HTTPS_PROXY=http://proxy.example.com:3128`) and apply the change; if it is set already, check that the proxy works. It applies to the server's other https connections too, so list internal addresses it should reach directly in `NO_PROXY` |
+| This server doesn't trust the certificate it gets | Exclude the address from HTTPS inspection for this server |
+| The certificate isn't valid at this server's date and time | Check the server's clock |
+| The licence service isn't working right now | Wait a few minutes |
+
+If you come back from the portal and the licence can't be installed, the Licence page says **Your licence is registered, but it couldn't be installed on this server**, with the same advice. Your browser tab keeps the portal's code, also when you reload the page. When the connection works, click **Try again**. If the licence on this server has changed in the meantime, PatchMon drops the code and replaces nothing. Signing out forgets the code too. The code lasts only a short time, normally 10 minutes: if it has expired, go back to the portal and choose **Connect my server** again. **Dismiss** forgets the code. Offline licence files are not available yet, so letting the server reach the licence service is the only way to install a licence. Even when they are, an offline file will cover the licence only: CVE scanning still needs the CVE service and an API key.
 
 On a self-hosted install, the first-time setup wizard offers the same plan table in its last step, **Activate**; see the Operator Guide, *First-Time Admin Setup*.
 
@@ -1091,7 +1122,7 @@ If the host has been **Pending** for a long time and you want to start over, sel
 The Add Host wizard is designed for one host at a time. For automated enrolment:
 
 - **Proxmox LXC:** PatchMon can auto-enrol all containers on a Proxmox host. See Proxmox LXC Auto-Enrolment Guide.
-- **Scripted deployments:** Use the Integration API to create hosts, then deploy the install command via configuration management (Ansible, Salt, Chef, cloud-init). See Integration API Documentation.
+- **Scripted deployments:** Use the Integration API to create hosts, then deploy the install command via configuration management (Ansible, Salt, Chef, cloud-init). See [Creating a Host From a Script](https://patchmon.net/docs/patchmon-api-integrations-guide#integration-api-example-create-host).
 
 ### Related Pages
 
@@ -1209,12 +1240,11 @@ Each tab below is described as what you see and what you can do.
 
 The host at a glance, in cards:
 
-- **Host information**, **Agent information** and **Enabled integrations**. The fields are described below. The arrow on **Enabled integrations** opens the host's policy.
-- **Recent patch runs**: the last five runs, each with a link to its details, and a line that says how many runs are waiting for approval. **Patch security updates** starts a run with only the security updates. The arrow opens **Patching** filtered to this host.
+- **Host information**, **Agent information** and **Enabled integrations**. The fields are described below. **Enabled integrations** shows Docker, compliance and **Vulnerabilities** (CVE scanning) with **On** or **Off**, and in small text where each value comes from: the name of a policy, **Default** (the default policy), **This host** (its own override) or **Blocked on the host** (its `policy.yaml`). Point at the text, or move to it with Tab, for the details. OpenSCAP and Docker Bench are named on the **Compliance** row, and have a row of their own when OpenSCAP is off or Docker Bench is on. **Vulnerabilities** says **Locked** without a licence for it and **Not supported** on Windows and FreeBSD. **Runs on** names the hypervisor and guest of this host; click it to open [Linked hypervisor](#linked-hypervisor). On a Proxmox VE node, **Hypervisor** opens its **Guests** tab. The arrow opens the host's policy.
+- **Recent patch runs**: the last runs (up to four), each with a link to its details, and a line that says how many runs are waiting for approval. **Patch security updates** starts a run with only the security updates. The arrow opens **Patching** filtered to this host.
 - **Compliance**, when compliance is on for the host: scanner status, last result, content file in use, and whether scans are scheduled. **Run scan** uses the profile named on the card; choose another one on the **Compliance** tab.
-- **Recent alerts**: the last five alerts about this host. Needs `can_view_reports`, and is hidden when alerts are turned off in **Settings**. The arrow opens the alerts of this host in **Reporting**.
-- **Notes**: see [Notes](#notes).
-- **Linked hypervisor**, when there is one: see [Linked hypervisor](#linked-hypervisor).
+- **Recent alerts**: the newest alerts about this host (up to three). Needs `can_view_reports`, and is hidden when alerts are turned off in **Settings**. The arrow opens the alerts of this host in **Reporting**.
+- **Notes**: click the box to make it larger. See [Notes](#notes).
 
 The fields include:
 
@@ -1258,7 +1288,7 @@ From PatchMon 2.1.4 every agent knows the ID of its host record (`host_id` in it
 
 #### Linked hypervisor {#linked-hypervisor}
 
-When the PatchMon agent runs on your Proxmox VE nodes, PatchMon matches their virtual machines and containers to your hosts, by hardware UUID or MAC address. The **Linked hypervisor** card then shows which node and guest this host runs on. A host without a link shows the card only when at least one Proxmox VE node reports to PatchMon, also a node that does not share its guest list. A node has the card only when it is a guest of another node itself.
+When the PatchMon agent runs on your Proxmox VE nodes, PatchMon matches their virtual machines and containers to your hosts, by hardware UUID or MAC address. The **Runs on** row in the **Enabled integrations** card on the host's **Overview** then shows which node and guest this host runs on, and whether the link is **Linked**, **Verified** or **Needs attention**. It needs attention when the link may be wrong, when it could not be verified, when the hypervisor's agent is offline or its guest list is older than an hour, and when a snapshot task is stuck. Click the row to open **Linked hypervisor** with the details, warnings, PatchMon's snapshot of the host and the actions below. A host without a link shows the row only when at least one Proxmox VE node reports to PatchMon, also a node that does not share its guest list. A node has the row only when it is a guest of another node itself.
 
 With `can_manage_hosts` you can correct the link:
 
@@ -1266,9 +1296,9 @@ With `can_manage_hosts` you can correct the link:
 - **Unlink** removes the link. The host stays unlinked until you choose a guest or detect again.
 - **Detect again** replaces the link when exactly one guest matches the host. Otherwise the link stays as it was.
 
-If a second guest matches the host too, the link stays and the card names the other guest, so that you can choose the right one. It does not do that for a guest you chose by hand. A copied virtual machine is a common cause. An exact copy on another node can take up to two hours to show, because a guest that moves is also listed by both nodes for a while. If two guests match a new host, PatchMon links neither and asks you to choose. A container that runs inside a virtual machine can be linked to that machine by mistake: link it by hand, or unlink it. If you choose a guest although the host matches another one, the card says so. When nothing matches, the host is simply not linked, which is normal for a physical machine.
+If a second guest matches the host too, the link stays and **Linked hypervisor** names the other guest, so that you can choose the right one. It does not do that for a guest you chose by hand. A copied virtual machine is a common cause. An exact copy on another node can take up to two hours to show, because a guest that moves is also listed by both nodes for a while. If two guests match a new host, PatchMon links neither and asks you to choose. A container that runs inside a virtual machine can be linked to that machine by mistake: link it by hand, or unlink it. If you choose a guest although the host matches another one, **Linked hypervisor** says so. When nothing matches, the host is simply not linked, which is normal for a physical machine.
 
-If no node lists the linked guest any more, for example because its node has been silent for 7 days, the card says so. A link that you chose usually comes back by itself when its hypervisor lists the guest again. You can also detect again, choose another guest, or unlink the host.
+If no node lists the linked guest any more, for example because its node has been silent for 7 days, the row says **Needs attention**. A link that you chose usually comes back by itself when its hypervisor lists the guest again. You can also detect again, choose another guest, or unlink the host.
 
 A node's own host page has a **Guests** tab. It lists every guest on the node with its state and the PatchMon host it is linked to.
 
@@ -1380,7 +1410,9 @@ Per-host patch run history and trigger point. Shows:
 
 - A **Pending updates** panel, for users with `can_manage_patching`, showing how many security updates and how many updates in total the host has pending, with two buttons:
     - **Patch security updates (N)** opens the Patch Wizard for this host with every pending security update selected, as a `patch_package` run, so you can trim the list, validate and approve it. On Windows only the updates PatchMon can patch are included.
-    - **Patch all updates (N)** opens the same wizard as the **Patch all** button in the header.
+    - **Patch all updates (N)** opens the same wizard as the **Patch all** button in the header. On a Windows host N counts only what Patch all installs. What it leaves out is listed below the buttons, for example "1 driver update isn't included. Choose it with Patch selected."; the link opens the host's packages with those updates selected.
+
+  When only such updates are left, the sentence at the top of the page says so: "win-01 is online and up to date with Patch all; 1 optional update is left." If one of them is a security update it says instead: "Patch all installs none of the waiting updates; 1 is a security update. Choose it with Patch selected." The button stays on, because the agent looks for updates again when the run starts. The **Packages** page of the host shows the same hint. The **Outdated** figure still counts these updates.
 
   On a phone the same panel is at the top of the host page. Both buttons are disabled while the agent is offline or when there is nothing to patch, and the reason is shown under them. **Patch security updates** is also disabled on Arch Linux hosts, which do not support partial upgrades; use **Patch all updates** there.
 - A filterable, sortable, paginated list of runs for this host.
@@ -1662,7 +1694,7 @@ Cells that start with `=`, `+`, `-` or `@` are prefixed with an apostrophe so th
 
 #### Default columns
 
-By default the Hosts table shows, in this order: Name, WebSocket, Reporting, Updates, Security, Reboot, Group, OS, Last update, Last patched, Last patch status, Agent, Integrations and Actions, so the status and update columns fit on a laptop screen. Hostname, IP address, OS version, Config version, Auto-update, Uptime, SSG version, Notes, Hypervisor and VMID are hidden; turn any of them on with **Columns**. If you have already arranged the columns yourself, your layout is kept, and a column added by an update appears in it: **Last patched** and **Last patch status** come straight after **Last update**. **Reset to Default** in **Columns** switches to this layout.
+By default the Hosts table shows, in this order: Name, WebSocket, Reporting, Updates, Security, Reboot, Last patched, Last patch status, Group, OS, Last update, Agent, Integrations and Actions, so the status and update columns fit on a laptop screen. Hostname, IP address, OS version, Config version, Auto-update, Uptime, SSG version, Notes, Hypervisor and VMID are hidden; turn any of them on with **Columns**. If you have already arranged the columns yourself, your layout is kept, and a column added by an update appears in it: **Last patched** and **Last patch status** come straight after **Reboot**. **Reset to Default** in **Columns** switches to this layout.
 
 #### Last patched and Last patch status
 
@@ -1696,13 +1728,13 @@ For the full patching flow, see the Patching chapter.
 
 #### Integration API
 
-The Integration API exposes host-group membership as a filter on host-related endpoints. Common patterns:
+The Integration API uses host groups in three ways:
 
-- Listing hosts in a specific group.
-- Fetching package status rolled up by group for an external dashboard.
-- Triggering bulk reports only for hosts in `Production`.
+- **Filter**: list only the hosts of one or more groups.
+- **Limit**: a credential can be limited to host groups. It then sees and changes only their hosts. If you delete all its groups, it reaches no host.
+- **Manage**: a credential with the matching permission can create, change and delete groups, and change the groups of a host.
 
-See Integration API Documentation for the exact endpoints and parameters.
+See [Integration API Documentation](https://patchmon.net/docs/patchmon-api-integrations-guide#integration-api-host-groups) for the exact endpoints and parameters.
 
 #### Alerts and Reporting
 
@@ -1896,7 +1928,7 @@ From there, you can drill into individual packages, set up a patch run, or narro
 - [Host Detail Page](#host-detail-page): per-host package summary and fetch-report actions.
 - [Repository Tracking](#repository-tracking): see which repositories each package comes from.
 - Managing the PatchMon Agent: how the agent collects package data.
-- Integration API Documentation: fetch the same inventory programmatically.
+- [Integration API Documentation](https://patchmon.net/docs/patchmon-api-integrations-guide#integration-api-packages): fetch the same inventory programmatically.
 
 ---
 
@@ -2055,7 +2087,7 @@ Because the agent re-reports every cycle, a delete is only permanent if no host 
 - [Package Inventory](#package-inventory): browse packages, and use the repository chips there to jump to the repo detail.
 - [Host Detail Page](#host-detail-page): per-host repositories surface through the **Repos** summary card.
 - Managing the PatchMon Agent: how the agent collects repository data on each report.
-- Integration API Documentation: repositories are exposed as API objects for external tooling and compliance reporting.
+- [Integration API Documentation](https://patchmon.net/docs/patchmon-api-integrations-guide#integration-api-repositories): list repositories, and the hosts that use them, from a script.
 
 ---
 
@@ -2356,7 +2388,7 @@ On a Windows host the wizard shows two scope boxes, both ticked by default. At l
 
 Patch all checks the host again when the run starts, so it installs whatever is pending at that moment, not what was pending when the run was queued or validated. Approving a validated Patch all works the same way.
 
-**Drivers, optional updates and feature upgrades are never part of Patch all.** Select them individually with **Patch selected**. Selecting a feature upgrade (for example a move to a new Windows 11 version) shows a warning in the wizard: "Feature upgrades download several GB, can take over an hour and need one or more reboots to finish."
+**Drivers, optional updates and feature upgrades are never part of Patch all.** Select them individually with **Patch selected**. The wizard shows how many updates are waiting for Patch all on the host and what it leaves out, and a Patch all run that has ended lists them under **Not part of Patch all, waiting on this host now**. That list shows the host as it is today, not as it was when the run ended; dry runs and runs that were stopped, declined or approved do not have it. The totals on the dashboard, in alerts and in the API count every pending update, these included. Selecting a feature upgrade (for example a move to a new Windows 11 version) shows a warning in the wizard: "Feature upgrades download several GB, can take over an hour and need one or more reboots to finish."
 
 To keep something out of Patch all on one host, hide the update in Windows (hidden updates disappear from PatchMon too), or pin the app with `winget pin add`. Once the next report has seen the pin, the app is shown as pinned and Patch all leaves it out. If the pin was added after the last report, the agent still checks it before upgrading: the app is not upgraded and the item ends **Skipped** with "Pinned in winget: remove the pin to update it".
 
@@ -2679,7 +2711,7 @@ The review reads everything it needs from one call, `GET /api/v1/patching/prefli
 
 1. Open **Hosts** → *select your host* → **Patching** tab.
 2. Click **Patch all updates** (or **Patch all** in the header), then **Use the step-by-step wizard**. The wizard opens at the **Timing** step (Hosts, Packages and Validate are skipped for `patch_all`).
-3. Review the Timing step. For each host it names the host policy that applies (for example **Use host policy (Weekly window)**) and shows **Scheduled at**, when the run will actually start. A run you start here does not wait for the host policy's own schedule: if the policy patches on its own (a recurring window or on-available trigger), the step says so, for example "Weekly window also patches on its own (Weekly on Sun at 02:00). A run you start here does not wait for that schedule; it starts at the time shown unless a coordination rule holds it." A coordination rule on the host can still hold the run when it is due. The time shown already includes the delay or fixed time the host's policy sets for runs people start, if it sets one, and the step says "Start time set by host policy <name>", or "Start time set on this host" when it comes from the host's override. If the policy sets a delay without a number of minutes, the step shows **No start time set** with the reason and a **Run immediately** button. The **Host Policies** link opens the Host Policies list in a new tab, so you can assign the host another policy there without losing the wizard. With **Override: Run immediately** chosen, the notes about the policy schedule and the patch policy start time are hidden.
+3. Review the Timing step. For each host it names the host policy that applies (for example **Use host policy (Weekly window)**) and shows **Scheduled at**, when the run will actually start. A run you start here does not wait for the host policy's own schedule: if the policy patches on its own (a recurring window or on-available trigger), the step says so, for example "Weekly window also patches on its own (Weekly on Sun at 02:00). A run you start here does not wait for that schedule; it starts at the time shown unless a coordination rule holds it." A coordination rule on the host can still hold the run when it is due. The time shown already includes the delay or fixed time the host's policy sets for runs people start, if it sets one, and the step says "Start time set by host policy <name>", or "Start time set on this host" when it comes from the host's override. If the policy sets a delay without a number of minutes, the step shows **No start time set** with the reason and a **Run immediately** button. The **Host Policies** link opens the Host Policies list in a new tab, so you can assign the host another policy there without losing the wizard. With **Override: Run immediately** chosen, the notes about the policy schedule and the start time are hidden.
 4. If you need to bypass the delay, choose **Override: Run immediately** in the **Host policy** list. This sets `schedule_override=immediate` on the trigger call and fires the run as soon as the worker dequeues it.
 5. Click **Next**, choose **Approve now** on **Approval**, then click **Next** to reach **Submit**.
 6. On **Submit**, read the per-host summary (host name, patch type, effective run time) and click **Queue & patch 1 host**.
@@ -2837,7 +2869,7 @@ The reboot control is shown when your role has `can_reboot_hosts`: **Actions > R
 | The agent is too old to be rebooted from PatchMon | Update the agent on the host |
 | The agent is not connected | Schedule the reboot for a later time instead |
 
-**One host.** Click the reboot control, then choose **Now**, **After a delay** (1, 5, 15 or 30 minutes, or 1 hour) or **At a scheduled time** (your local time, at least a minute ahead and up to 30 days), optionally type a **Reason** (up to 500 characters), and confirm with **Reboot now**, **Reboot after delay** or **Schedule reboot**. When the agent is offline only **At a scheduled time** can be chosen, and the dialog explains why. If the server refuses the reboot, for example because the host's `policy.yaml` changed since the page loaded, the dialog switches to the reason and its fix.
+**One host.** Click the reboot control, then choose **Now**, **After a delay** (1, 5, 15 or 30 minutes, or 1 hour) or **At a scheduled time** (your local time, at least a minute ahead and up to 30 days), optionally type a **Reason** (up to 500 characters), and confirm with **Reboot now**, **Reboot after delay** or **Schedule reboot**. Where your time zone differs from the organisation's, planned reboots and patch runs show both, for example "03/01/2027, 14:00 London time (09:00 your time)". The short times in a patch run's list of steps are in the organisation's time zone only. When the agent is offline only **At a scheduled time** can be chosen, and the dialog explains why. If the server refuses the reboot, for example because the host's `policy.yaml` changed since the page loaded, the dialog switches to the reason and its fix.
 
 **Several hosts.** On **Hosts**, tick the hosts, at most 500 at a time, and click **Reboot selected**. Choose **When** (now, a delay, or **At a scheduled time**, at least a minute ahead and up to 30 days) and, optionally, **Seconds between hosts** to reboot them one after another rather than all together, and a **Reason**. Hosts that cannot be rebooted are counted by reason before you confirm and are not sent. Hosts whose agent is offline are included only with **At a scheduled time**; with now or a delay they are skipped. After you confirm, PatchMon lists every host it skipped and why, including any the server refused, for example a host that already has a reboot or a patch run in progress.
 
@@ -3096,7 +3128,7 @@ They have no effect on runs. Their copies in Host Policies do, so to change when
 
 ### When a run you start begins {#manual-run-timing}
 
-A run that a person or an AI assistant starts, one host or many, follows the host policy that applies to the host. Set it in the **Schedule** section of the policy, or of a host's override, under **Manual patch runs start**:
+A run that a person, an AI assistant or a script with an API credential starts, one host or many, follows the host policy that applies to the host. Set it in the **Schedule** section of the policy, or of a host's override, under **Manual patch runs start**:
 
 | Choice | In the API (`patch_delay_type`) | When the run starts |
 |---|---|---|
@@ -3162,11 +3194,11 @@ Host Policies are part of every edition, including Community, and are replacing 
 
 Every change that can alter what applies to a host is also checked against the hosts it affects, as they would be after the change: editing, deleting or reordering policies, adding or removing assignments, setting or clearing an override, creating a host with groups, changing a host's groups and deleting a group. The change is refused, and nothing is saved, when it would:
 
-- move a host from manual to automatic runs, and you do not have `can_manage_patching` (`patching_permission_required`);
+- leave a host with automatic runs in a form it did not have before, and you do not have `can_manage_patching` (`patching_permission_required`). That covers a move from manual to automatic runs, and a move between two groups, or a change of policy, that alters the schedule, the approval or the reboot setting of runs that start on their own. A change that ends in manual runs, or leaves these settings as they were, is allowed;
 - leave a host with automatic runs that reboot it, with a schedule or reboot setting it did not have before, and you do not have `can_reboot_hosts` (`reboot_permission_required`). Renaming such a policy, or a change that stops the reboots, is allowed;
-- change whether a host raises host agent down alerts, or after how long, and you do not have `can_manage_hosts` (`reporting_permission_required`). This also covers assigning, unassigning, editing, reordering or deleting policies when the group has no hosts yet, because hosts that join later would be affected.
+- change whether a host raises host agent down alerts, or after how long, and you do not have `can_manage_hosts` (`reporting_permission_required`). These rules, for patching, reboots, four-eyes, integrations and alerts alike, also cover assigning, unassigning, editing, reordering or deleting policies and changing their rings when the group has no hosts yet, and the Default policy when it covers no host yet, because hosts that join later would be affected. The refusal then names the group (`group_name`). Someone without `can_manage_approval_rules` can therefore put a four-eyes policy on a group, but not take it off again.
 
-The same check applies when you create an auto-enrolment token, or change its default group: if that group's policy starts runs on its own you need `can_manage_patching`, and if those runs also reboot you need `can_reboot_hosts` as well. If the policy gives the group's hosts other host agent down alert settings than the Default policy, you need `can_manage_hosts`. A host that later enrols with the token joins the group without a further check, since no user is involved at that point.
+The same check applies when you create an auto-enrolment token, or change its default group: if that group's policy starts runs on its own you need `can_manage_patching`, and if those runs also reboot you need `can_reboot_hosts` as well. If the policy gives the group's hosts other integration or host agent down alert settings than the Default policy, you need `can_manage_hosts`. Moving a token from one group to another, or to none (new hosts then follow the Default policy), is checked against what new hosts got before: you need `can_manage_hosts` when they would get other integration or alert settings, `can_manage_patching` when their runs would start on their own in a way they did not before, `can_reboot_hosts` when such runs would reboot them in a way they did not before, and `can_manage_approval_rules` when they would lose four-eyes approval. This holds also while the token is switched off. Deleting a group is checked in the same way when an enrolment token points at it, because the token then has no group. Switching a token on, or giving an expired one more time, is checked like creating it. A host that later enrols with the token joins the group without a further check, since no user is involved at that point.
 
 **Integrations come from policies.** A host's effective Docker, compliance mode, OpenSCAP and Docker Bench settings are what the host should have. Whenever a change alters them for a host (a policy created, edited, deleted or reordered, an assignment added or removed, an override set or cleared, rings changed, a host created, a host's groups changed, a group deleted, or the host's `policy.yaml` changing), PatchMon queues the new values as the host's pending configuration, only for hosts whose effective values changed and only for values the host does not already have. Any of those changes that alters a host's integrations needs `can_manage_hosts`, whichever route makes it; without it the change is refused with 403 and `integrations_permission_required`. A setting left unset by every policy leaves the host as it is. A value the host's `policy.yaml` forbids is always queued as off, never on, and is never sent on, whatever is pending.
 
@@ -3276,9 +3308,9 @@ A disruption is a patch run being installed, a reboot in progress, or a run that
 
 Reading rules needs `can_view_hosts`; creating, changing or deleting one needs `can_manage_policies` and `can_manage_patching`, and every change is recorded in the audit log. API: `GET` and `POST /coordination-rules`, and `GET`, `PUT` and `DELETE /coordination-rules/{id}`, with the body `{"name": "...", "kind": "max_concurrent", "limit_count": 2, "reboots_only": false, "wait_minutes": 60, "enabled": true, "targets": [{"type": "group" or "host", "id": "...", "role": "member" or "predecessor"}]}`.
 
-**Four-eyes approval.** Set `approval.approver_must_differ` to `true` (it is inherited like any other setting, and off by default) and a run that someone requested can only be approved by a different user: the requester gets 403 `approver_is_requester`. A patch you start on such a host, alone or in bulk and with or without **Override: Run immediately**, waits for approval instead of running; the response says `"four_eyes": "approval_required"`, and the patch wizard and its message say **Waiting for approval by another user** instead of queued. Dry runs still run, and approving one is checked the same way. Runs PatchMon starts itself (a recurring window, an on-available trigger, a rollout ring) have no requester, so anyone allowed to approve can approve them; that includes whoever set up the on-available or recurring policy with `approve_first`. Runs that a rollout **resume** or **override** leads to name the person who resumed or overrode it as their requester: on a four-eyes host they wait for approval like a run you start, and that person cannot approve them. Four-eyes separates requesters from approvers for runs a person asked for: someone who can change policies can still set up a schedule whose runs have no requester, and turning four-eyes off is audited.
+**Four-eyes approval.** Set `approval.approver_must_differ` to `true` (it is inherited like any other setting, and off by default) and a run that someone requested can only be approved by a different user: the requester gets 403 `approver_is_requester`. A run started with an API credential is a request of the credential's owner, so the owner cannot approve it. Do not give the secret of such a credential to people who approve runs. A patch you start on such a host, alone or in bulk and with or without **Override: Run immediately**, waits for approval instead of running; the response says `"four_eyes": "approval_required"`, and the patch wizard and its message say **Waiting for approval by another user** instead of queued. Dry runs still run, and approving one is checked the same way. Runs PatchMon starts itself (a recurring window, an on-available trigger, a rollout ring) have no requester, so anyone allowed to approve can approve them; that includes whoever set up the on-available or recurring policy with `approve_first`. Runs that a rollout **resume** or **override** leads to name the person who resumed or overrode it as their requester: on a four-eyes host they wait for approval like a run you start, and that person cannot approve them. Four-eyes separates requesters from approvers for runs a person asked for: someone who can change policies can still set up a schedule whose runs have no requester, and turning four-eyes off is audited.
 
-The requirement and the requester are recorded on the run when it is created, so turning four-eyes off later, on the policy, through a host override or by moving the host to another group, does not affect runs already waiting; deleting the requester's account does not either. A host override can turn four-eyes on but not off where its policy requires it (400 `override_cannot_loosen_approval`). Only holders of `can_manage_approval_rules` (by default `superadmin` and `admin`) can remove four-eyes from a host: any write that would turn it off for a host is refused with 403 `approval_rules_permission_required`, listing the hosts when you have `can_view_hosts`, and the refusal is audited with the hosts (`approval_rules_change_refused`). That covers editing, deleting or reordering policies (the Default policy included), adding or removing assignments, deleting or editing an override that turned it on, and moving hosts between groups, including creating a host in a group. A host enrolled with a token whose default group would drop four-eyes is refused, checked together with adding it to the group so a policy change in between cannot slip past, and no host is left behind, because enrolment has no user who could hold the permission; ask a holder to change the group's policy or the token. Turning four-eyes on, or any change that leaves it on, needs only the usual permissions. Every policy change is recorded in the audit log. Runs that were already waiting for approval before this release follow the host's current policy. Four-eyes compares user accounts, not people: one person with two accounts can approve their own run. If four-eyes is turned on or off for a host at the moment you start or approve a run there, PatchMon refuses with 409 `approval_rule_changed` and creates nothing; start or approve it again.
+The requirement and the requester are recorded on the run when it is created, so turning four-eyes off later, on the policy, through a host override or by moving the host to another group, does not affect runs already waiting; deleting the requester's account does not either. A host override can turn four-eyes on but not off where its policy requires it (400 `override_cannot_loosen_approval`). Only holders of `can_manage_approval_rules` (by default `superadmin` and `admin`) can remove four-eyes from a host: any write that would turn it off for a host is refused with 403 `approval_rules_permission_required`, listing the hosts when you have `can_view_hosts`, and the refusal is audited with the hosts (`approval_rules_change_refused`). That covers editing, deleting or reordering policies (the Default policy included), adding or removing assignments (also when the group has no hosts yet), deleting a group an enrolment token points at, deleting or editing an override that turned it on, and moving hosts between groups, including creating a host in a group. A host enrolled with a token whose default group would drop four-eyes is refused, checked together with adding it to the group so a policy change in between cannot slip past, and no host is left behind, because enrolment has no user who could hold the permission; ask a holder to change the group's policy or the token. Turning four-eyes on, or any change that leaves it on, needs only the usual permissions. Every policy change is recorded in the audit log. Runs that were already waiting for approval before this release follow the host's current policy. Four-eyes compares user accounts, not people: one person with two accounts can approve their own run. If four-eyes is turned on or off for a host at the moment you start or approve a run there, PatchMon refuses with 409 `approval_rule_changed` and creates nothing; start or approve it again.
 
 Every approval of a run waiting for approval is recorded in the audit log (`patch_run_approved`), with who approved it, the run, the host, the policy and the four-eyes outcome (`four_eyes`: `not_required`, `no_human_requester`, `passed`, or `refused` for a refused approval, recorded with `success: false`). When four-eyes applied, `four_eyes_policy_id` and `four_eyes_policy_name` name the policy that requires it at the time of the approval; `policy_id` stays the policy that started the run, and is empty for a run you started yourself. The approval is recorded together with the run it creates, so one is never saved without the other. The approve response carries the same `four_eyes` value. An approval whose run could not be queued is recorded with `success: false`, and the run it created is cancelled.
 
@@ -3293,7 +3325,7 @@ Both are inherited like any other setting. Where no override and no policy sets 
 
 The threshold is for the periodic check only: a connection that ends raises the alert at once. To ignore short disconnects, set **Alert delay** on the same row.
 
-When you upgrade, each host whose own setting was **Disabled** keeps it in its host override, so the same hosts raise alerts as before. A policy does not change these hosts while their override sets `host_down_alerts`; set it to **Inherit** in **Host Policies > Host overrides** to let the host follow its policy. A host that was set to **Enabled** gets no override, because **Enabled** did the same as the global setting (and was the default for every host in 1.4.x): it follows its policy. If you later give such a host a policy with the alerts off and still want its alerts, turn them on in its override. The API route `PATCH /hosts/{id}/host-down-alerts` still works with `can_manage_hosts` alone, writes the override, and is recorded in the audit log like any other override change. When a change of a host's groups changes its host agent down alerts, that is recorded too (`host_down_alerts_changed_by_groups`), with the values before and after for the first 50 hosts.
+When you upgrade, each host whose own setting was **Disabled** keeps it in its host override, so the same hosts raise alerts as before. A policy does not change these hosts while their override sets `host_down_alerts`; set it to **Inherit** in **Host Policies > Host overrides** to let the host follow its policy. A host that was set to **Enabled** gets no override, because **Enabled** did the same as the global setting (and was the default for every host in 1.4.x): it follows its policy. If you later give such a host a policy with the alerts off and still want its alerts, turn them on in its override. The API route `PATCH /hosts/{id}/host-down-alerts` still works with `can_manage_hosts` alone, writes the override, and is recorded in the audit log like any other override change. When a change of a host's groups changes its integrations or its host agent down alerts, that is recorded too (`host_settings_changed_by_groups`), with the values before and after for the first 50 hosts.
 
 **Run options.** A policy's `run_options` tidy up after its runs. All of them are off unless the policy turns them on. `autoremove` removes packages that were installed only as dependencies and that nothing needs any more, `purge` also deletes those packages' configuration files, `clean_cache` empties the downloaded package cache, and `apt_lock_wait_seconds` (0 to 3600) makes apt wait that long for another package tool to finish instead of failing at once. They apply only to runs a policy starts, not to runs you start yourself. Cleanup runs only after a successful patch run, never after a failed one; if a cleanup step fails, the run output says so and the run still counts as successful.
 
@@ -3333,7 +3365,7 @@ A host policy can take a snapshot of a virtual machine or container on its Proxm
    allow_guest_snapshots: true
    ```
 
-2. Verify the link of each host (needs `can_manage_hosts`): **Verify** in the [Linked hypervisor](#linked-hypervisor) card, or **Verify all links** on the node's **Guests** tab. PatchMon writes a random value inside the guest and reads it back through the node. For a virtual machine this needs the QEMU guest agent, running in the guest and turned on for it in Proxmox VE; a container does not need it. The agents on the host and on the node must both be connected for that; if one is offline or too old, PatchMon says so at once. If that does not work, **Confirm by hand** lets you type the guest's ID instead. PatchMon accepts that only when the host and the guest share a hardware UUID or MAC address, and no other guest matches the host.
+2. Verify the link of each host (needs `can_manage_hosts`): click **Runs on** on the host's **Overview** and then **Verify** (see [Linked hypervisor](#linked-hypervisor)), or **Verify all links** on the node's **Guests** tab. PatchMon writes a random value inside the guest and reads it back through the node. For a virtual machine this needs the QEMU guest agent, running in the guest and turned on for it in Proxmox VE; a container does not need it. The agents on the host and on the node must both be connected for that; if one is offline or too old, PatchMon says so at once. If that does not work, **Confirm by hand** lets you type the guest's ID instead. PatchMon accepts that only when the host and the guest share a hardware UUID or MAC address, and no other guest matches the host.
 3. In the host policy, open **Snapshot** and turn on **Take a snapshot first**.
 
 A link you confirmed by hand must be confirmed again after the guest moves to another node. For a link PatchMon verified itself, it repeats the check before every snapshot.
@@ -3570,7 +3602,7 @@ When the task has ended, read both `cgroup.freeze` files again. If one says `1`,
 
 ### Getting to Runs & History
 
-From the left sidebar, click **Patching**. The URL becomes `/patching?tab=runs` and is shareable.
+From the left sidebar, click **Patching**. The URL becomes `/patching?tab=runs` and is shareable. **Refresh** at the top right reloads the figures, the runs and the list of hosts to filter on.
 
 Deep-link filters are also supported via URL parameters:
 
@@ -3580,7 +3612,7 @@ Deep-link filters are also supported via URL parameters:
 - `/patching?tab=runs&status=pending_approval&type=patch_all`: combined filter
 - `/patching?tab=runs&status=failed,timed_out,agent_disconnected`: several statuses at once (the server accepts a comma-separated `status` list)
 
-These are the same URLs the Patching dashboard cards link to when you click the **Total runs / Active / Completed / Failed** tiles at the top of the page.
+These are the same URLs the Patching dashboard cards link to when you click the **Runs / Active / Completed / Failed** tiles at the top of the page.
 
 ---
 
@@ -3893,7 +3925,7 @@ The agent then:
 
 #### What "Pending configuration changes" means
 
-A policy change that alters a host's integrations writes the **desired** state to the PatchMon server as pending changes (see [Host Policies](#host-policies)). The change is only actually sent to the agent when you click **Apply**, which broadcasts the new config over the WebSocket. If the agent is offline, **Apply** still works: what is pending then is sent when the agent next connects, the message says so, and the button reads **Apply queued** until then. Through the API (`POST /hosts/{id}/integrations/apply-pending-config`, or the bulk routes in [Host Policies](#host-policies)) the response's `delivery` is `sent` or `queued_for_next_check_in`. For a single host, `queued_reason` then says why: `offline`, `patch_run` when the changes wait for a queued or active patch run, or `reboot` when they wait for a reboot. A change made after the Apply, or without one, waits in pending state for the next Apply.
+A policy change that alters a host's integrations writes the **desired** state to the PatchMon server as pending changes (see [Host Policies](#host-policies)). The change is only actually sent to the agent when you click **Apply**, which broadcasts the new config over the WebSocket. If the agent is offline, **Apply** still works: what is pending then is sent when the agent next connects, the message says so, and the button reads **Apply queued** until then. Through the API (`POST /hosts/{id}/integrations/apply-pending-config`, or the bulk routes in [Host Policies](#host-policies)) the response's `delivery` is `sent` or `queued_for_next_check_in`. For a single host, `queued_reason` then says why: `offline`, `patch_run` when the changes wait for a queued or active patch run, or `reboot` when they wait for a reboot. For a host that scans on a schedule, this route also sends the compliance scan interval when the agent was not yet told it. Add `?resend_scan_interval=true` to send it also when the agent was. Each send restarts the agent's scan timer, so do not use that in a script that runs often, or the host never gets to its next scan. `compliance_scan_interval` says what became of it: `sent`, `sending` when it was already on its way, `queued_for_next_check_in`, `failed`, or `nothing_pending` when there was nothing to send. With nothing else pending, `delivery` has the same value. A change made after the Apply, or without one, waits in pending state for the next Apply.
 
 You'll see `integrations.docker` change in the agent's `config.yml` shortly after **Apply** is clicked, without needing to restart the service (the update interval and integration toggles are synced at runtime).
 
@@ -4305,7 +4337,7 @@ The compliance integration on the agent runs two independent scanners on Linux: 
 
 Scheduled scans and **All Profiles** scans always run CIS Level 1 Server (CIS Level 1 on a Mac). To scan against another profile, choose it under **Profile** on the host's **Compliance** tab and click **Run scan now**. If the content for a release has no CIS profile, the agent runs another profile. Check the agent log for "Requested profile not in content".
 
-**Supported operating systems** (as surfaced by the Compliance Settings panel):
+**Supported operating systems** (as listed when you click **OpenSCAP content** on the **Hosts** tab of the Compliance page):
 
 | OS | Profiles shipped in SSG |
 |---|---|
@@ -4358,7 +4390,7 @@ Docker Bench is not available on macOS. The toggle is hidden for Macs and a Dock
 
 #### 3. NIST mSCP: macOS benchmarks
 
-**What it is.** On macOS the agent evaluates the host against the NIST macOS Security Compliance Project (mSCP) baselines instead of OpenSCAP. The mSCP rules are built into the macOS agent, one bundle per macOS version (13 Ventura to 27), so there is no scanner to install and no SSG content: **Install Scanner** and **Upgrade SSG** are refused for Macs, and new content arrives with agent updates. Compliance Settings notes this under **OpenSCAP Content**, and each Mac shows its **mSCP content** release on Host Detail.
+**What it is.** On macOS the agent evaluates the host against the NIST macOS Security Compliance Project (mSCP) baselines instead of OpenSCAP. The mSCP rules are built into the macOS agent, one bundle per macOS version (13 Ventura to 27), so there is no scanner to install and no SSG content: **Install Scanner** and **Upgrade SSG** are refused for Macs, and new content arrives with agent updates. the **OpenSCAP content** window of the Compliance page says so, and each Mac shows its **mSCP content** release on Host Detail.
 
 **Profiles.** `cis_lvl1` (**CIS Level 1 (via NIST mSCP mapping)**, the default), `cis_lvl2` (**CIS Level 2 (via NIST mSCP mapping)**), `800-53r5_low`, `800-53r5_moderate`, `800-53r5_high`, `800-171`, `cmmc_lvl1`, `cmmc_lvl2` and `disa_stig`. The CIS profiles come from mSCP's mapping of its rules to the CIS Benchmarks; they are not a CIS-certified assessment. Each rule's description lists its CIS, NIST 800-53r5 and DISA STIG references.
 
@@ -4411,9 +4443,9 @@ Mode and scanner changes wait as pending configuration until someone clicks **Ap
 
 - **Disabled**: nothing runs on this host. The scanner integration is marked off and the Compliance UI shows "Disabled" in the Mode column.
 - **On-demand**: the scheduled-scan path is disabled but manual **Run Scan** buttons still work. Use this when you only want to scan on investigation.
-- **Enabled**: the agent runs scheduled scans at the fleet-wide interval set in **Compliance → Settings → Scan Interval** (default 24 hours, configurable from 1 hour to 7 days).
+- **Enabled**: the agent runs scheduled scans at the interval set in its [host policy](#host-policies), **Compliance scan interval** under **Integrations** (default 24 hours, from 1 hour to 7 days).
 
-The fleet-wide **default compliance mode** (Compliance → Settings → Default Compliance Mode) applies to hosts that enrol themselves with an auto-enrolment token. A host added with **Add Host** follows the wizard's **Compliance** toggle instead: off means Disabled, on means scheduled.
+A host that enrols itself with an auto-enrolment token starts with the mode of the policy that applies to it: the policy of the token's host group, or the Default policy. A host added with **Add Host** does the same with the groups you pick: the wizard's **Compliance** switch shows what their policy gives. If you touch the switch, your choice counts instead of the Default policy and is kept in the host's override: on means Scheduled, off means Off. When the policy of a group you picked sets the mode, that policy decides and the switch is locked.
 
 ---
 
@@ -4433,13 +4465,13 @@ Both endpoints accept agent API-key authentication.
 #### What this means operationally
 
 - **No external network calls for OpenSCAP at scan time.** The server is the only place an agent gets SSG content from. Agents never contact `github.com` for it under any circumstance, so air-gapped fleets need nothing beyond the server access they already had for heartbeats. Docker Bench is different: it pulls its image from Docker Hub.
-- **One SSG version across the fleet.** Every agent gets the same content bundle. The Compliance Settings page shows the active version and the list of content files under **OpenSCAP Content**.
+- **One SSG version across the fleet.** Every agent gets the same content bundle. The **Hosts** tab of the Compliance page shows the active version as **OpenSCAP content**; click it for the list of content files.
 - **Version-pinned scanning.** Because the image ships with the content, upgrading the server is the way to get new SSG rules. Hosts pick the new version up automatically on the daily content check, and you can push it to a single host sooner with the API call described under "Upgrading SSG content on a host".
-- **A server with no content fails loudly.** If the content directory is empty, for example because a volume was mounted over it, the server logs a warning at startup, Compliance Settings reports the content as unavailable, and agents are told so explicitly rather than quietly falling back to some other source.
+- **A server with no content fails loudly.** If the content directory is empty, for example because a volume was mounted over it, the server logs a warning at startup, the Compliance page shows **OpenSCAP content: none on the server**, and agents are told so explicitly rather than quietly falling back to some other source.
 
 #### Where to see the active version
 
-**Compliance → Settings → OpenSCAP Content** shows:
+Click **OpenSCAP content** on the **Hosts** tab of the Compliance page to see:
 
 - The SSG version string (e.g. `0.1.77`).
 - The number of content files bundled.
@@ -4452,7 +4484,7 @@ Both endpoints accept agent API-key authentication.
 
 There are three ways in:
 
-1. **Compliance** (top-level sidebar): the fleet-wide view. Four tabs: Hosts (per-host table with scan controls, the tab it opens on), Scan Results (drill into rules), History (chronological scan list), Settings (default mode, interval, SSG content). The compliance overview charts are on the **Dashboard → Compliance** tab.
+1. **Compliance** (top-level sidebar): the fleet-wide view. Three tabs: Hosts (per-host table with scan controls, the tab it opens on), Scan Results (drill into rules) and History (chronological scan list). The mode and the scan interval are set in [host policies](#host-policies). **Refresh** at the top right reloads the figures, the running scans and the open tab. The compliance overview charts are on the **Dashboard → Compliance** tab.
 2. **Hosts → select a host → Compliance tab**: per-host drill-down with the same scan controls, latest scan summary, and rule breakdown by status, severity and section.
 3. **Dashboard → Compliance cards**: the main PatchMon dashboard includes a compliance summary card that deep-links into the Compliance page with the relevant filter applied.
 
@@ -4608,15 +4640,18 @@ Scheduled scans are the "set and forget" path. Every host with `compliance_mode=
 
 #### Fleet-wide defaults
 
-Set from **Compliance → Settings**:
+Set in **Host Policies**, in the **Integrations** section of the Default policy, of any other policy, or of one host's override:
 
-- **Default Compliance Mode**: applies to hosts that enrol themselves with an auto-enrolment token. A host added with **Add Host** follows the wizard's **Compliance** toggle instead: off means Disabled, on means scheduled.
-    - `Disabled`: such hosts enrol with compliance off. You must turn it on per host.
-    - `On-Demand`: scanning is available but not scheduled.
-    - `Enabled`: ready for scheduled scanning.
-- **Scan Interval**: how often `enabled` hosts scan. Presets: 6h, 12h, 24h (default), 48h, 3d, 7d. Also accepts a raw minutes value between 60 and 10080 (7 days).
+- **Compliance scanning**: **Off**, **On demand** (scans only when you start one) or **Scheduled**.
+- **Compliance scan interval**: how often a host in **Scheduled** mode scans, in minutes, from 60 to 10080 (7 days). Where no policy sets it, hosts scan every 1440 minutes (a day).
 
-Saving sends the new interval straight away to connected agents whose mode is `Enabled`. Hosts that are offline, on demand or added later do not receive it and keep the interval in their own `config.yml` (`scan_interval` under `integrations.compliance`, 1440 minutes by default). Set it there, or change and save the interval again while they are connected.
+Changing either needs `can_manage_policies` and `can_manage_hosts`. A new mode waits for **Apply**. A new interval needs no **Apply**. Agents that scan on a schedule get it by themselves in the background: up to ten within a minute or so, more than that spread over up to an hour so that they do not all scan together, and agents that are offline after they connect again. An agent starts counting again when it receives an interval, so its next scan comes one full interval later. That is why a change that leaves a host's interval as it was sends nothing, and an agent is told again by itself only when it may have lost the interval: once if its connection ended shortly after the message, and when it was reinstalled or its compliance scanning was just set to **Scheduled**.
+
+The host's **Policy** tab says when its agent does not have the policy's interval yet, and which one it was last told. **Send now** there sends it at once (`can_manage_hosts`). When the agent has it and the host scans on a schedule, **Send again** beside **Compliance scan interval** is there instead and sends it once more, for example after someone changed the agent's `config.yml`. Either one also applies the host's other pending changes, and the host's next scan then comes one full interval later. **Apply** on the host sends the interval only when the agent was not yet told it. Through the API, **Send again** is `POST /hosts/{id}/integrations/apply-pending-config?resend_scan_interval=true`.
+
+**After an upgrade.** These settings used to be on the **Settings** tab of the Compliance page. The Default policy takes them over: Disabled becomes **Off**, On-Demand becomes **On demand**, Enabled becomes **Scheduled**, and the interval stays the same. A value the Default policy already had is kept. The upgrade sends nothing to agents, so an interval set by hand in an agent's `config.yml` (`scan_interval` under `integrations.compliance`) stays until the policy's interval changes or you use **Send again** on the host's **Policy** tab. No host scans differently: a host that no policy gave a mode, and whose mode differs from the Default policy's, keeps its own in its host override. Set it to **Inherit** there to let the host follow its policy.
+
+The old fields `default_compliance_mode` and `compliance_scan_interval` of `PATCH /settings` still work and now change the Default policy, so a new mode also applies, after **Apply**, to existing hosts that follow it. Changing them needs `can_manage_hosts` as well as `can_manage_settings`.
 
 #### Per-host mode overrides
 
@@ -4711,7 +4746,7 @@ To push it to one host sooner:
 
 Re-running **Install Scanner** from Host Detail also re-syncs content from the server as part of the install.
 
-The Compliance Settings page always shows the server's own SSG version under **OpenSCAP Content → Bundled on server: SSG *x.y.z***. That is what the server offers to hosts, not what any one host has installed.
+The **Hosts** tab of the Compliance page always shows the server's own SSG version: **OpenSCAP content: SSG *x.y.z***. That is what the server offers to hosts, not what any one host has installed.
 
 ---
 
@@ -5013,13 +5048,15 @@ The server raises the following alert types. Each can be individually enabled, t
 | `user_created` | security | An administrator creates a user, or the first superadmin is created. Accounts created by SSO or Discord sign-in do not raise it |
 | `user_role_changed` | security | An administrator changes a user's role. SSO role sync does not raise it |
 | `user_tfa_disabled` | security | A user's two-factor authentication is removed, by the user or by an administrator's reset |
+| `api_credential_created` | security | A credential is created under **Settings → API integrations**: a scoped credential, a GetHomepage credential or an auto-enrolment token. Displayed as **API credential created**, severity **Warning**, with its name and kind, who created it, what it gives access to, when it expires and its allowed IP addresses, the widest ranges first. For a scoped credential it also says whether it reaches all hosts or is limited to host groups. A scoped credential that can start patching (**Run** under **Patching**) or reboot hosts (**Reboot** under **Reboots**) has its own title, and the first line of the alert says what it can do. It never contains the token key or secret. Changing or deleting a credential does not raise it. On by default and routed to Internal Alerts |
+| `mcp_client_added` | security | An AI assistant (MCP) client is added: a user registers it, or a user opens its sign-in page for the first time and it is added from its metadata document. That happens before the user approves or refuses access, so the alert does not mean that access was approved. Displayed as **MCP client added**, severity **Warning**, with the client's name and ID, how it was added, and the user who registered it or opened the sign-in page. Later connections, metadata updates and enabling or disabling the client do not raise it, and neither do clients the operator sets in `MCP_CLIENTS`. On by default and routed to Internal Alerts |
 | `sso_fallback_login` | system | A superadmin signs in with a password because the SSO provider is unreachable (see **Superadmin password login if SSO is down**) |
 | `sso_fallback_refused` | system | A superadmin without two-factor authentication gives the correct password while the SSO provider is unreachable, and is refused |
 | `oidc_role_sync_refused` | system | An SSO sign-in with role sync on would have demoted the last active superadmin, or the last active administrator, so the user kept their role |
 
 #### Failures on the Alerts page {#failures-on-the-alerts-page}
 
-Failed patch runs (`patch_run_failed`), failed reboots (`host_reboot_failed`) and failed compliance scans (`compliance_scan_failed`) each have an Internal Alerts event rule out of the box (all hosts, any severity), so they appear on the Alerts page without any setup. Host down, server update, agent update, policy rollout halted and host re-enrolled are routed the same way. An upgrade adds a rule only for a failure that none of your Internal Alerts rules covers yet, counting rules for all events and disabled rules, so a rule you already set up is never doubled or changed. You can edit, disable or delete these rules like any other.
+Failed patch runs (`patch_run_failed`), failed reboots (`host_reboot_failed`) and failed compliance scans (`compliance_scan_failed`) each have an Internal Alerts event rule out of the box (all hosts, any severity), so they appear on the Alerts page without any setup. Host down, server update, agent update, policy rollout halted, host re-enrolled, API credential created and MCP client added are routed the same way. An upgrade adds a rule only for a failure that none of your Internal Alerts rules covers yet, counting rules for all events and disabled rules, so a rule you already set up is never doubled or changed. You can edit, disable or delete these rules like any other.
 
 If one of these failures is not covered by an Internal Alerts rule, for example because you deleted its rule, **Reporting → Event Rules** says which failures do not reach the Alerts page and offers **Send to Internal Alerts**, which adds the missing rules in one click. To be told elsewhere as well, add rules for the same events to an email, chat or webhook destination.
 
@@ -5461,7 +5498,7 @@ Pick from the same set documented in [Alerts Overview](#alerts-overview). `host_
 
 If both **host groups** and **individual hosts** are set, the event must satisfy **both** filters. In practice you usually pick one or the other, not both.
 
-Events without a host context (e.g. `server_update`, `user_created`) are filtered out by **any** host scope you add. Leave both scope fields empty to match those as well.
+Events without a host context (e.g. `server_update`, `user_created`, `api_credential_created`) are filtered out by **any** host scope you add. Leave both scope fields empty to match those as well.
 
 #### Severity, delay, and lifecycle
 
@@ -5668,6 +5705,8 @@ Every tick in **Deliver to** adds a destination to the report's fan-out. At run-
 A report that was already being sent when the server stopped is not sent again. Its next run happens as scheduled.
 
 A report that comes to more than 10 MB is not sent. The server log says so on the line `scheduled_report: not sent`. Choose fewer sections, fewer rows per section or a smaller host group.
+
+A report whose host groups cannot be read is not sent either, and the log has the same line. Edit the report and save it again. When a report is saved through the API, a `definition` with an unknown field or a value of the wrong type is refused.
 
 For each channel type the payload adapts:
 
@@ -6157,7 +6196,7 @@ Create, modify and delete hosts, packages, and containers.
 |----------------|-------|--------------------------|
 | `can_manage_hosts` | Manage Hosts | Create / edit / delete hosts, host groups, repositories and integrations |
 | `can_manage_packages` | Manage Packages | Reserved. It does not currently unlock any action |
-| `can_manage_docker` | Manage Docker | Delete Docker containers, images, volumes and networks |
+| `can_manage_docker` | Manage Docker | Delete Docker containers, images, volumes and networks, and check all hosts for image updates |
 | `can_subscribe_calendar` | Subscribe to Calendar | Create, rename and regenerate calendar subscription feeds, which copy events to an outside calendar app. Needs `can_view_calendar` as well. Granted on upgrade to the same roles as `can_view_calendar`; new roles made from the Read-only preset do not get it |
 
 #### Operations (Medium-High risk)
@@ -6882,7 +6921,7 @@ A client is an application that may ask users for access, such as Claude or Clau
 |---|---|---|
 | **Environment** | `MCP_CLIENTS` in the server environment | No. The operator changes it in the server configuration. |
 | **Registered** | Registered on this page with **Register client** | Enable or disable |
-| **Metadata document** | Added automatically the first time the client connected, from a client metadata document at a URL the operator trusts (by default Claude's two client documents) | Enable or disable |
+| **Metadata document** | Added automatically the first time a user opened the client's sign-in page, before approving or refusing access, from a client metadata document at a URL the operator trusts (by default Claude's two client documents) | Enable or disable |
 
 Most clients that publish a metadata document at an address the server trusts need nothing from you, as long as the server can reach that address. Use **Register client** when it cannot, for example on a server without internet access, or for a client that needs a fixed client ID:
 
@@ -6894,6 +6933,8 @@ Most clients that publish a metadata document at an address the server trusts ne
 To see this again later, click **Set-up steps** on the client's row. PatchMon picks the application only when both the client ID and the redirect URI are the usual ones for it. Otherwise it opens on **Other**, and you choose the application under **Show steps for**. Clients added from a metadata document have no set-up steps: they need only the MCP URL.
 
 For `http://` redirect URIs on `localhost`, `127.0.0.1` or `[::1]`, the port may differ at sign-in, because many desktop clients pick a free port each time; the address and path must still match. A redirect URI cannot be edited later: to change one, disable the client and register a new client ID.
+
+A client added from its metadata document, or registered on this page, raises the **MCP client added** alert (`mcp_client_added`) once, which appears on the Alerts page by default. A client is added from its metadata document when a user first opens its sign-in page, so the alert does not mean that access was approved. Clients set in `MCP_CLIENTS` do not raise it. See [Alert types](#alerts-overview).
 
 **Disabling a client** revokes every connection to it straight away. Users cannot connect it again until you enable it, and enabling it does not bring old connections back: each user approves it again.
 
@@ -6974,7 +7015,7 @@ For a client added from a metadata document, PatchMon fetches the document again
 
 Whenever the document cannot be fetched, also on a client's first connection, the audit log shows **Client metadata could not be fetched** with the kind of failure. The server log has the full error.
 
-**Client metadata could not be fetched** and **Client metadata rejected** are each recorded at most once a day per client and 20 times a day in total. Every failure is in the server log.
+**Client metadata could not be fetched**, **Client metadata rejected** and, when there was no connection to revoke, **Client metadata became invalid** are each recorded at most once a day per client and 20 times a day in total. Every failure is in the server log.
 
 ---
 

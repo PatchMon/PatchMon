@@ -4,17 +4,13 @@ import { useState } from "react";
 import { useAuth } from "../../contexts/AuthContext";
 import { useSettings } from "../../contexts/SettingsContext";
 import { useInWorkspace } from "../../ee/msp/workspaces/useInWorkspace";
+import { usePortalSignup } from "../../hooks/usePortalSignup";
 import { licenseStatusQuery } from "../../queries/pageQueries";
 import {
 	COMMUNITY_OFFER_TEXT,
 	COMMUNITY_OFFER_TITLE,
 } from "../../utils/communityOffer";
 import { managerName } from "../../utils/edition";
-import {
-	installUsage,
-	portalBaseURL,
-	startSignup,
-} from "../../utils/licenceSignup";
 
 export const REGISTER_DISMISS_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -36,18 +32,19 @@ export const dismissRegisterPrompt = (userId, now = Date.now()) => {
 	} catch {}
 };
 
-const RegisterButton = ({ portalBase, status }) => (
-	<button
-		type="button"
-		onClick={() =>
-			startSignup(portalBase, status.install?.install_id, installUsage(status))
-		}
-		disabled={!status.install?.install_id}
-		className="btn-primary min-h-[44px] w-fit whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
-	>
-		Register free
-	</button>
-);
+const RegisterButton = ({ status }) => {
+	const portal = usePortalSignup();
+	return (
+		<button
+			type="button"
+			onClick={() => portal.signup(status, "Register free")}
+			disabled={!status.install?.install_id || portal.busy}
+			className="btn-primary min-h-[44px] w-fit whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
+		>
+			{portal.text("Register free")}
+		</button>
+	);
+};
 
 export const RegisterBanner = () => {
 	const { canManageLicense, entitlements, user } = useAuth();
@@ -85,7 +82,7 @@ export const RegisterBanner = () => {
 				</span>
 			</p>
 			<div className="flex items-center gap-2">
-				<RegisterButton portalBase={portalBaseURL(settings)} status={status} />
+				<RegisterButton status={status} />
 				<button
 					type="button"
 					onClick={() => {

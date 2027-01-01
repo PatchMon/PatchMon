@@ -396,7 +396,7 @@ func (h *RunScanHandler) runScan(ctx context.Context, p RunScanPayload, d *datab
 		}
 	}
 	for _, profileID := range profilesToUse {
-		if err := h.compliance.CreateRunningScan(ctx, p.HostID, profileID); err != nil {
+		if err := h.compliance.CreateRunningScan(ctx, p.HostID, profileID, p.APICredentialID, p.APICredentialName); err != nil {
 			h.log.Warn("run_scan: could not record running scan", "host_id", p.HostID, "profile_id", profileID, "error", err)
 		}
 	}

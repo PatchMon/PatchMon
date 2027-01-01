@@ -52,6 +52,13 @@ type InstallHandler struct {
 	db         database.DBProvider
 	hvLinks    *store.HypervisorsStore
 	hvMatcher  *HypervisorMatcher
+	scans      *ScanIntervals
+}
+
+// WithScanIntervals has the compliance scan interval sent again after a reinstall, which writes a new config.
+func (h *InstallHandler) WithScanIntervals(s *ScanIntervals) *InstallHandler {
+	h.scans = s
+	return h
 }
 
 // WithNotifier lets a refused report raise a host_report_rejected event.
@@ -329,6 +336,8 @@ func (h *InstallHandler) ServeInstall(w http.ResponseWriter, r *http.Request) {
 		JSON(w, http.StatusNotFound, map[string]string{"error": "Installation script not found"})
 		return
 	}
+
+	h.scans.Reinstalled(r.Context(), host.ID)
 
 	settings, _ := h.settings.GetFirst(r.Context())
 	storedURL := ""

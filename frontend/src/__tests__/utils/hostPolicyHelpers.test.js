@@ -194,6 +194,19 @@ describe("pending config", () => {
 			}).message,
 		).toMatch(/about to reboot/);
 		expect(applyDeliveryToast({ delivery: "sent" }).message).toMatch(/sent/);
+		const message =
+			"Configuration applied. The scan interval could not be sent; try Apply again.";
+		expect(
+			applyDeliveryToast({
+				delivery: "sent",
+				scannerInstallQueued: true,
+				compliance_scan_interval: "failed",
+				message,
+			}),
+		).toEqual({ type: "warning", message });
+		expect(
+			applyDeliveryToast({ delivery: "sending", message: "Already" }),
+		).toEqual({ type: "info", message: "Already" });
 	});
 
 	it("reads the queued and re-apply state", () => {

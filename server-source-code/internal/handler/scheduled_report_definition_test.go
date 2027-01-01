@@ -27,8 +27,12 @@ func TestSavingAReportChecksItsSections(t *testing.T) {
 			`{"name":"saved-by-test","definition":{"sections":["open_alerts","open_alerts"]}}`: "is listed more than once",
 			`{"name":"saved-by-test","definition":{"sections":["x"]}}`:                         "is not a section of a report",
 			`{"name":"saved-by-test","definition":{"limits":{"top_hosts":501}}}`:               "top_hosts must be at most 500",
+			`{"name":"saved-by-test","definition":{"host_group_ids":"g"}}`:                     "definition.host_group_ids has a value of the wrong type",
+			`{"name":"saved-by-test","definition":{"host_group_ids":{"id":"g"}}}`:              "host_group_ids",
+			`{"name":"saved-by-test","definition":{"host_groups":["g"]}}`:                      "host_groups",
 			`{"name":"saved-by-test"}`: "",
-			`{"name":"saved-by-test","definition":{"sections":["open_alerts","hosts_offline"],"limits":{"top_hosts":500}}}`: "",
+			`{"name":"saved-by-test","definition":{"version":1,"sections":["open_alerts"],"host_group_ids":["g"],"limits":{"top_hosts":20}}}`: "",
+			`{"name":"saved-by-test","definition":{"sections":["open_alerts","hosts_offline"],"limits":{"top_hosts":500}}}`:                   "",
 		} {
 			rc := chi.NewRouteContext()
 			rc.URLParams.Add("id", id)

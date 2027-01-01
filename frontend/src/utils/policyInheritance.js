@@ -25,6 +25,8 @@ const FORMATS = {
 	"integrations.compliance_mode": COMPLIANCE_MODE_OPTIONS,
 };
 
+const SCAN_INTERVAL = "integrations.compliance_scan_interval_minutes";
+
 const UNITS = {
 	"schedule.delay_minutes": "minutes",
 	"schedule.window_minutes": "minutes",
@@ -34,6 +36,7 @@ const UNITS = {
 	"run_options.apt_lock_wait_seconds": "seconds",
 	"schedule.offset_days": "days",
 	"reporting.host_down_threshold_seconds": "seconds",
+	[SCAN_INTERVAL]: "minutes",
 };
 
 export const BUILT_IN_VALUES = {
@@ -49,6 +52,7 @@ export const BUILT_IN_VALUES = {
 	"run_options.purge": false,
 	"run_options.clean_cache": false,
 	"approval.approver_must_differ": false,
+	[SCAN_INTERVAL]: 1440,
 };
 
 const BUILT_IN_TEXT = {
@@ -114,7 +118,8 @@ const textAt = (doc, path) => {
 
 const isReporting = (path) => path.startsWith("reporting.");
 
-const isIntegration = (path) => path.startsWith("integrations.");
+const isIntegration = (path) =>
+	path.startsWith("integrations.") && path !== SCAN_INTERVAL;
 
 const ownOverride = (src) => src?.kind === "host" && !src?.policy_id;
 

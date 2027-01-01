@@ -157,6 +157,7 @@ export const windowsPatchInfo = (row) => {
 				.trim()
 				.toLowerCase() === "driver",
 		featureUpgrade: isFeatureUpgradeRow(row),
+		patchAllLeftOut: pick(row, "patchAllLeftOut", "patch_all_left_out") || null,
 	};
 };
 

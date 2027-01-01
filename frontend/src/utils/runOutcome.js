@@ -3,8 +3,10 @@ import { isProxmox } from "./proxmox";
 import {
 	failedStep,
 	isPreparing,
+	isUsedDryRun,
 	patchedWithoutSnapshot,
 	roughSpan,
+	USED_DRY_RUN,
 } from "./runPhases";
 
 const ts = (value) => {
@@ -475,6 +477,13 @@ export const runOutcome = (run, viewer, now = Date.now()) => {
 				detail: null,
 			};
 		case "approved":
+			if (isUsedDryRun(run)) {
+				return {
+					tone: "success",
+					headline: `${USED_DRY_RUN} on ${host}.`,
+					detail: null,
+				};
+			}
 			return {
 				tone: "success",
 				headline: `Approved. The patch on ${host} runs as its own run.`,
@@ -543,6 +552,9 @@ const relativeAgo = (value, now) => {
 	return `${roughSpan(ms)} ago`;
 };
 
+export const startedByCredential = (run) =>
+	`Started by API credential ${run.api_credential_name}${run.triggered_by_username ? ` of ${run.triggered_by_username}` : ""}`;
+
 export const approvalReview = (run, viewer, now = Date.now()) => {
 	if (!run) return [];
 	const host = runHostName(run);
@@ -554,6 +566,7 @@ export const approvalReview = (run, viewer, now = Date.now()) => {
 		: "The schedule";
 	const ago = relativeAgo(run.created_at, now);
 	lines.push(`${who} asked to patch ${host}${ago ? ` ${ago}` : ""}.`);
+	if (run.api_credential_name) lines.push(`${startedByCredential(run)}.`);
 	const names = requestedNames(run);
 	const checked =
 		run.status === "validated" || run.status === "dry_run_completed";
@@ -639,7 +652,10 @@ export const runSummaryText = (run, viewer, { url, now = Date.now() } = {}) => {
 				: "Selected packages";
 	const rows = [
 		["Host", runHostName(run)],
-		["Status", STATUS_WORDS[run.status] || run.status],
+		[
+			"Status",
+			isUsedDryRun(run) ? USED_DRY_RUN : STATUS_WORDS[run.status] || run.status,
+		],
 		["What", what],
 		["Asked for by", run.triggered_by_username],
 		["Approved by", run.approved_by_username],

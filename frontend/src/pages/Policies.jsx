@@ -36,8 +36,8 @@ import { useTabParam } from "../hooks/useTabParam";
 import {
 	policiesListQuery,
 	policyUpgradeNotesQuery,
+	publicSettingsQuery,
 } from "../queries/pageQueries";
-import { settingsAPI } from "../utils/api";
 import {
 	fieldErrors,
 	policiesAPI,
@@ -136,8 +136,7 @@ const UpgradeNoteKind = ({ kind, total, canWrite }) => {
 	const titleId = useId();
 	const text = NOTE_KINDS[kind];
 	const { data: settings } = useQuery({
-		queryKey: ["settings", "public"],
-		queryFn: () => settingsAPI.getPublic().then((res) => res.data),
+		...publicSettingsQuery,
 		staleTime: 5 * 60 * 1000,
 	});
 	const ack = useMutation({

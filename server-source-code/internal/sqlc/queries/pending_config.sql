@@ -112,6 +112,8 @@ SELECT host_id FROM host_pending_config ORDER BY host_id;
 UPDATE hosts SET
     docker_hash = CASE WHEN @docker_enabled::BOOLEAN AND NOT docker_enabled THEN NULL ELSE docker_hash END,
     docker_enabled = @docker_enabled::BOOLEAN,
+    compliance_interval_recheck_at = CASE WHEN @compliance_enabled::BOOLEAN AND NOT @compliance_on_demand_only::BOOLEAN
+        AND NOT (compliance_enabled AND NOT compliance_on_demand_only) THEN NOW() ELSE compliance_interval_recheck_at END,
     compliance_enabled = @compliance_enabled::BOOLEAN,
     compliance_on_demand_only = @compliance_on_demand_only::BOOLEAN,
     compliance_openscap_enabled = @compliance_openscap_enabled::BOOLEAN,

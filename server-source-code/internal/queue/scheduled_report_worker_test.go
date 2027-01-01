@@ -265,7 +265,7 @@ func TestEveryEndOfAReportQueuesTheNextRun(t *testing.T) {
 		"no destination":          {`SELECT 1`, 0, nil, noReportDestinations},
 		"only a disabled one":     {`UPDATE notification_destinations SET enabled = false`, 1, nil, noReportDestinations},
 		"nobody accepts it":       {`UPDATE notification_destinations SET config_encrypted = '{"url":""}'`, 2, nil, "2 of 2 destinations did not accept it"},
-		"cannot be built":         {`DO $$ BEGIN UPDATE scheduled_reports SET definition = '{"host_group_ids":["g"]}'; ALTER TABLE host_group_memberships RENAME TO gone; END $$`, 1, errAny, ""},
+		"cannot be built":         {`DO $$ BEGIN UPDATE scheduled_reports SET definition = '{"host_group_ids":["g"]}'; ALTER TABLE host_group_memberships RENAME TO gone; END $$`, 1, errAny, reportNotBuilt},
 		"more than 10 MB is made": {`INSERT INTO hosts (id, friendly_name, os_type, os_version, status, api_id, api_key, created_at, updated_at) SELECT 'h'||i, repeat('x', 100000), 'Ubuntu', '24.04', 'active', 'h'||i, 'h'||i, NOW(), NOW() FROM generate_series(1, 200) i`, 1, asynq.SkipRetry, notifications.ErrReportTooLarge.Error()},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -62,6 +62,8 @@ type registry struct {
 	limits  []LimitInfo
 	uiFlags map[string]func(Entitlements) string
 	fleet   Fleet
+
+	cveService func() string
 }
 
 var reg = &registry{}
@@ -109,6 +111,19 @@ func RegisterFleet(f Fleet) {
 	reg.mu.Lock()
 	defer reg.mu.Unlock()
 	reg.fleet = f
+}
+
+// RegisterCVEService tells where CVE scanning sends its lookups; only ee.Register calls it.
+func RegisterCVEService(url func() string) {
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	reg.cveService = url
+}
+
+func registeredCVEService() func() string {
+	reg.mu.RLock()
+	defer reg.mu.RUnlock()
+	return reg.cveService
 }
 
 func registeredFleet() Fleet {

@@ -19,6 +19,7 @@ import { Link } from "react-router-dom";
 import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useToast } from "../../contexts/ToastContext";
+import { formatDate } from "../../utils/api";
 import { failedToLoad } from "../../utils/loadErrors";
 import {
 	fieldErrors,
@@ -60,7 +61,7 @@ const StatusBadge = ({ map, value }) => {
 	return <span className={`${meta.badge} w-fit`}>{meta.label}</span>;
 };
 
-const fmt = (iso) => (iso ? new Date(iso).toLocaleString() : "");
+const fmt = (iso) => (iso ? formatDate(iso) : "");
 
 const ringCount = (ro) => {
 	if (Array.isArray(ro?.rings)) return ro.rings.length;

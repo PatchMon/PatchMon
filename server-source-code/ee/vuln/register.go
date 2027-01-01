@@ -86,5 +86,10 @@ func Register(lic *license.Service) {
 				r.With(manage).Post("/scan", a.triggerScan)
 			})
 		},
+		APIModule: Module,
+		API: func(r server.APIRoutes, d server.ModuleDeps) {
+			a := &api{d: d, cve: client}
+			a.mountScoped(r)
+		},
 	})
 }
