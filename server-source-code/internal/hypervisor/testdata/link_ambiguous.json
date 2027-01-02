@@ -1,0 +1,52 @@
+{
+	"state": "ambiguous",
+	"node": null,
+	"guest": null,
+	"method": null,
+	"trust": null,
+	"verified_by": null,
+	"verified_at": null,
+	"problem": "ambiguous",
+	"candidates": [
+		{
+			"id": "d4b0f6a8-2c3e-4d5f-8a7b-9c0d1e2f3a4b",
+			"external_id": "104",
+			"id_label": "VMID",
+			"kind": "vm",
+			"name": "db-01",
+			"state": "running",
+			"node": {
+				"host_id": "8a4d2c10-1b3e-4f5a-8c7d-6e9f0a1b2c3d",
+				"name": "pve1",
+				"platform": "proxmox",
+				"platform_name": "Proxmox VE",
+				"cluster_name": "office"
+			},
+			"host": null
+		},
+		{
+			"id": "f6d2b8ca-4e50-4f71-8c9d-1e2f3a4b5c6d",
+			"external_id": "131",
+			"id_label": "VMID",
+			"kind": "vm",
+			"name": "test-7",
+			"state": "stopped",
+			"node": {
+				"host_id": "8a4d2c10-1b3e-4f5a-8c7d-6e9f0a1b2c3d",
+				"name": "pve1",
+				"platform": "proxmox",
+				"platform_name": "Proxmox VE",
+				"cluster_name": "office"
+			},
+			"host": {
+				"id": "c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f",
+				"name": "db-02"
+			}
+		}
+	],
+	"candidates_total": 2,
+	"can_verify": false,
+	"can_confirm": false,
+	"problem_code": null,
+	"verifying": false
+}

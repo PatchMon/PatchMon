@@ -36,3 +36,5 @@ dist/
 
 # AI encryption key
 .encryption_key
+
+/patchmon-sign

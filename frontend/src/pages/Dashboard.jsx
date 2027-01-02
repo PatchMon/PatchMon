@@ -1,18 +1,8 @@
-import {
-	closestCenter,
-	DndContext,
-	DragOverlay,
-	KeyboardSensor,
-	PointerSensor,
-	useSensor,
-	useSensors,
-} from "@dnd-kit/core";
+import { closestCenter, DndContext, DragOverlay } from "@dnd-kit/core";
 import {
 	arrayMove,
 	rectSortingStrategy,
 	SortableContext,
-	sortableKeyboardCoordinates,
-	useSortable,
 } from "@dnd-kit/sortable";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import confetti from "canvas-confetti";
@@ -29,15 +19,16 @@ import {
 	Tooltip,
 } from "chart.js";
 import {
+	Activity,
 	AlertTriangle,
+	BarChart3,
 	CheckCircle,
-	ChevronRight,
 	Eye,
 	EyeOff,
 	Folder,
 	GitBranch,
-	GripVertical,
 	Package,
+	Power,
 	RefreshCw,
 	RotateCcw,
 	Save,
@@ -48,9 +39,10 @@ import {
 	WifiOff,
 	X,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
-import { Bar, Doughnut, Line, Pie } from "react-chartjs-2";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Doughnut, Line, Pie } from "react-chartjs-2";
 import { useNavigate } from "react-router-dom";
+import AddHostWizard from "../components/AddHostWizard";
 import {
 	ALERTING_WIDGET_CARD_IDS,
 	AlertResponderWorkload,
@@ -61,16 +53,46 @@ import {
 	DeliveryByDestination,
 	RecentAlerts,
 } from "../components/alerting/widgets";
+import { decorateLineDatasets } from "../components/charts/chartGradients";
+import FitChart from "../components/charts/FitChart";
 import {
 	ActiveBenchmarkScans,
 	COMPLIANCE_WIDGET_CARD_IDS,
 	ComplianceProfilesPie,
-	ComplianceTrendLinePlaceholder,
 	FailuresBySeverityDoughnut,
 	HostComplianceStatusBar,
 	LastScanAgeBar,
 	OpenSCAPDistributionDoughnut,
 } from "../components/compliance/widgets";
+import { chartGridColor } from "../components/compliance/widgets/chartOptions";
+import { isCardPermitted } from "../components/dashboard/cardPermissions";
+import FavouriteHosts from "../components/dashboard/FavouriteHosts";
+import GettingStarted, {
+	shouldShowGettingStarted,
+} from "../components/dashboard/GettingStarted";
+import InventoryCard from "../components/dashboard/InventoryCard";
+import {
+	cardsToSave,
+	defaultCardOrder,
+	mergeCards,
+} from "../components/dashboard/mergeCards";
+import NeedsAttention from "../components/dashboard/NeedsAttention";
+import OsDistributionChart from "../components/dashboard/OsDistributionChart";
+import OsDistributionPie from "../components/dashboard/OsDistributionPie";
+import ServerStatusCard from "../components/dashboard/ServerStatusCard";
+import SortableDashboardCard, {
+	EDIT_CONTROL_BUTTON,
+	EDIT_CONTROLS_POSITION,
+	useEditModeSensors,
+} from "../components/dashboard/SortableDashboardCard";
+import FailedCard from "../components/FailedCard";
+import CountUp from "../components/glass/CountUp";
+import {
+	FAVOURITE_HOSTS_KEY,
+	useFavouriteHosts,
+} from "../components/hosts/useFavouriteHosts";
+import LoadError from "../components/LoadError";
+import PageHeader, { HeaderIconButton } from "../components/layout/PageHeader";
 import {
 	PATCHING_WIDGET_CARD_IDS,
 	PatchingActivePolicies,
@@ -80,12 +102,24 @@ import {
 	PatchRunStatusBoxes,
 	PatchRunsByType,
 } from "../components/patching/widgets";
+import { ChartCardHeader } from "../components/ui/CardLinkIcon";
+import StatPill, { statTone } from "../components/ui/StatPill";
+import WidgetList from "../components/ui/WidgetList";
 import { useAuth } from "../contexts/AuthContext";
 import { useTheme } from "../contexts/ThemeContext";
 import { useToast } from "../contexts/ToastContext";
+import ClientNoHosts from "../ee/msp/client/ClientNoHosts";
+import { isClientCard } from "../ee/msp/client/clientDashboard";
+import { useClientMode } from "../ee/msp/useClientMode";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import {
-	adminUsersAPI,
+	alertAssigneesQuery,
+	alertsOverviewQuery,
+	dashboardStatsQuery,
+	hostCountsQuery,
+	notReportingCount,
+} from "../queries/pageQueries";
+import {
 	alertsAPI,
 	dashboardAPI,
 	dashboardPreferencesAPI,
@@ -93,7 +127,12 @@ import {
 	settingsAPI,
 } from "../utils/api";
 import { complianceAPI } from "../utils/complianceApi";
+import { cardName, groupCardsByType } from "../utils/dashboardGroups";
+import { failedToLoad, failedUnknown, isUnknown } from "../utils/loadErrors";
 import { patchingAPI } from "../utils/patchingApi";
+import { invalidateHostScope } from "../utils/queryScopes";
+import { securityUpdatesCoverage } from "../utils/securityCoverage";
+import { trendTick, trendTitle } from "../utils/trendLabels";
 
 // Register Chart.js components
 ChartJS.register(
@@ -115,11 +154,18 @@ ChartJS.register(
 // carries, rather than through this constant.
 const ERRORED_HOSTS_FILTER = "inactive";
 
+const WIDGET_CARD_IDS = {
+	compliance: COMPLIANCE_WIDGET_CARD_IDS,
+	patching: PATCHING_WIDGET_CARD_IDS,
+	alerting: ALERTING_WIDGET_CARD_IDS,
+};
+
 // Every monitoring query the dashboard renders. Card layout and preferences are
 // deliberately absent: refreshing the data must not reshuffle a layout the user
 // is part-way through editing.
 const DASHBOARD_REFRESH_KEYS = [
 	["dashboardStats"],
+	["dashboardAttention"],
 	["packageTrends"],
 	["dashboardRecentUsers"],
 	["dashboardRecentCollection"],
@@ -127,7 +173,49 @@ const DASHBOARD_REFRESH_KEYS = [
 	["patching-dashboard"],
 	["alerts"],
 	["alert-stats"],
+	["hostCounts"],
+	["serverHealth"],
+	["serverStatus"],
+	["license", "status"],
+	FAVOURITE_HOSTS_KEY,
 ];
+
+const STATS_CARDS = [
+	"totalHosts",
+	"hostsNotReporting",
+	"hostsNeedingUpdates",
+	"upToDateHosts",
+	"totalOutdatedPackages",
+	"securityUpdates",
+	"hostsNeedingReboot",
+	"totalHostGroups",
+	"totalUsers",
+	"totalRepos",
+	"complianceStats",
+	"quickStats",
+];
+
+const CHART_CARDS = [
+	"osDistribution",
+	"osDistributionBar",
+	"osDistributionDoughnut",
+	"updateStatus",
+	"packagePriority",
+	"recentUsers",
+	"recentCollection",
+	"packageTrends",
+	"inventory",
+	"serverStatus",
+	...COMPLIANCE_WIDGET_CARD_IDS,
+	...PATCHING_WIDGET_CARD_IDS,
+	...ALERTING_WIDGET_CARD_IDS,
+];
+
+const getCardType = (cardId) => {
+	if (STATS_CARDS.includes(cardId)) return "stats";
+	if (CHART_CARDS.includes(cardId)) return "charts";
+	return "fullwidth";
+};
 
 // Drag-to-resize handle on the right edge of a card in edit mode
 const CARD_RESIZE_PIXELS_PER_COLUMN = 40;
@@ -194,55 +282,29 @@ const CardResizeHandle = ({ card_id, col_span, on_resize }) => {
 	);
 };
 
-// Wrapper for a dashboard card in edit mode: draggable with handle
-const SortableDashboardCard = ({ card_id, render_card }) => {
-	const {
-		attributes,
-		listeners,
-		setNodeRef,
-		transform,
-		transition,
-		isDragging,
-	} = useSortable({
-		id: card_id,
-	});
-
-	// Dragged card: hide in place (overlay shows the moving copy). Others: slide with translate-only and rounded pixels to avoid distortion.
-	const x = transform?.x ?? 0;
-	const y = transform?.y ?? 0;
-	const translateOnly = `translate3d(${Math.round(x)}px, ${Math.round(y)}px, 0)`;
-	const style = isDragging
-		? { opacity: 0 }
-		: {
-				transform: translateOnly,
-				transition,
-				opacity: 1,
-				willChange: transform ? "transform" : undefined,
-				backfaceVisibility: "hidden",
-			};
-
-	return (
-		<div
-			ref={setNodeRef}
-			style={style}
-			className="relative flex h-full min-h-0 flex-col overflow-hidden"
-		>
-			<button
-				type="button"
-				{...attributes}
-				{...listeners}
-				className="absolute top-2 right-2 z-10 p-1.5 rounded bg-secondary-100 dark:bg-secondary-700 text-secondary-500 hover:text-secondary-700 dark:hover:text-secondary-300 cursor-grab active:cursor-grabbing"
-				aria-label="Drag to reorder"
-			>
-				<GripVertical className="h-4 w-4" />
-			</button>
-			<div className="min-h-0 flex-1 overflow-auto">{render_card(card_id)}</div>
-		</div>
-	);
+const UPDATE_STATUS_COLOURS = {
+	upToDate: "#10B981",
+	needsUpdates: "#F59E0B",
+	inactive: "#EF4444",
+	awaitingData: "#6B7280",
 };
 
-const Dashboard = () => {
+const decoratePackageTrends = (d) =>
+	d?.chartData
+		? {
+				...d,
+				chartData: {
+					...d.chartData,
+					datasets: decorateLineDatasets(d.chartData.datasets),
+				},
+			}
+		: d;
+const Dashboard = ({ onEditModeChange }) => {
 	const [dashboard_edit_mode, set_dashboard_edit_mode] = useState(false);
+	useEffect(() => {
+		onEditModeChange?.(dashboard_edit_mode);
+		return () => onEditModeChange?.(false);
+	}, [dashboard_edit_mode, onEditModeChange]);
 	const [edit_mode_order, set_edit_mode_order] = useState(null);
 	const [edit_mode_layout, set_edit_mode_layout] = useState(null);
 	const [cardPreferences, setCardPreferences] = useState([]);
@@ -257,8 +319,13 @@ const Dashboard = () => {
 	const navigate = useNavigate();
 	const query_client = useQueryClient();
 	const toast = useToast();
-	const { isDark } = useTheme();
-	const { user, permissions, hasModule } = useAuth();
+	const { isDark, isGlass } = useTheme();
+	const { permissions, canManageHosts, canManagePolicies } = useAuth();
+	const [showAddHost, setShowAddHost] = useState(false);
+	const clientMode = useClientMode();
+	const cardPermitted = (cardId) =>
+		(!clientMode || isClientCard(cardId)) &&
+		isCardPermitted(cardId, permissions, WIDGET_CARD_IDS);
 
 	// First-time setup celebration
 	useEffect(() => {
@@ -303,11 +370,11 @@ const Dashboard = () => {
 
 	// New navigation handlers for top cards
 	const handleUsersClick = () => {
-		navigate("/users");
+		navigate("/settings/users");
 	};
 
 	const handleHostGroupsClick = () => {
-		navigate("/options");
+		navigate("/settings/host-groups");
 	};
 
 	const handleRepositoriesClick = () => {
@@ -334,23 +401,6 @@ const Dashboard = () => {
 
 	const handleUpdateStatusClick = () => {
 		navigate("/hosts?filter=needsUpdates", { replace: true });
-	};
-
-	// Chart click handlers - OS distribution (bar/pie/doughnut) click navigates to hosts filtered by os_type + os_version
-	const handleOSChartClick = (_, elements) => {
-		if (elements.length > 0 && stats?.charts?.osDistribution) {
-			const elementIndex = elements[0].index;
-			const osItem = stats.charts.osDistribution[elementIndex];
-			if (osItem?.name) {
-				const params = new URLSearchParams();
-				params.set("osFilter", (osItem.os_type || osItem.name).toLowerCase());
-				if (osItem.os_version) {
-					params.set("osVersionFilter", osItem.os_version);
-				}
-				params.set("showFilters", "true");
-				navigate(`/hosts?${params.toString()}`, { replace: true });
-			}
-		}
 	};
 
 	const handleUpdateStatusChartClick = (_, elements) => {
@@ -411,15 +461,8 @@ const Dashboard = () => {
 		}
 	};
 
-	const {
-		data: stats,
-		isLoading,
-		error,
-		refetch,
-	} = useQuery({
-		queryKey: ["dashboardStats"],
-		queryFn: () => dashboardAPI.getStats().then((res) => res.data),
-	});
+	const statsQuery = useQuery(dashboardStatsQuery);
+	const { data: stats, isLoading } = statsQuery;
 
 	// The header button refreshes the whole screen, not just this query.
 	const { refresh: refreshDashboard, isRefreshing } = usePageRefresh(
@@ -427,13 +470,7 @@ const Dashboard = () => {
 	);
 
 	// Package trends data query
-	const {
-		data: packageTrendsData,
-		isLoading: packageTrendsLoading,
-		error: _packageTrendsError,
-		refetch: refetchPackageTrends,
-		isFetching: packageTrendsFetching,
-	} = useQuery({
+	const trendsQuery = useQuery({
 		queryKey: ["packageTrends", packageTrendsPeriod, packageTrendsHost],
 		queryFn: ({ queryKey }) => {
 			const [, period, host] = queryKey;
@@ -443,19 +480,37 @@ const Dashboard = () => {
 			}
 			return dashboardAPI.getPackageTrends(params).then((res) => res.data);
 		},
+		select: decoratePackageTrends,
 		// Deliberately above the 60s default. This aggregates up to a year of
 		// system_statistics with no server-side cache, and the series is
 		// day-granular, so refetching it on every remount past a minute costs a
 		// lot and can change nothing. The Refresh button still forces it.
 		staleTime: 5 * 60 * 1000,
+		enabled: cardPermitted("packageTrends"),
 	});
 
+	const {
+		data: packageTrendsData,
+		isLoading: packageTrendsLoading,
+		refetch: refetchPackageTrends,
+		isFetching: packageTrendsFetching,
+	} = trendsQuery;
+
+	const trendsHost = packageTrendsData?.hosts?.find(
+		(h) => h.id === packageTrendsHost,
+	);
+	const packageTrendsHostName = trendsHost
+		? trendsHost.friendly_name || trendsHost.hostname
+		: undefined;
+
 	// Fetch user's dashboard preferences (must be fetched before recentUsers query)
-	const { data: preferences } = useQuery({
+	const preferencesQuery = useQuery({
 		queryKey: ["dashboardPreferences"],
 		queryFn: () => dashboardPreferencesAPI.get().then((res) => res.data),
 		staleTime: 5 * 60 * 1000, // Consider data fresh for 5 minutes
 	});
+
+	const preferences = preferencesQuery.data;
 
 	// Fetch recent users (permission protected server-side)
 	// Only fetch if user has permission AND the card is enabled in user's preferences
@@ -463,7 +518,7 @@ const Dashboard = () => {
 	const isRecentUsersCardEnabled = cardPreferences.some(
 		(card) => card.cardId === "recentUsers" && card.enabled,
 	);
-	const { data: recentUsers } = useQuery({
+	const recentUsersQuery = useQuery({
 		queryKey: ["dashboardRecentUsers"],
 		queryFn: () => dashboardAPI.getRecentUsers().then((res) => res.data),
 		staleTime: 60 * 1000,
@@ -473,58 +528,70 @@ const Dashboard = () => {
 			preferences !== undefined, // Only fetch if user has permission, card is enabled, and preferences are loaded
 	});
 
+	const recentUsers = recentUsersQuery.data;
+
+	const hostCountsResult = useQuery({
+		...hostCountsQuery,
+		enabled:
+			cardPermitted("hostsNotReporting") &&
+			(dashboard_edit_mode ||
+				cardPreferences.some(
+					(c) => c.cardId === "hostsNotReporting" && c.enabled,
+				)),
+	});
+	const notReporting = notReportingCount(hostCountsResult.data);
+
 	// Fetch recent collection (permission protected server-side)
-	const { data: recentCollection } = useQuery({
+	const recentCollectionQuery = useQuery({
 		queryKey: ["dashboardRecentCollection"],
 		queryFn: () => dashboardAPI.getRecentCollection().then((res) => res.data),
 		staleTime: 60 * 1000,
+		enabled: cardPermitted("recentCollection"),
 	});
 
-	// Fetch compliance dashboard only when at least one compliance card is enabled and user can view hosts
-	const has_view_hosts = permissions?.can_view_hosts === true;
+	const recentCollection = recentCollectionQuery.data;
+
 	const is_any_compliance_card_enabled =
 		cardPreferences.some(
 			(c) => COMPLIANCE_WIDGET_CARD_IDS.includes(c.cardId) && c.enabled,
 		) ||
 		cardPreferences.some((c) => c.cardId === "complianceStats" && c.enabled);
-	const { data: compliance_dashboard } = useQuery({
+	const complianceQuery = useQuery({
 		queryKey: ["compliance-dashboard"],
 		queryFn: () => complianceAPI.getDashboard().then((res) => res.data),
 		staleTime: 60 * 1000,
-		enabled:
-			has_view_hosts &&
-			is_any_compliance_card_enabled &&
-			hasModule("compliance"),
+		enabled: cardPermitted("complianceStats") && is_any_compliance_card_enabled,
 	});
+
+	const compliance_dashboard = complianceQuery.data;
 
 	// Fetch patching dashboard only when at least one patching card is enabled
 	const is_any_patching_card_enabled = cardPreferences.some(
 		(c) => PATCHING_WIDGET_CARD_IDS.includes(c.cardId) && c.enabled,
 	);
-	const { data: patching_dashboard } = useQuery({
+	const patchingQuery = useQuery({
 		queryKey: ["patching-dashboard"],
 		queryFn: () => patchingAPI.getDashboard(),
 		staleTime: 30 * 1000,
 		refetchInterval: 30 * 1000,
-		enabled:
-			has_view_hosts && is_any_patching_card_enabled && hasModule("patching"),
+		enabled: cardPermitted("patchingRunStatus") && is_any_patching_card_enabled,
 	});
 
+	const patching_dashboard = patchingQuery.data;
+
 	// Fetch alerting data only when at least one alerting card is enabled
-	const is_any_alerting_card_enabled = cardPreferences.some(
-		(c) => ALERTING_WIDGET_CARD_IDS.includes(c.cardId) && c.enabled,
-	);
-	const { data: alerting_alerts } = useQuery({
-		queryKey: ["alerts"],
-		queryFn: async () => {
-			const response = await alertsAPI.getAlerts();
-			return response.data.data || [];
-		},
+	const is_any_alerting_card_enabled =
+		cardPermitted("alertStatusBoxes") &&
+		cardPreferences.some(
+			(c) => ALERTING_WIDGET_CARD_IDS.includes(c.cardId) && c.enabled,
+		);
+	const alertOverviewQuery = useQuery({
+		...alertsOverviewQuery,
 		staleTime: 30 * 1000,
-		refetchInterval: 30 * 1000,
 		enabled: is_any_alerting_card_enabled,
 	});
-	const { data: alerting_stats } = useQuery({
+	const alerting_overview = alertOverviewQuery.data;
+	const alertStatsQuery = useQuery({
 		queryKey: ["alert-stats"],
 		queryFn: async () => {
 			const response = await alertsAPI.getAlertStats();
@@ -534,39 +601,41 @@ const Dashboard = () => {
 		refetchInterval: 30 * 1000,
 		enabled: is_any_alerting_card_enabled,
 	});
+	const alerting_stats = alertStatsQuery.data;
 	const { data: alerting_users } = useQuery({
-		queryKey: ["users", "for-assignment"],
-		queryFn: async () => {
-			try {
-				const response = await adminUsersAPI.listForAssignment();
-				return response.data.data || [];
-			} catch (_e) {
-				return [];
-			}
-		},
-		staleTime: 5 * 60 * 1000,
-		enabled: is_any_alerting_card_enabled,
+		...alertAssigneesQuery,
+		enabled:
+			is_any_alerting_card_enabled && permissions?.can_view_users === true,
 	});
 
 	// Fetch settings to get the agent update interval
 	const { data: settings } = useQuery({
 		queryKey: ["settings"],
 		queryFn: () => settingsAPI.get().then((res) => res.data),
+		enabled: permissions?.can_manage_settings === true,
 	});
 
 	// Fetch default card configuration
-	const { data: defaultCards } = useQuery({
+	const defaultCardsQuery = useQuery({
 		queryKey: ["dashboardDefaultCards"],
 		queryFn: () =>
 			dashboardPreferencesAPI.getDefaults().then((res) => res.data),
 	});
 
+	const defaultCards = defaultCardsQuery.data;
+
 	// Fetch dashboard row layout (column counts per row type)
-	const { data: dashboard_layout } = useQuery({
+	const layoutQuery = useQuery({
 		queryKey: ["dashboardLayout"],
 		queryFn: () => dashboardPreferencesAPI.getLayout().then((res) => res.data),
 		staleTime: 5 * 60 * 1000,
 	});
+	const dashboard_layout = layoutQuery.data;
+	const savedCardsKnown = !isUnknown(
+		preferencesQuery,
+		defaultCardsQuery,
+		layoutQuery,
+	);
 
 	// Update dashboard preferences (used by edit-mode save; state reset is in handle_edit_mode_save)
 	const update_preferences_mutation = useMutation({
@@ -600,48 +669,20 @@ const Dashboard = () => {
 		},
 	});
 
-	// Merge preferences with default cards (normalize snake_case from API).
-	// The /defaults endpoint now returns col_span per card so the frontend
-	// no longer needs to hardcode fallback spans.
+	const { favourites } = useFavouriteHosts();
+	const hasFavourites = favourites.length > 0;
+	const had_favourites_ref = useRef(false);
+	const savedCardsPending = preferencesQuery.isPending;
+
 	useEffect(() => {
-		if (preferences && defaultCards) {
-			const normalizedPreferences = preferences.map((p) => ({
-				cardId: p.cardId ?? p.card_id,
-				enabled: p.enabled,
-				order: p.order,
-				col_span: p.col_span ?? p.colSpan ?? 1,
-			}));
-
-			const mergedCards = defaultCards
-				.map((defaultCard) => {
-					const userPreference = normalizedPreferences.find(
-						(p) => p.cardId === defaultCard.cardId,
-					);
-					return {
-						...defaultCard,
-						enabled: userPreference
-							? userPreference.enabled
-							: defaultCard.enabled,
-						order: userPreference ? userPreference.order : defaultCard.order,
-						col_span:
-							userPreference?.col_span != null
-								? Math.min(3, Math.max(1, Number(userPreference.col_span)))
-								: Math.min(3, Math.max(1, Number(defaultCard.col_span ?? 1))),
-					};
-				})
-				.sort((a, b) => a.order - b.order);
-
-			setCardPreferences(mergedCards);
-		} else if (defaultCards) {
-			const with_default_col_span = defaultCards.map((c) => ({
-				...c,
-				col_span: Math.min(3, Math.max(1, Number(c.col_span ?? 1))),
-			}));
-			setCardPreferences(
-				with_default_col_span.sort((a, b) => a.order - b.order),
-			);
-		}
-	}, [preferences, defaultCards]);
+		if (!defaultCards || savedCardsPending) return;
+		setCardPreferences(
+			mergeCards(defaultCards, preferences, {
+				hasFavourites,
+				typeOf: getCardType,
+			}),
+		);
+	}, [preferences, savedCardsPending, defaultCards, hasFavourites]);
 
 	// Clear edit-mode order when exiting dashboard edit mode (e.g. after cancel)
 	useEffect(() => {
@@ -651,12 +692,7 @@ const Dashboard = () => {
 	}, [dashboard_edit_mode, edit_mode_order]);
 
 	// DnD sensors for edit mode
-	const edit_mode_sensors = useSensors(
-		useSensor(PointerSensor),
-		useSensor(KeyboardSensor, {
-			coordinateGetter: sortableKeyboardCoordinates,
-		}),
-	);
+	const edit_mode_sensors = useEditModeSensors();
 
 	const handle_edit_mode_drag_end = useCallback((event) => {
 		set_active_drag_id(null);
@@ -688,18 +724,17 @@ const Dashboard = () => {
 
 	const handle_edit_mode_save = useCallback(async () => {
 		if (!edit_mode_order) return;
-		const preferences = edit_mode_order.map((c) => ({
-			cardId: c.cardId,
-			enabled: c.enabled,
-			order: Number(c.order),
-			col_span: Math.min(3, Math.max(1, Number(c.col_span ?? 1))),
-		}));
+		const next = cardsToSave(
+			edit_mode_order,
+			preferences,
+			had_favourites_ref.current,
+		);
 		const layout_changed =
 			edit_mode_layout &&
 			(dashboard_layout?.stats_columns !== edit_mode_layout.stats_columns ||
 				dashboard_layout?.charts_columns !== edit_mode_layout.charts_columns);
 		const pending = [];
-		pending.push(update_preferences_mutation.mutateAsync(preferences));
+		pending.push(update_preferences_mutation.mutateAsync(next));
 		if (layout_changed) {
 			pending.push(
 				update_layout_mutation.mutateAsync({
@@ -720,6 +755,7 @@ const Dashboard = () => {
 		edit_mode_order,
 		edit_mode_layout,
 		dashboard_layout,
+		preferences,
 		update_preferences_mutation,
 		update_layout_mutation,
 	]);
@@ -734,20 +770,20 @@ const Dashboard = () => {
 	const handle_edit_mode_reset = useCallback(() => {
 		if (!defaultCards) return;
 		set_edit_mode_order(
-			defaultCards
-				.map((c) => ({
-					cardId: c.cardId,
-					enabled: c.enabled,
-					order: c.order,
-					col_span: Math.min(3, Math.max(1, Number(c.col_span ?? 1))),
-				}))
-				.sort((a, b) => a.order - b.order),
+			defaultCardOrder(defaultCards).map((c) => ({
+				cardId: c.cardId,
+				enabled: c.enabled,
+				order: c.order,
+				col_span: c.col_span,
+			})),
 		);
 		set_edit_mode_layout({ stats_columns: 6, charts_columns: 4 });
 	}, [defaultCards]);
 
 	// Enter rearrange-cards (edit) mode: used by settings icon and openDashboardSettings event
 	const handle_enter_edit_mode = useCallback(() => {
+		if (!savedCardsKnown) return;
+		had_favourites_ref.current = hasFavourites;
 		set_edit_mode_order(
 			cardPreferences.map((c) => ({
 				cardId: c.cardId,
@@ -761,7 +797,7 @@ const Dashboard = () => {
 			charts_columns: dashboard_layout?.charts_columns ?? 4,
 		});
 		set_dashboard_edit_mode(true);
-	}, [cardPreferences, dashboard_layout]);
+	}, [cardPreferences, dashboard_layout, savedCardsKnown, hasFavourites]);
 
 	// Listen for custom event from Layout component (e.g. header settings icon)
 	useEffect(() => {
@@ -786,101 +822,54 @@ const Dashboard = () => {
 	// Helper function to check if a card should be displayed
 	// Also checks permissions to ensure users can't see cards they don't have access to
 	const isCardEnabled = (cardId) => {
+		if (!cardPermitted(cardId)) return false;
 		const card = cardPreferences.find((c) => c.cardId === cardId);
 		if (!card) return true; // Default to enabled if not found
-
-		// Check permissions for cards that require specific permissions
-		if (cardId === "totalUsers" || cardId === "recentUsers") {
-			if (permissions?.can_view_users !== true) {
-				return false; // Hide card if user doesn't have permission
-			}
-		}
-		if (
-			cardId === "complianceStats" ||
-			COMPLIANCE_WIDGET_CARD_IDS.includes(cardId)
-		) {
-			if (permissions?.can_view_hosts !== true) {
-				return false; // Hide compliance cards if user can't view hosts
-			}
-		}
-		if (PATCHING_WIDGET_CARD_IDS.includes(cardId)) {
-			if (permissions?.can_view_hosts !== true) {
-				return false;
-			}
-		}
-		if (ALERTING_WIDGET_CARD_IDS.includes(cardId)) {
-			if (permissions?.can_view_hosts !== true) {
-				return false;
-			}
-		}
-
 		return card.enabled;
 	};
 
-	// Helper function to get card type for layout grouping
-	const getCardType = (cardId) => {
-		if (
-			[
-				"totalHosts",
-				"hostsNeedingUpdates",
-				"upToDateHosts",
-				"totalOutdatedPackages",
-				"securityUpdates",
-				"hostsNeedingReboot",
-				"totalHostGroups",
-				"totalUsers",
-				"totalRepos",
-				"complianceStats",
-				"quickStats",
-			].includes(cardId)
-		) {
-			return "stats";
-		} else if (
-			[
-				"osDistribution",
-				"osDistributionBar",
-				"osDistributionDoughnut",
-				"updateStatus",
-				"packagePriority",
-				"recentUsers",
-				"recentCollection",
-				...COMPLIANCE_WIDGET_CARD_IDS,
-				...PATCHING_WIDGET_CARD_IDS,
-				...ALERTING_WIDGET_CARD_IDS,
-			].includes(cardId)
-		) {
-			return "charts";
-		} else if (["packageTrends"].includes(cardId)) {
-			return "charts";
-		} else if (["erroredHosts"].includes(cardId)) {
-			return "fullwidth";
-		}
-		return "fullwidth"; // Default to full width
-	};
-
-	// Tailwind grid-cols classes so they are included in the bundle (2–6 columns)
 	const GRID_COLS_CLASS = {
 		2: "lg:grid-cols-2",
 		3: "lg:grid-cols-3",
 		4: "lg:grid-cols-4",
-		5: "lg:grid-cols-5",
-		6: "lg:grid-cols-6",
+		5: "md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5",
 	};
 
+	const STATS_GRID_COLS = {
+		2: "grid-cols-2",
+		3: "grid-cols-2 md:grid-cols-3",
+		4: "grid-cols-2 md:grid-cols-3 lg:grid-cols-4",
+		5: "grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5",
+		6: "grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6",
+	};
 	// Fixed row heights so card heights match between edit mode and normal view (no dynamic jump when reordering)
-	const STATS_ROW_HEIGHT = "grid-auto-rows-[8rem]";
 	const CHARTS_ROW_HEIGHT = "grid-auto-rows-[320px]";
 	const FULLWIDTH_ROW_HEIGHT = "grid-auto-rows-[300px]";
 
+	const isSixPillRow = (cards) => {
+		const pills = cards.filter((card) => card.enabled !== false);
+		return (
+			pills.some((card) => card.cardId === "hostsNotReporting") &&
+			pills.reduce(
+				(count, card) => count + (card.cardId === "quickStats" ? 4 : 1),
+				0,
+			) === 6
+		);
+	};
+
+	const SIX_PILLS_GRID =
+		"grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6";
+
 	// Helper: get grid class for a group type given a layout object (used for edit mode and normal view)
-	const getGroupClassNameForLayout = (cardType, layout) => {
+	const getGroupClassNameForLayout = (cardType, layout, cards) => {
 		const stats_cols = layout?.stats_columns ?? 6;
 		const charts_cols = layout?.charts_columns ?? 4;
-		const stats_lg = GRID_COLS_CLASS[stats_cols] ?? "lg:grid-cols-6";
 		const charts_lg = GRID_COLS_CLASS[charts_cols] ?? "lg:grid-cols-4";
 		switch (cardType) {
 			case "stats":
-				return `grid grid-cols-2 sm:grid-cols-3 ${stats_lg} gap-3 sm:gap-4 ${STATS_ROW_HEIGHT}`;
+				if (stats_cols === 6 && isSixPillRow(cards))
+					return `grid ${SIX_PILLS_GRID} gap-2 sm:gap-3 xl:gap-2 2xl:gap-3`;
+				return `grid ${STATS_GRID_COLS[stats_cols] ?? STATS_GRID_COLS[6]} gap-2 sm:gap-3`;
 			case "charts":
 				return `grid grid-cols-1 ${charts_lg} gap-4 sm:gap-6 ${CHARTS_ROW_HEIGHT}`;
 			case "widecharts":
@@ -893,8 +882,8 @@ const Dashboard = () => {
 	};
 
 	// Helper function to get CSS class for card group (uses saved layout when present)
-	const getGroupClassName = (cardType) =>
-		getGroupClassNameForLayout(cardType, dashboard_layout);
+	const getGroupClassName = (group) =>
+		getGroupClassNameForLayout(group.type, dashboard_layout, group.cards);
 
 	// Column span class per card (1–3 columns)
 	const COL_SPAN_CLASS = {
@@ -910,267 +899,167 @@ const Dashboard = () => {
 		return COL_SPAN_CLASS[span] ?? "";
 	};
 
+	const securityCoverage = securityUpdatesCoverage(stats);
+
 	// Helper function to render a card by ID
+	const cardQueries = {
+		...Object.fromEntries(
+			COMPLIANCE_WIDGET_CARD_IDS.map((id) => [id, [complianceQuery]]),
+		),
+		complianceActiveBenchmarkScans: [],
+		...Object.fromEntries(
+			PATCHING_WIDGET_CARD_IDS.map((id) => [id, [patchingQuery]]),
+		),
+		...Object.fromEntries(
+			ALERTING_WIDGET_CARD_IDS.map((id) => [id, [alertOverviewQuery]]),
+		),
+		alertStatusBoxes: [alertStatsQuery, alertOverviewQuery],
+		alertSeverityDoughnut: [alertStatsQuery],
+		deliveryByDestination: [],
+		recentUsers: [recentUsersQuery],
+		recentCollection: [recentCollectionQuery],
+	};
+
 	const renderCard = (cardId) => {
+		const queries = cardQueries[cardId] ?? [];
+		if (failedUnknown(...queries)) {
+			return <FailedCard title={cardName(cardId)} query={queries} />;
+		}
 		switch (cardId) {
 			case "hostsNeedingReboot":
 				return (
-					<button
-						type="button"
-						className="card p-3 sm:p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 w-full text-left h-full min-h-[7rem] flex flex-col justify-center"
+					<StatPill
+						icon={Power}
+						iconClass={statTone(stats.cards.hostsNeedingReboot > 0).iconClass}
+						label="Needs Reboots"
+						short="Reboots"
+						value={<CountUp value={stats.cards.hostsNeedingReboot} />}
 						onClick={handleNeedsRebootClick}
-						onKeyDown={(e) => {
-							if (e.key === "Enter" || e.key === " ") {
-								e.preventDefault();
-								handleNeedsRebootClick();
-							}
-						}}
-					>
-						<div className="flex items-center">
-							<div className="flex-shrink-0">
-								<RotateCcw className="h-5 w-5 text-orange-600 mr-2" />
-							</div>
-							<div className="w-0 flex-1">
-								<p className="text-sm text-secondary-500 dark:text-white">
-									Needs Reboots
-								</p>
-								<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-									{stats.cards.hostsNeedingReboot}
-								</p>
-							</div>
-						</div>
-					</button>
+					/>
 				);
 			case "totalHosts":
 				return (
-					<button
-						type="button"
-						className="card p-3 sm:p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 w-full text-left h-full min-h-[7rem] flex flex-col justify-center"
+					<StatPill
+						icon={Server}
+						iconClass={statTone(false).iconClass}
+						label="Total Hosts"
+						short="Hosts"
+						value={<CountUp value={stats.cards.totalHosts} />}
 						onClick={handleTotalHostsClick}
-						onKeyDown={(e) => {
-							if (e.key === "Enter" || e.key === " ") {
-								e.preventDefault();
-								handleTotalHostsClick();
-							}
-						}}
-					>
-						<div className="flex items-center">
-							<div className="flex-shrink-0">
-								<Server className="h-5 w-5 text-primary-600 mr-2" />
-							</div>
-							<div className="w-0 flex-1">
-								<p className="text-sm text-secondary-500 dark:text-white">
-									Total Hosts
-								</p>
-								<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-									{stats.cards.totalHosts}
-								</p>
-							</div>
-						</div>
-					</button>
+					/>
 				);
+
+			case "hostsNotReporting":
+				return (
+					<StatPill
+						icon={WifiOff}
+						{...statTone(
+							notReporting > 0,
+							hostCountsResult.data?.down > 0 ? "danger" : "warning",
+						)}
+						label="Not Reporting"
+						short="No report"
+						value={<CountUp value={notReporting ?? "-"} />}
+						onClick={handleErroredHostsClick}
+					/>
+				);
+
+			case "favouriteHosts":
+				return <FavouriteHosts />;
+
+			case "inventory":
+				return <InventoryCard distribution={stats.charts.osDistribution} />;
+
+			case "serverStatus":
+				return <ServerStatusCard />;
 
 			case "hostsNeedingUpdates":
 				return (
-					<button
-						type="button"
-						className="card p-3 sm:p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 w-full text-left h-full min-h-[7rem] flex flex-col justify-center"
+					<StatPill
+						icon={AlertTriangle}
+						iconClass={statTone(stats.cards.hostsNeedingUpdates > 0).iconClass}
+						label="Needs Updating"
+						short="Updates"
+						value={<CountUp value={stats.cards.hostsNeedingUpdates} />}
 						onClick={handleHostsNeedingUpdatesClick}
-						onKeyDown={(e) => {
-							if (e.key === "Enter" || e.key === " ") {
-								e.preventDefault();
-								handleHostsNeedingUpdatesClick();
-							}
-						}}
-					>
-						<div className="flex items-center">
-							<div className="flex-shrink-0">
-								<AlertTriangle className="h-5 w-5 text-warning-600 mr-2" />
-							</div>
-							<div className="w-0 flex-1">
-								<p className="text-sm text-secondary-500 dark:text-white">
-									Needs Updating
-								</p>
-								<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-									{stats.cards.hostsNeedingUpdates}
-								</p>
-							</div>
-						</div>
-					</button>
+					/>
 				);
 
 			case "upToDateHosts":
 				return (
-					<button
-						type="button"
-						className="card p-3 sm:p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 w-full text-left h-full min-h-[7rem] flex flex-col justify-center"
+					<StatPill
+						icon={CheckCircle}
+						iconClass={statTone(false).iconClass}
+						label="Up to date"
+						value={<CountUp value={stats.cards.upToDateHosts} />}
 						onClick={handleUpToDateClick}
-						onKeyDown={(e) => {
-							if (e.key === "Enter" || e.key === " ") {
-								e.preventDefault();
-								handleUpToDateClick();
-							}
-						}}
-					>
-						<div className="flex items-center">
-							<div className="flex-shrink-0">
-								<CheckCircle className="h-5 w-5 text-success-600 mr-2" />
-							</div>
-							<div className="w-0 flex-1">
-								<p className="text-sm text-secondary-500 dark:text-white">
-									Up to date
-								</p>
-								<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-									{stats.cards.upToDateHosts}
-								</p>
-							</div>
-						</div>
-					</button>
+					/>
 				);
 
 			case "totalOutdatedPackages":
 				return (
-					<button
-						type="button"
-						className="card p-3 sm:p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 w-full text-left h-full min-h-[7rem] flex flex-col justify-center"
+					<StatPill
+						icon={Package}
+						iconClass={
+							statTone(stats.cards.totalOutdatedPackages > 0).iconClass
+						}
+						label="Outdated Packages"
+						short="Outdated"
+						value={<CountUp value={stats.cards.totalOutdatedPackages} />}
 						onClick={handleOutdatedPackagesClick}
-						onKeyDown={(e) => {
-							if (e.key === "Enter" || e.key === " ") {
-								e.preventDefault();
-								handleOutdatedPackagesClick();
-							}
-						}}
-					>
-						<div className="flex items-center">
-							<div className="flex-shrink-0">
-								<Package className="h-5 w-5 text-secondary-600 mr-2" />
-							</div>
-							<div className="w-0 flex-1">
-								<p className="text-sm text-secondary-500 dark:text-white">
-									Outdated Packages
-								</p>
-								<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-									{stats.cards.totalOutdatedPackages}
-								</p>
-							</div>
-						</div>
-					</button>
+					/>
 				);
 
 			case "securityUpdates":
 				return (
-					<button
-						type="button"
-						className="card p-3 sm:p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 w-full text-left h-full min-h-[7rem] flex flex-col justify-center"
+					<StatPill
+						icon={Shield}
+						iconClass={
+							statTone(stats.cards.securityUpdates > 0, "danger").iconClass
+						}
+						label="Security Updates"
+						short="Security"
+						value={<CountUp value={stats.cards.securityUpdates} />}
+						suffix={securityCoverage?.suffix}
+						title={securityCoverage?.sentence}
+						keepSuffix
 						onClick={handleSecurityUpdatesClick}
-						onKeyDown={(e) => {
-							if (e.key === "Enter" || e.key === " ") {
-								e.preventDefault();
-								handleSecurityUpdatesClick();
-							}
-						}}
-					>
-						<div className="flex items-center">
-							<div className="flex-shrink-0">
-								<Shield className="h-5 w-5 text-danger-600 mr-2" />
-							</div>
-							<div className="w-0 flex-1">
-								<p className="text-sm text-secondary-500 dark:text-white">
-									Security Updates
-								</p>
-								<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-									{stats.cards.securityUpdates}
-								</p>
-							</div>
-						</div>
-					</button>
+					/>
 				);
 
 			case "totalHostGroups":
 				return (
-					<button
-						type="button"
-						className="card p-3 sm:p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 w-full text-left h-full min-h-[7rem] flex flex-col justify-center"
+					<StatPill
+						icon={Folder}
+						iconClass={statTone(false).iconClass}
+						label="Host Groups"
+						short="Groups"
+						value={<CountUp value={stats.cards.totalHostGroups} />}
 						onClick={handleHostGroupsClick}
-						onKeyDown={(e) => {
-							if (e.key === "Enter" || e.key === " ") {
-								e.preventDefault();
-								handleHostGroupsClick();
-							}
-						}}
-					>
-						<div className="flex items-center">
-							<div className="flex-shrink-0">
-								<Folder className="h-5 w-5 text-primary-600 mr-2" />
-							</div>
-							<div className="w-0 flex-1">
-								<p className="text-sm text-secondary-500 dark:text-white">
-									Host Groups
-								</p>
-								<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-									{stats.cards.totalHostGroups}
-								</p>
-							</div>
-						</div>
-					</button>
+					/>
 				);
 
 			case "totalUsers":
 				return (
-					<button
-						type="button"
-						className="card p-3 sm:p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 w-full text-left h-full min-h-[7rem] flex flex-col justify-center"
+					<StatPill
+						icon={Users}
+						iconClass={statTone(false).iconClass}
+						label="Users"
+						value={<CountUp value={stats.cards.totalUsers} />}
 						onClick={handleUsersClick}
-						onKeyDown={(e) => {
-							if (e.key === "Enter" || e.key === " ") {
-								e.preventDefault();
-								handleUsersClick();
-							}
-						}}
-					>
-						<div className="flex items-center">
-							<div className="flex-shrink-0">
-								<Users className="h-5 w-5 text-success-600 mr-2" />
-							</div>
-							<div className="w-0 flex-1">
-								<p className="text-sm text-secondary-500 dark:text-white">
-									Users
-								</p>
-								<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-									{stats.cards.totalUsers}
-								</p>
-							</div>
-						</div>
-					</button>
+					/>
 				);
 
 			case "totalRepos":
 				return (
-					<button
-						type="button"
-						className="card p-3 sm:p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 w-full text-left h-full min-h-[7rem] flex flex-col justify-center"
+					<StatPill
+						icon={GitBranch}
+						iconClass={statTone(false).iconClass}
+						label="Repositories"
+						short="Repos"
+						value={<CountUp value={stats.cards.totalRepos} />}
 						onClick={handleRepositoriesClick}
-						onKeyDown={(e) => {
-							if (e.key === "Enter" || e.key === " ") {
-								e.preventDefault();
-								handleRepositoriesClick();
-							}
-						}}
-					>
-						<div className="flex items-center">
-							<div className="flex-shrink-0">
-								<GitBranch className="h-5 w-5 text-warning-600 mr-2" />
-							</div>
-							<div className="w-0 flex-1">
-								<p className="text-sm text-secondary-500 dark:text-white">
-									Repositories
-								</p>
-								<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-									{stats.cards.totalRepos}
-								</p>
-							</div>
-						</div>
-					</button>
+					/>
 				);
 
 			case "complianceStats": {
@@ -1179,31 +1068,25 @@ const Dashboard = () => {
 				const compliance_total =
 					compliance_dashboard?.summary?.hosts_with_compliance_enabled ?? 0;
 				return (
-					<button
-						type="button"
-						className="card p-3 sm:p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 w-full text-left h-full min-h-[7rem] flex flex-col justify-center"
+					<StatPill
+						icon={Shield}
+						iconClass={
+							statTone(compliance_compliant < compliance_total).iconClass
+						}
+						label="Compliance"
+						short="Compliant"
+						value={
+							<CountUp
+								value={
+									failedUnknown(complianceQuery)
+										? "-"
+										: `${compliance_compliant}/${compliance_total}`
+								}
+							/>
+						}
+						suffix={compliance_total === 1 ? "host" : "hosts"}
 						onClick={handleComplianceClick}
-						onKeyDown={(e) => {
-							if (e.key === "Enter" || e.key === " ") {
-								e.preventDefault();
-								handleComplianceClick();
-							}
-						}}
-					>
-						<div className="flex items-center">
-							<div className="flex-shrink-0">
-								<Shield className="h-5 w-5 text-primary-600 mr-2" />
-							</div>
-							<div className="w-0 flex-1">
-								<p className="text-sm text-secondary-500 dark:text-white">
-									Compliance
-								</p>
-								<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-									{compliance_compliant}/{compliance_total} hosts
-								</p>
-							</div>
-						</div>
-					</button>
+					/>
 				);
 			}
 
@@ -1315,40 +1198,30 @@ const Dashboard = () => {
 
 			case "osDistribution":
 				return (
-					<div className="card p-4 sm:p-6 w-full h-full flex flex-col">
-						<h3 className="text-lg font-medium text-secondary-900 dark:text-white mb-4 flex-shrink-0">
-							OS Distribution
-						</h3>
-						<div className="h-56 w-full flex items-center justify-center flex-1 min-h-0">
-							<div className="w-full h-full max-w-sm">
-								<Pie data={osChartData} options={chartOptions} />
-							</div>
-						</div>
-					</div>
+					<OsDistributionPie
+						distribution={stats.charts.osDistribution}
+						chart={Pie}
+						options={chartOptions}
+					/>
 				);
 
 			case "osDistributionDoughnut":
 				return (
-					<div className="card p-4 sm:p-6 w-full h-full flex flex-col">
-						<h3 className="text-lg font-medium text-secondary-900 dark:text-white mb-4 flex-shrink-0">
-							OS Distribution
-						</h3>
-						<div className="h-56 w-full flex items-center justify-center flex-1 min-h-0">
-							<div className="w-full h-full max-w-sm">
-								<Doughnut data={osChartData} options={doughnutChartOptions} />
-							</div>
-						</div>
-					</div>
+					<OsDistributionPie
+						distribution={stats.charts.osDistribution}
+						chart={Doughnut}
+						options={doughnutChartOptions}
+					/>
 				);
 
 			case "osDistributionBar":
 				return (
 					<div className="card p-4 sm:p-6 w-full h-full flex flex-col">
-						<h3 className="text-lg font-medium text-secondary-900 dark:text-white mb-4">
+						<h3 className="text-lg font-medium text-secondary-900 dark:text-white mb-4 flex-shrink-0">
 							OS Distribution
 						</h3>
-						<div className="h-64 flex-1 min-h-0">
-							<Bar data={osBarChartData} options={barChartOptions} />
+						<div className="flex-1 min-h-0">
+							<OsDistributionChart distribution={stats.charts.osDistribution} />
 						</div>
 					</div>
 				);
@@ -1356,25 +1229,23 @@ const Dashboard = () => {
 			case "updateStatus":
 				return (
 					<div className="card p-4 sm:p-6 w-full h-full flex flex-col">
-						<h3 className="text-lg font-medium text-secondary-900 dark:text-white mb-4 flex-shrink-0">
-							Update Status
-						</h3>
-						<div className="h-56 w-full flex items-center justify-center flex-1 min-h-0">
-							<div className="w-full h-full max-w-sm">
-								<Pie
+						<ChartCardHeader
+							title="Update Status"
+							link={{
+								onClick: handleUpdateStatusClick,
+								label: "View hosts needing updates",
+							}}
+						/>
+						<div className="relative w-full flex-1 min-h-[12rem]">
+							<div className="absolute inset-0">
+								<FitChart
+									chart={Pie}
 									data={updateStatusChartData}
 									options={updateStatusChartOptions}
+									className="w-full h-full"
 								/>
 							</div>
 						</div>
-						<button
-							type="button"
-							onClick={handleUpdateStatusClick}
-							className="mt-3 flex items-center justify-center gap-1.5 w-full py-2 min-h-[44px] sm:min-h-0 text-sm font-medium text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300 hover:underline flex-shrink-0"
-						>
-							View hosts needing updates
-							<ChevronRight className="h-4 w-4" />
-						</button>
 					</div>
 				);
 
@@ -1384,11 +1255,13 @@ const Dashboard = () => {
 						<h3 className="text-lg font-medium text-secondary-900 dark:text-white mb-4 flex-shrink-0">
 							Outdated Packages by Priority
 						</h3>
-						<div className="h-56 w-full flex items-center justify-center flex-1 min-h-0">
-							<div className="w-full h-full max-w-sm">
-								<Pie
+						<div className="relative w-full flex-1 min-h-[12rem]">
+							<div className="absolute inset-0">
+								<FitChart
+									chart={Pie}
 									data={packagePriorityChartData}
 									options={packagePriorityChartOptions}
+									className="w-full h-full"
 								/>
 							</div>
 						</div>
@@ -1465,9 +1338,6 @@ const Dashboard = () => {
 					</div>
 				);
 
-			case "complianceTrendLine":
-				return <ComplianceTrendLinePlaceholder />;
-
 			case "complianceActiveBenchmarkScans":
 				return <ActiveBenchmarkScans />;
 
@@ -1491,25 +1361,28 @@ const Dashboard = () => {
 
 			case "alertStatusBoxes":
 				return (
-					<AlertStatusBoxes stats={alerting_stats} alerts={alerting_alerts} />
+					<AlertStatusBoxes
+						stats={alerting_stats}
+						overview={alerting_overview}
+					/>
 				);
 
 			case "alertSeverityDoughnut":
 				return <AlertSeverityDoughnut stats={alerting_stats} />;
 
 			case "alertVolumeTrend":
-				return <AlertVolumeTrend alerts={alerting_alerts} />;
+				return <AlertVolumeTrend overview={alerting_overview} />;
 
 			case "alertsByType":
-				return <AlertsByType alerts={alerting_alerts} />;
+				return <AlertsByType overview={alerting_overview} />;
 
 			case "recentAlerts":
-				return <RecentAlerts alerts={alerting_alerts} />;
+				return <RecentAlerts overview={alerting_overview} />;
 
 			case "alertResponderWorkload":
 				return (
 					<AlertResponderWorkload
-						alerts={alerting_alerts}
+						overview={alerting_overview}
 						users={alerting_users}
 					/>
 				);
@@ -1520,12 +1393,12 @@ const Dashboard = () => {
 			case "packageTrends":
 				return (
 					<div className="card p-4 sm:p-6 w-full h-full flex flex-col">
-						<div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-4 flex-shrink-0">
-							<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
+						<div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-4 mb-4 flex-shrink-0">
+							<h3 className="text-lg font-medium text-secondary-900 dark:text-white sm:whitespace-nowrap">
 								Package Trends Over Time
 							</h3>
 							<div className="flex flex-col gap-2">
-								<div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 sm:gap-3">
+								<div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 sm:gap-3">
 									{/* Refresh Button */}
 									<button
 										type="button"
@@ -1602,7 +1475,8 @@ const Dashboard = () => {
 											// Clear job ID message when host selection changes
 											setSystemStatsJobId(null);
 										}}
-										className="px-3 py-2.5 sm:py-1.5 text-sm border border-secondary-300 dark:border-secondary-600 rounded-md bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white focus:ring-2 focus:ring-primary-500 focus:border-primary-500 min-h-[44px]"
+										title={packageTrendsHostName}
+										className="px-3 py-2.5 sm:py-1.5 text-sm border border-secondary-300 dark:border-secondary-600 rounded-md bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white focus:ring-2 focus:ring-primary-500 focus:border-primary-500 min-h-[44px] w-full sm:w-44 min-w-0 truncate"
 									>
 										<option value="all">All Hosts</option>
 										{packageTrendsData?.hosts?.length > 0 ? (
@@ -1615,7 +1489,9 @@ const Dashboard = () => {
 											<option disabled>
 												{packageTrendsLoading
 													? "Loading hosts..."
-													: "No hosts available"}
+													: failedUnknown(trendsQuery)
+														? "Could not load hosts"
+														: "No hosts available"}
 											</option>
 										)}
 									</select>
@@ -1635,11 +1511,17 @@ const Dashboard = () => {
 									<RefreshCw className="h-8 w-8 animate-spin text-primary-600" />
 								</div>
 							) : packageTrendsData?.chartData ? (
-								<Line
-									key={`${packageTrendsPeriod}-${packageTrendsHost}`}
-									data={packageTrendsData.chartData}
-									options={packageTrendsChartOptions}
-								/>
+								<div className="relative h-full min-h-[150px]">
+									<div className="absolute inset-0">
+										<Line
+											key={`${packageTrendsPeriod}-${packageTrendsHost}`}
+											data={packageTrendsData.chartData}
+											options={packageTrendsChartOptions}
+										/>
+									</div>
+								</div>
+							) : failedUnknown(trendsQuery) ? (
+								<LoadError query={trendsQuery} what="the trends" compact />
 							) : (
 								<div className="flex items-center justify-center h-full text-secondary-500 dark:text-white/70">
 									No data available
@@ -1678,84 +1560,67 @@ const Dashboard = () => {
 							)
 						: 0;
 
-				return (
-					<div className="card p-3 sm:p-4 w-full h-full flex flex-col min-h-0">
-						<div className="grid grid-cols-4 gap-2 sm:gap-3 flex-1 min-h-0 items-center">
-							<div className="text-center min-w-0">
-								<div
-									className="text-lg sm:text-xl font-bold text-primary-600 truncate"
-									title={`${updatePercentage}%`}
-								>
-									{updatePercentage}%
-								</div>
-								<div
-									className="text-xs text-secondary-500 dark:text-white/70 truncate"
-									title="Need Updates"
-								>
-									Need Updates
-								</div>
-								<div className="text-[10px] sm:text-xs text-secondary-400 dark:text-white/60 truncate">
-									{stats.cards.hostsNeedingUpdates}/{stats.cards.totalHosts}
-								</div>
-							</div>
-							<div className="text-center min-w-0">
-								<div className="text-lg sm:text-xl font-bold text-danger-600 truncate">
-									{stats.cards.securityUpdates}
-								</div>
-								<div
-									className="text-xs text-secondary-500 dark:text-white/70 truncate"
-									title="Security Issues"
-								>
-									Security
-								</div>
-								<div className="text-[10px] sm:text-xs text-secondary-400 dark:text-white/60 truncate">
-									{securityPercentage}%
-								</div>
-							</div>
-							<div className="text-center min-w-0">
-								<div className="text-lg sm:text-xl font-bold text-success-600 truncate">
-									{onlinePercentage}%
-								</div>
-								<div
-									className="text-xs text-secondary-500 dark:text-white/70 truncate"
-									title="Reporting"
-								>
-									Reporting
-								</div>
-								<div className="text-[10px] sm:text-xs text-secondary-400 dark:text-white/60 truncate">
-									{onlineHosts}/{stats.cards.totalHosts}
-								</div>
-							</div>
-							<div className="text-center min-w-0">
-								<div className="text-lg sm:text-xl font-bold text-secondary-600 truncate">
-									{avgPackagesPerHost}
-								</div>
-								<div
-									className="text-xs text-secondary-500 dark:text-white/70 truncate"
-									title="Avg per Host"
-								>
-									Avg/Host
-								</div>
-								<div className="text-[10px] sm:text-xs text-secondary-400 dark:text-white/60 truncate">
-									outdated
-								</div>
-							</div>
-						</div>
-					</div>
+				const quickPills = [
+					{
+						key: "updates",
+						icon: Package,
+						...statTone(stats.cards.hostsNeedingUpdates > 0),
+						label: "Need Updates",
+						short: "Updates",
+						value: <CountUp value={`${updatePercentage}%`} />,
+						suffix: `${stats.cards.hostsNeedingUpdates}/${stats.cards.totalHosts}`,
+						onClick: handleHostsNeedingUpdatesClick,
+					},
+					{
+						key: "security",
+						icon: Shield,
+						...statTone(stats.cards.securityUpdates > 0, "danger"),
+						label: "Security",
+						value: <CountUp value={stats.cards.securityUpdates} />,
+						suffix: `${securityPercentage}%`,
+						onClick: handleSecurityUpdatesClick,
+					},
+					{
+						key: "reporting",
+						icon: Activity,
+						...statTone(onlineHosts < stats.cards.totalHosts),
+						label: "Reporting",
+						value: <CountUp value={`${onlinePercentage}%`} />,
+						suffix: `${onlineHosts}/${stats.cards.totalHosts}`,
+						onClick: handleTotalHostsClick,
+					},
+					{
+						key: "avg",
+						icon: BarChart3,
+						iconClass: statTone(false).iconClass,
+						label: "Avg outdated per host",
+						short: "Avg/Host",
+						value: <CountUp value={avgPackagesPerHost} />,
+						onClick: handleOutdatedPackagesClick,
+					},
+				];
+				const pills = quickPills.map(({ key, ...pill }) => (
+					<StatPill key={key} {...pill} />
+				));
+				return dashboard_edit_mode ? (
+					<div className="grid grid-cols-2 gap-2 pt-10">{pills}</div>
+				) : (
+					pills
 				);
 			}
 
 			case "recentUsers":
 				return (
 					<div className="card p-4 sm:p-6 w-full h-full flex flex-col">
-						<div className="flex items-center justify-between mb-4 flex-shrink-0">
+						<div className="flex flex-wrap items-center justify-between gap-2 mb-4 flex-shrink-0">
 							<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
 								Recent Users Logged in
 							</h3>
 							{recentUsers?.length > 0 && (
-								<span className="inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300">
+								<span className="inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-medium px-2.5 py-1 rounded bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300">
 									<Users className="h-3 w-3" />
-									{recentUsers.length} users
+									{recentUsers.length}{" "}
+									{recentUsers.length === 1 ? "user" : "users"}
 								</span>
 							)}
 						</div>
@@ -1765,39 +1630,23 @@ const Dashboard = () => {
 								<p className="text-sm">No users found</p>
 							</div>
 						) : (
-							<div className="overflow-hidden rounded-lg border border-secondary-200 dark:border-secondary-700 flex-1 min-h-0 flex flex-col">
-								<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-700 text-sm">
-									<thead className="bg-secondary-50 dark:bg-secondary-700/50">
-										<tr>
-											<th className="px-3 py-1.5 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase">
-												Username
-											</th>
-											<th className="px-3 py-1.5 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase">
-												Last Login
-											</th>
-										</tr>
-									</thead>
-									<tbody className="bg-white dark:bg-secondary-800 divide-y divide-secondary-200 dark:divide-secondary-700">
-										{recentUsers.slice(0, 5).map((u) => (
-											<tr
-												key={u.id}
-												className="hover:bg-secondary-50 dark:hover:bg-secondary-700/50 transition-colors"
-											>
-												<td className="px-3 py-1.5 whitespace-nowrap">
-													<span className="font-medium text-secondary-900 dark:text-white">
-														{u.username}
-													</span>
-												</td>
-												<td className="px-3 py-1.5 whitespace-nowrap text-secondary-500 dark:text-white text-xs">
-													{u.last_login
-														? formatRelativeTime(u.last_login)
-														: "Never"}
-												</td>
-											</tr>
-										))}
-									</tbody>
-								</table>
-							</div>
+							<WidgetList
+								rows={recentUsers.slice(0, 5).map((u) => ({
+									key: u.id,
+									primary: (
+										<span className="font-medium text-secondary-900 dark:text-white">
+											{u.username}
+										</span>
+									),
+									meta: (
+										<span className="whitespace-nowrap">
+											{u.last_login
+												? formatRelativeTime(u.last_login)
+												: "Never"}
+										</span>
+									),
+								}))}
+							/>
 						)}
 					</div>
 				);
@@ -1805,14 +1654,15 @@ const Dashboard = () => {
 			case "recentCollection":
 				return (
 					<div className="card p-4 sm:p-6 w-full h-full flex flex-col">
-						<div className="flex items-center justify-between mb-4 flex-shrink-0">
+						<div className="flex flex-wrap items-center justify-between gap-2 mb-4 flex-shrink-0">
 							<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
 								Recent Collection
 							</h3>
 							{recentCollection?.length > 0 && (
-								<span className="inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300">
+								<span className="inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-medium px-2.5 py-1 rounded bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300">
 									<Server className="h-3 w-3" />
-									{recentCollection.length} hosts
+									{recentCollection.length}{" "}
+									{recentCollection.length === 1 ? "host" : "hosts"}
 								</span>
 							)}
 						</div>
@@ -1822,43 +1672,27 @@ const Dashboard = () => {
 								<p className="text-sm">No hosts found</p>
 							</div>
 						) : (
-							<div className="overflow-hidden rounded-lg border border-secondary-200 dark:border-secondary-700 flex-1 min-h-0 flex flex-col">
-								<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-700 text-sm">
-									<thead className="bg-secondary-50 dark:bg-secondary-700/50">
-										<tr>
-											<th className="px-3 py-1.5 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase">
-												Host
-											</th>
-											<th className="px-3 py-1.5 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase">
-												Last Update
-											</th>
-										</tr>
-									</thead>
-									<tbody className="bg-white dark:bg-secondary-800 divide-y divide-secondary-200 dark:divide-secondary-700">
-										{recentCollection.slice(0, 5).map((host) => (
-											<tr
-												key={host.id}
-												className="hover:bg-secondary-50 dark:hover:bg-secondary-700/50 transition-colors"
-											>
-												<td className="px-3 py-1.5 whitespace-nowrap">
-													<button
-														type="button"
-														onClick={() => navigate(`/hosts/${host.id}`)}
-														className="font-medium text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 hover:underline"
-													>
-														{host.friendly_name || host.hostname}
-													</button>
-												</td>
-												<td className="px-3 py-1.5 whitespace-nowrap text-secondary-500 dark:text-white text-xs">
-													{host.last_update
-														? formatRelativeTime(host.last_update)
-														: "Never"}
-												</td>
-											</tr>
-										))}
-									</tbody>
-								</table>
-							</div>
+							<WidgetList
+								rows={recentCollection.slice(0, 5).map((host) => ({
+									key: host.id,
+									primary: (
+										<button
+											type="button"
+											onClick={() => navigate(`/hosts/${host.id}`)}
+											className="font-medium text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 hover:underline break-words text-left"
+										>
+											{host.friendly_name || host.hostname}
+										</button>
+									),
+									meta: (
+										<span className="whitespace-nowrap">
+											{host.last_update
+												? formatRelativeTime(host.last_update)
+												: "Never"}
+										</span>
+									),
+								}))}
+							/>
 						)}
 					</div>
 				);
@@ -1876,29 +1710,8 @@ const Dashboard = () => {
 		);
 	}
 
-	if (error) {
-		return (
-			<div className="bg-danger-50 border border-danger-200 rounded-md p-4">
-				<div className="flex">
-					<AlertTriangle className="h-5 w-5 text-danger-400" />
-					<div className="ml-3">
-						<h3 className="text-sm font-medium text-danger-800">
-							Error loading dashboard
-						</h3>
-						<p className="text-sm text-danger-700 mt-1">
-							{error.message || "Failed to load dashboard statistics"}
-						</p>
-						<button
-							type="button"
-							onClick={() => refetch()}
-							className="mt-2 btn-danger text-xs"
-						>
-							Try again
-						</button>
-					</div>
-				</div>
-			</div>
-		);
+	if (failedToLoad(statsQuery)) {
+		return <LoadError query={statsQuery} what="the dashboard" />;
 	}
 
 	const chartOptions = {
@@ -1926,7 +1739,6 @@ const Dashboard = () => {
 				right: isMobile ? 10 : 20,
 			},
 		},
-		onClick: handleOSChartClick,
 	};
 
 	const doughnutChartOptions = {
@@ -1955,7 +1767,6 @@ const Dashboard = () => {
 				right: isMobile ? 10 : 20,
 			},
 		},
-		onClick: handleOSChartClick,
 	};
 
 	const updateStatusChartOptions = {
@@ -2045,76 +1856,7 @@ const Dashboard = () => {
 				borderColor: isDark ? "#4B5563" : "#E5E7EB",
 				borderWidth: 1,
 				callbacks: {
-					title: (context) => {
-						const label = context[0].label;
-
-						// Handle "Now" label
-						if (label === "Now") {
-							return "Now";
-						}
-
-						// Handle empty or invalid labels
-						if (!label || typeof label !== "string") {
-							return "Unknown Date";
-						}
-
-						// Check if it's a full ISO timestamp (for "Last 24 hours")
-						// Format: "2025-01-15T14:30:00.000Z" or "2025-01-15T14:30:00.000"
-						if (label.includes("T") && label.includes(":")) {
-							try {
-								const date = new Date(label);
-								// Check if date is valid
-								if (Number.isNaN(date.getTime())) {
-									return label; // Return original label if date is invalid
-								}
-								// Format full ISO timestamp with date and time
-								return date.toLocaleDateString("en-US", {
-									month: "short",
-									day: "numeric",
-									hour: "numeric",
-									minute: "2-digit",
-									hour12: true,
-								});
-							} catch (_error) {
-								return label; // Return original label if parsing fails
-							}
-						}
-
-						// Format hourly labels (e.g., "2025-10-07T14" -> "Oct 7, 2:00 PM")
-						if (label.includes("T") && !label.includes(":")) {
-							try {
-								const date = new Date(`${label}:00:00`);
-								// Check if date is valid
-								if (Number.isNaN(date.getTime())) {
-									return label; // Return original label if date is invalid
-								}
-								return date.toLocaleDateString("en-US", {
-									month: "short",
-									day: "numeric",
-									hour: "numeric",
-									minute: "2-digit",
-									hour12: true,
-								});
-							} catch (_error) {
-								return label; // Return original label if parsing fails
-							}
-						}
-
-						// Format daily labels (e.g., "2025-10-07" -> "Oct 7")
-						try {
-							const date = new Date(label);
-							// Check if date is valid
-							if (Number.isNaN(date.getTime())) {
-								return label; // Return original label if date is invalid
-							}
-							return date.toLocaleDateString("en-US", {
-								month: "short",
-								day: "numeric",
-							});
-						} catch (_error) {
-							return label; // Return original label if parsing fails
-						}
-					},
+					title: (context) => trendTitle(context[0].label),
 					label: (context) => {
 						const value = context.parsed.y;
 						if (value === null || value === undefined) {
@@ -2138,83 +1880,12 @@ const Dashboard = () => {
 					font: {
 						size: 11,
 					},
-					callback: function (value, _index, _ticks) {
-						const label = this.getLabelForValue(value);
-
-						// Handle "Now" label
-						if (label === "Now") {
-							return "Now";
-						}
-
-						// Handle empty or invalid labels
-						if (!label || typeof label !== "string") {
-							return "Unknown";
-						}
-
-						// Check if it's a full ISO timestamp (for "Last 24 hours")
-						// Format: "2025-01-15T14:30:00.000Z" or "2025-01-15T14:30:00.000"
-						if (label.includes("T") && label.includes(":")) {
-							try {
-								const date = new Date(label);
-								// Check if date is valid
-								if (Number.isNaN(date.getTime())) {
-									return label; // Return original label if date is invalid
-								}
-								// Extract hour from full ISO timestamp
-								const hourNum = date.getHours();
-								return hourNum === 0
-									? "12 AM"
-									: hourNum < 12
-										? `${hourNum} AM`
-										: hourNum === 12
-											? "12 PM"
-											: `${hourNum - 12} PM`;
-							} catch (_error) {
-								return label; // Return original label if parsing fails
-							}
-						}
-
-						// Format hourly labels (e.g., "2025-10-07T14" -> "2 PM")
-						if (label.includes("T") && !label.includes(":")) {
-							try {
-								const hour = label.split("T")[1];
-								const hourNum = parseInt(hour, 10);
-
-								// Validate hour number
-								if (Number.isNaN(hourNum) || hourNum < 0 || hourNum > 23) {
-									return hour; // Return original hour if invalid
-								}
-
-								return hourNum === 0
-									? "12 AM"
-									: hourNum < 12
-										? `${hourNum} AM`
-										: hourNum === 12
-											? "12 PM"
-											: `${hourNum - 12} PM`;
-							} catch (_error) {
-								return label; // Return original label if parsing fails
-							}
-						}
-
-						// Format daily labels (e.g., "2025-10-07" -> "Oct 7")
-						try {
-							const date = new Date(label);
-							// Check if date is valid
-							if (Number.isNaN(date.getTime())) {
-								return label; // Return original label if date is invalid
-							}
-							return date.toLocaleDateString("en-US", {
-								month: "short",
-								day: "numeric",
-							});
-						} catch (_error) {
-							return label; // Return original label if parsing fails
-						}
+					callback: function (value) {
+						return trendTick(this.getLabelForValue(value));
 					},
 				},
 				grid: {
-					color: isDark ? "#374151" : "#E5E7EB",
+					color: chartGridColor(isDark, isGlass),
 				},
 			},
 			y: {
@@ -2232,7 +1903,7 @@ const Dashboard = () => {
 					beginAtZero: true,
 				},
 				grid: {
-					color: isDark ? "#374151" : "#E5E7EB",
+					color: chartGridColor(isDark, isGlass),
 				},
 			},
 		},
@@ -2243,90 +1914,14 @@ const Dashboard = () => {
 		},
 	};
 
-	const barChartOptions = {
-		responsive: true,
-		indexAxis: "y", // Make the chart horizontal
-		plugins: {
-			legend: {
-				display: false,
-			},
-		},
-		scales: {
-			x: {
-				ticks: {
-					color: isDark ? "#ffffff" : "#374151",
-					font: {
-						size: 12,
-					},
-				},
-				grid: {
-					color: isDark ? "#374151" : "#e5e7eb",
-				},
-			},
-			y: {
-				ticks: {
-					color: isDark ? "#ffffff" : "#374151",
-					font: {
-						size: 12,
-					},
-				},
-				grid: {
-					color: isDark ? "#374151" : "#e5e7eb",
-				},
-			},
-		},
-		onClick: handleOSChartClick,
-	};
-
-	const osChartData = {
-		labels: stats.charts.osDistribution.map((item) => item.name),
-		datasets: [
-			{
-				data: stats.charts.osDistribution.map((item) => item.count),
-				backgroundColor: [
-					"#3B82F6", // Blue
-					"#10B981", // Green
-					"#F59E0B", // Yellow
-					"#EF4444", // Red
-					"#8B5CF6", // Purple
-					"#06B6D4", // Cyan
-				],
-				borderWidth: 0,
-			},
-		],
-	};
-
-	const osBarChartData = {
-		labels: stats.charts.osDistribution.map((item) => item.name),
-		datasets: [
-			{
-				label: "Hosts",
-				data: stats.charts.osDistribution.map((item) => item.count),
-				backgroundColor: [
-					"#3B82F6", // Blue
-					"#10B981", // Green
-					"#F59E0B", // Yellow
-					"#EF4444", // Red
-					"#8B5CF6", // Purple
-					"#06B6D4", // Cyan
-				],
-				borderWidth: 0,
-				borderRadius: 4,
-				borderSkipped: false,
-			},
-		],
-	};
-
 	const updateStatusChartData = {
 		labels: stats.charts.updateStatusDistribution.map((item) => item.name),
 		datasets: [
 			{
 				data: stats.charts.updateStatusDistribution.map((item) => item.count),
-				backgroundColor: [
-					"#10B981", // Green - Up to date
-					"#F59E0B", // Yellow - Needs updates
-					"#EF4444", // Red - Not reporting
-				],
+				backgroundColor: stats.charts.updateStatusDistribution.map(
+					(item) => UPDATE_STATUS_COLOURS[item.filter],
+				),
 				borderWidth: 0,
 			},
 		],
@@ -2348,39 +1943,40 @@ const Dashboard = () => {
 
 	return (
 		<div className="space-y-6">
-			{/* Page Header */}
-			<div className="flex items-center justify-between">
-				<div>
-					<h1 className="text-xl sm:text-2xl font-semibold text-secondary-900 dark:text-white">
-						Welcome back, {user?.first_name || user?.username || "User"} 👋
-					</h1>
-					<p className="text-sm text-secondary-600 dark:text-white/80 mt-1">
-						Overview of your PatchMon infrastructure
-					</p>
-				</div>
-				<div className="flex items-center gap-3">
-					<button
-						type="button"
-						onClick={handle_enter_edit_mode}
-						className="hidden md:flex btn-outline items-center gap-2 min-h-[44px] px-3 justify-center"
-						title="Customize dashboard layout"
-					>
-						<Settings className="h-4 w-4" />
-						<span>Edit dashboard</span>
-					</button>
-					<button
-						type="button"
-						onClick={() => refreshDashboard()}
-						disabled={isRefreshing}
-						className="btn-outline flex items-center gap-2 min-h-[44px] min-w-[44px] justify-center"
-						title="Refresh dashboard data"
-					>
-						<RefreshCw
-							className={`h-4 w-4 ${isRefreshing ? "animate-spin" : ""}`}
+			<PageHeader
+				title="Dashboard"
+				actions={
+					<>
+						<button
+							type="button"
+							onClick={handle_enter_edit_mode}
+							disabled={!savedCardsKnown}
+							className="hidden md:inline-flex btn-outline items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+						>
+							<Settings className="h-4 w-4" />
+							<span>Edit dashboard</span>
+						</button>
+						<HeaderIconButton
+							icon={RefreshCw}
+							label="Refresh dashboard data"
+							onClick={() => refreshDashboard()}
+							disabled={isRefreshing}
+							spinning={isRefreshing}
 						/>
-					</button>
-				</div>
-			</div>
+					</>
+				}
+			/>
+			<LoadError
+				query={[preferencesQuery, defaultCardsQuery, layoutQuery]}
+				what="your choice of dashboard cards"
+				compact
+			/>
+
+			{!clientMode &&
+				!dashboard_edit_mode &&
+				!shouldShowGettingStarted(stats, dashboard_edit_mode) && (
+					<NeedsAttention />
+				)}
 
 			{/* Edit mode bar: row layout, drag to reorder, Save order, Cancel */}
 			{dashboard_edit_mode && (
@@ -2399,7 +1995,7 @@ const Dashboard = () => {
 									update_preferences_mutation.isPending ||
 									update_layout_mutation.isPending
 								}
-								className="inline-flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium bg-primary-600 text-white hover:bg-primary-700 disabled:opacity-50 disabled:cursor-not-allowed"
+								className="btn-primary gap-2 px-3 py-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
 							>
 								{update_preferences_mutation.isPending ||
 								update_layout_mutation.isPending ? (
@@ -2434,7 +2030,7 @@ const Dashboard = () => {
 									update_preferences_mutation.isPending ||
 									update_layout_mutation.isPending
 								}
-								className="inline-flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium bg-white dark:bg-secondary-800 border border-secondary-300 dark:border-secondary-600 text-secondary-700 dark:text-secondary-200 hover:bg-secondary-50 dark:hover:bg-secondary-700 disabled:opacity-50"
+								className="btn-outline gap-2 px-3 py-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
 							>
 								<X className="h-4 w-4" />
 								Cancel
@@ -2491,7 +2087,7 @@ const Dashboard = () => {
 										}}
 										className="rounded-md border border-primary-300 dark:border-primary-700 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white text-sm py-1 px-2"
 									>
-										{[2, 3, 4].map((n) => (
+										{[2, 3, 4, 5].map((n) => (
 											<option key={n} value={n}>
 												{n} columns
 											</option>
@@ -2532,38 +2128,10 @@ const Dashboard = () => {
 								charts_columns: dashboard_layout?.charts_columns ?? 4,
 							};
 							// In edit mode show ALL cards (enabled + hidden) so user can toggle visibility; filter only by permissions
-							const all_cards = edit_mode_order.filter((c) => {
-								if (c.cardId === "totalUsers" || c.cardId === "recentUsers") {
-									if (permissions?.can_view_users !== true) return false;
-								}
-								if (
-									c.cardId === "complianceStats" ||
-									COMPLIANCE_WIDGET_CARD_IDS.includes(c.cardId)
-								) {
-									if (permissions?.can_view_hosts !== true) return false;
-								}
-								if (PATCHING_WIDGET_CARD_IDS.includes(c.cardId)) {
-									if (permissions?.can_view_hosts !== true) return false;
-								}
-								if (ALERTING_WIDGET_CARD_IDS.includes(c.cardId)) {
-									if (permissions?.can_view_hosts !== true) return false;
-								}
-								return true;
-							});
-							const card_groups = [];
-							let current_group = null;
-							all_cards.forEach((card) => {
-								const card_type = getCardType(card.cardId);
-								if (!current_group || current_group.type !== card_type) {
-									current_group = {
-										type: card_type,
-										cards: [card],
-									};
-									card_groups.push(current_group);
-								} else {
-									current_group.cards.push(card);
-								}
-							});
+							const all_cards = edit_mode_order.filter((c) =>
+								cardPermitted(c.cardId),
+							);
+							const card_groups = groupCardsByType(all_cards, getCardType);
 							// Within each group: enabled first (by order), then hidden at the end (by order)
 							card_groups.forEach((group) => {
 								group.cards.sort((a, b) => {
@@ -2587,8 +2155,12 @@ const Dashboard = () => {
 								<>
 									{card_groups.map((group) => (
 										<div
-											key={`edit-group-${group.type}`}
-											className={getGroupClassNameForLayout(group.type, layout)}
+											key={group.key}
+											className={getGroupClassNameForLayout(
+												group.type,
+												layout,
+												group.cards,
+											)}
 										>
 											{group.cards.map((card) => {
 												const is_drop_target =
@@ -2599,7 +2171,7 @@ const Dashboard = () => {
 													<div
 														key={`card-${card.cardId}`}
 														className={
-															"relative h-full min-h-0 " +
+															"relative min-h-0 " +
 															get_card_col_span_class(card) +
 															(is_drop_target
 																? " ring-2 ring-primary-500 ring-offset-2 ring-offset-white dark:ring-offset-secondary-900 rounded-lg"
@@ -2611,50 +2183,59 @@ const Dashboard = () => {
 																<SortableDashboardCard
 																	card_id={card.cardId}
 																	render_card={renderCard}
-																/>
-																<CardResizeHandle
-																	card_id={card.cardId}
-																	col_span={card.col_span ?? 1}
-																	on_resize={(id, new_span) => {
-																		set_edit_mode_order((prev) =>
-																			prev
-																				? prev.map((c) =>
-																						c.cardId === id
-																							? { ...c, col_span: new_span }
-																							: c,
-																					)
-																				: prev,
-																		);
-																	}}
-																/>
-																<button
-																	type="button"
-																	onClick={() =>
-																		handle_toggle_visibility(card.cardId)
+																	extra_control={
+																		<button
+																			type="button"
+																			onClick={() =>
+																				handle_toggle_visibility(card.cardId)
+																			}
+																			className={`${EDIT_CONTROL_BUTTON} bg-green-100 dark:bg-green-900/80 text-green-800 dark:text-green-200 hover:bg-green-200 dark:hover:bg-green-800 cursor-pointer`}
+																			title="Hide card"
+																			aria-label="Hide card"
+																		>
+																			<Eye className="h-4 w-4" />
+																		</button>
 																	}
-																	className="absolute top-2 left-2 z-10 p-1.5 rounded bg-green-100 dark:bg-green-900/80 text-green-800 dark:text-green-200 hover:bg-green-200 dark:hover:bg-green-800 cursor-pointer"
-																	title="Hide card"
-																	aria-label="Hide card"
-																>
-																	<Eye className="h-4 w-4" />
-																</button>
+																/>
+																{card.cardId !== "quickStats" && (
+																	<CardResizeHandle
+																		card_id={card.cardId}
+																		col_span={card.col_span ?? 1}
+																		on_resize={(id, new_span) => {
+																			set_edit_mode_order((prev) =>
+																				prev
+																					? prev.map((c) =>
+																							c.cardId === id
+																								? { ...c, col_span: new_span }
+																								: c,
+																						)
+																					: prev,
+																			);
+																		}}
+																	/>
+																)}
 															</>
 														) : (
 															<>
-																<div className="h-full opacity-50 pointer-events-none">
+																<div
+																	inert=""
+																	className="h-full opacity-50 pointer-events-none"
+																>
 																	{renderCard(card.cardId)}
 																</div>
-																<button
-																	type="button"
-																	onClick={() =>
-																		handle_toggle_visibility(card.cardId)
-																	}
-																	className="absolute top-2 left-2 z-10 p-1.5 rounded bg-secondary-200 dark:bg-secondary-600 text-secondary-700 dark:text-secondary-200 hover:bg-secondary-300 dark:hover:bg-secondary-500 cursor-pointer"
-																	title="Show card"
-																	aria-label="Show card"
-																>
-																	<EyeOff className="h-4 w-4" />
-																</button>
+																<div className={EDIT_CONTROLS_POSITION}>
+																	<button
+																		type="button"
+																		onClick={() =>
+																			handle_toggle_visibility(card.cardId)
+																		}
+																		className={`${EDIT_CONTROL_BUTTON} bg-secondary-200 dark:bg-secondary-600 text-secondary-700 dark:text-secondary-200 hover:bg-secondary-300 dark:hover:bg-secondary-500 cursor-pointer`}
+																		title="Show card"
+																		aria-label="Show card"
+																	>
+																		<EyeOff className="h-4 w-4" />
+																	</button>
+																</div>
 															</>
 														)}
 													</div>
@@ -2710,6 +2291,17 @@ const Dashboard = () => {
 							: null}
 					</DragOverlay>
 				</DndContext>
+			) : clientMode && shouldShowGettingStarted(stats, dashboard_edit_mode) ? (
+				<div className="card p-6 sm:p-10">
+					<ClientNoHosts />
+				</div>
+			) : shouldShowGettingStarted(stats, dashboard_edit_mode) ? (
+				<GettingStarted
+					canAddHost={canManageHosts()}
+					canManageGroups={canManageHosts()}
+					canManagePolicies={canManagePolicies()}
+					onAddHost={() => setShowAddHost(true)}
+				/>
 			) : (
 				(() => {
 					const order_source = edit_mode_order ?? cardPreferences;
@@ -2718,34 +2310,23 @@ const Dashboard = () => {
 						.sort((a, b) => a.order - b.order);
 
 					// Group consecutive cards of the same type for proper layout
-					const cardGroups = [];
-					let currentGroup = null;
-
-					enabledCards.forEach((card) => {
-						const cardType = getCardType(card.cardId);
-
-						if (!currentGroup || currentGroup.type !== cardType) {
-							currentGroup = {
-								type: cardType,
-								cards: [card],
-							};
-							cardGroups.push(currentGroup);
-						} else {
-							currentGroup.cards.push(card);
-						}
-					});
+					const cardGroups = groupCardsByType(enabledCards, getCardType);
 
 					return (
 						<>
 							{cardGroups.map((group) => (
 								<div
-									key={`group-${group.type}`}
-									className={getGroupClassName(group.type)}
+									key={group.key}
+									className={`${getGroupClassName(group)} motion-stagger`}
 								>
 									{group.cards.map((card) => (
 										<div
 											key={`card-${card.cardId}`}
-											className={`h-full ${get_card_col_span_class(card)}`}
+											className={
+												card.cardId === "quickStats"
+													? "contents"
+													: `h-full ${get_card_col_span_class(card)}`
+											}
 										>
 											{renderCard(card.cardId)}
 										</div>
@@ -2756,6 +2337,13 @@ const Dashboard = () => {
 					);
 				})()
 			)}
+			<AddHostWizard
+				isOpen={showAddHost}
+				onClose={() => {
+					setShowAddHost(false);
+					invalidateHostScope(query_client);
+				}}
+			/>
 		</div>
 	);
 };

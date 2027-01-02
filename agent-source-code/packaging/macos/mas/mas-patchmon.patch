@@ -1,0 +1,285 @@
+diff --git a/Package.swift b/Package.swift
+index 1850315..fdfc250 100644
+--- a/Package.swift
++++ b/Package.swift
+@@ -11,7 +11,6 @@ private let swiftSettings = [
+ 	.enableUpcomingFeature("MemberImportVisibility"),
+ 	.enableUpcomingFeature("NonisolatedNonsendingByDefault"),
+ 	.strictMemorySafety(),
+-	.treatAllWarnings(as: .error),
+ ]
+ 
+ _ = Package(
+diff --git a/Sources/mas/AppStore/AppStoreAction+download.swift b/Sources/mas/AppStore/AppStoreAction+download.swift
+index dc6b9fe..c5387e7 100644
+--- a/Sources/mas/AppStore/AppStoreAction+download.swift
++++ b/Sources/mas/AppStore/AppStoreAction+download.swift
+@@ -176,48 +176,6 @@ private actor DownloadQueueObserver: CKDownloadQueueObserver {
+ 	}
+ 
+ 	private func statusChanged(for snapshot: DownloadSnapshot) {
+-		// Refresh hard links to latest artifacts in the download directory
+-		do {
+-			let downloadFolderChildURLs = try FileManager.default.contentsOfDirectory(
+-				at: downloadFolderURL,
+-				includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
+-			)
+-			do {
+-				pkgHardLinkURL = try hardLinkURL(
+-					to: try downloadFolderChildURLs.compactMap { url in
+-						guard url.pathExtension == "pkg" else {
+-							return (url: URL, date: Date)?.none
+-						}
+-
+-						let resourceValues = try url.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey])
+-						return resourceValues.isRegularFile == true ? resourceValues.contentModificationDate.map { (url, $0) } : nil
+-					}
+-					.max { $0.date < $1.date }?
+-					.url,
+-					existing: pkgHardLinkURL,
+-				)
+-			} catch {
+-				MAS.printer.warning("Failed to link pkg for", snapshot.appNameAndVersion, error: error)
+-			}
+-
+-			do {
+-				receiptHardLinkURL = try hardLinkURL(
+-					to: downloadFolderChildURLs.first { $0.lastPathComponent == "receipt" },
+-					existing: receiptHardLinkURL,
+-				)
+-			} catch {
+-				MAS.printer.warning("Failed to link receipt for", snapshot.appNameAndVersion, error: error)
+-			}
+-		} catch {
+-			MAS.printer.warning(
+-				"Failed to read contents of download folder",
+-				downloadFolderURL.filePath.quoted,
+-				"for",
+-				snapshot.appNameAndVersion,
+-				error: error,
+-			)
+-		}
+-
+ 		switch snapshot.activePhaseType {
+ 		case prevPhaseType:
+ 			break
+@@ -261,15 +219,7 @@ private actor DownloadQueueObserver: CKDownloadQueueObserver {
+ 		do {
+ 			let appFolderURL: URL?
+ 			if let error = snapshot.error {
+-				guard error is Ignorable else {
+-					throw error
+-				}
+-
+-				MAS.printer.notice(PhaseType.downloaded, snapshot.appNameAndVersion)
+-				MAS.printer.notice(action.performing.uppercasingFirst, snapshot.appNameAndVersion)
+-				MAS.printer.info(action.rawValue.uppercasingFirst, "progress cannot be displayed", terminator: "")
+-				appFolderURL = try await install(appNameAndVersion: snapshot.appNameAndVersion)
+-				MAS.printer.clearCurrentLine(of: .standardOutput)
++				throw error
+ 			} else {
+ 				guard !snapshot.isFailed else {
+ 					throw MASError.error("Failed to download \(snapshot.appNameAndVersion)")
+@@ -335,99 +285,6 @@ private actor DownloadQueueObserver: CKDownloadQueueObserver {
+ 			resumeOnce { $0.resume(throwing: error) }
+ 		}
+ 	}
+-
+-	private func hardLinkURL(to url: URL?, existing existingHardLinkURL: URL?) throws -> URL? {
+-		guard let url, try !url.linksToSameInode(as: existingHardLinkURL) else {
+-			return existingHardLinkURL
+-		}
+-
+-		let fileManager = FileManager.default
+-		let hardLinkURL = try fileManager.url(
+-			for: .itemReplacementDirectory,
+-			in: .userDomainMask,
+-			appropriateFor: url,
+-			create: true,
+-		)
+-		.appending(path: "\(adamID)-\(url.lastPathComponent)", directoryHint: .notDirectory)
+-		try fileManager.linkItem(at: url, to: hardLinkURL)
+-		return hardLinkURL
+-	}
+-
+-	private func install(appNameAndVersion: String) async throws -> URL {
+-		guard let pkgHardLinkPath = pkgHardLinkURL?.filePath else {
+-			throw MASError.error("Failed to find pkg to \(action) \(appNameAndVersion)")
+-		}
+-		guard let receiptHardLinkURL else {
+-			throw MASError.error("Failed to find receipt to import for \(appNameAndVersion)")
+-		}
+-
+-		let (_, standardErrorString) = try await run(
+-			"/usr/sbin/installer",
+-			"-dumplog",
+-			"-pkg",
+-			pkgHardLinkPath,
+-			"-target",
+-			"/",
+-			errorMessage: "Failed to \(action) \(appNameAndVersion) from \(pkgHardLinkPath)",
+-		) { process in try run(asEffectiveUID: 0, andEffectiveGID: 0) { try process.run() } }
+-
+-		guard
+-			let appFolderURLSubstring = standardErrorString
+-				.matches(of: appFolderURLRegex)
+-				.compactMap(\.1)
+-				.min(by: { $0.count < $1.count })
+-		else {
+-			throw MASError.error(
+-				"Failed to find app folder URL in installer output for \(appNameAndVersion)",
+-				cause: standardErrorString,
+-			)
+-		}
+-		guard let appFolderURL = URL(string: .init(appFolderURLSubstring)) else {
+-			throw MASError.error(
+-				"Failed to parse app folder URL for \(appNameAndVersion) from \(appFolderURLSubstring)",
+-				cause: standardErrorString,
+-			)
+-		}
+-
+-		let receiptURL = appFolderURL.appending(path: "Contents/_MASReceipt/receipt", directoryHint: .notDirectory)
+-		do {
+-			let fileManager = FileManager.default
+-			try run(asEffectiveUID: 0, andEffectiveGID: 0) {
+-				if fileManager.fileExists(atPath: receiptURL.filePath) {
+-					try fileManager.removeItem(at: receiptURL)
+-				} else {
+-					try fileManager.createDirectory(
+-						at: receiptURL.deletingLastPathComponent(),
+-						withIntermediateDirectories: true,
+-						attributes: [.ownerAccountID: 0, .groupOwnerAccountID: 0, .posixPermissions: 0o755],
+-					)
+-				}
+-				try fileManager.copyItem(at: receiptHardLinkURL, to: receiptURL)
+-				try fileManager.setAttributes(
+-					[.ownerAccountID: 0, .groupOwnerAccountID: 0, .posixPermissions: 0o755],
+-					ofItemAtPath: receiptURL.filePath,
+-				)
+-			}
+-		} catch {
+-			throw MASError.error( // editorconfig-checker-disable
+-				"""
+-				Failed to copy receipt for \(appNameAndVersion) from \(receiptHardLinkURL.filePath.quoted) to\
+-				 \(receiptURL.filePath.quoted)
+-				""", // editorconfig-checker-enable
+-				cause: error,
+-			)
+-		}
+-
+-		_ = try await run(
+-			"/usr/bin/mdimport",
+-			appFolderURL.filePath,
+-			errorMessage: "Failed to \(action) \(appNameAndVersion) from \(pkgHardLinkPath)",
+-		)
+-
+-		LSRegisterURL(appFolderURL as CFURL, true)
+-
+-		return appFolderURL
+-	}
+ }
+ 
+ private struct DownloadSnapshot { // swiftlint:disable:this one_declaration_per_file
+@@ -458,7 +315,7 @@ private struct DownloadSnapshot { // swiftlint:disable:this one_declaration_per_
+ 		isFailed = status.isFailed
+ 		error = status.error.map { error in
+ 			if case let error as NSError = error, error.domain == "PKInstallErrorDomain", error.code == 201 {
+-				Ignorable.installerWorkaround
++				MASError.error("PatchMon's build of mas does not run the App Store installer fallback; update this app in the App Store")
+ 			} else {
+ 				error
+ 			}
+@@ -466,10 +323,6 @@ private struct DownloadSnapshot { // swiftlint:disable:this one_declaration_per_
+ 	}
+ }
+ 
+-private enum Ignorable: Error { // swiftlint:disable:this one_declaration_per_file
+-	case installerWorkaround
+-}
+-
+ private enum PhaseType: Equatable { // swiftlint:disable:this one_declaration_per_file
+ 	case processing // swiftlint:disable:this sorted_enum_cases
+ 	case downloading
+@@ -518,22 +371,6 @@ extension PhaseType: CustomStringConvertible {
+ 	}
+ }
+ 
+-private extension URL {
+-	func linksToSameInode(as url: URL?) throws -> Bool {
+-		guard let url, url.isFileURL, isFileURL else {
+-			return false
+-		}
+-		guard let fileID1 = try resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier else {
+-			throw MASError.error("Failed to get file resource identifier for \(filePath)")
+-		}
+-		guard let fileID2 = try url.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier else {
+-			throw MASError.error("Failed to get file resource identifier for \(url.filePath)")
+-		}
+-
+-		return fileID1.isEqual(fileID2)
+-	}
+-}
+-
+ private func deleteTempFolder(containing url: URL?, fileType: String) {
+ 	if let url {
+ 		do {
+@@ -543,5 +380,3 @@ private func deleteTempFolder(containing url: URL?, fileType: String) {
+ 		}
+ 	}
+ }
+-
+-private let appFolderURLRegex = /PackageKit: Registered bundle (\S+) for uid 0/
+diff --git a/Sources/mas/AppStore/AppStoreAction.swift b/Sources/mas/AppStore/AppStoreAction.swift
+index e429211..a756640 100644
+--- a/Sources/mas/AppStore/AppStoreAction.swift
++++ b/Sources/mas/AppStore/AppStoreAction.swift
+@@ -59,7 +59,7 @@ enum AppStoreAction: String {
+ 		}
+ 
+ 		let adamIDOrderedSet = OrderedSet(adamIDs)
+-		guard getuid() == 0 else {
++		guard unsafe getuid() == 0 || getenv("PATCHMON_MAS_UNPRIVILEGED") != nil else {
+ 			try sudo(MAS._commandName, args: [rawValue, "--force"] + adamIDOrderedSet.map(String.init(_:)))
+ 			return
+ 		}
+diff --git a/Sources/mas/Models/InstalledApp.swift b/Sources/mas/Models/InstalledApp.swift
+index f3973cb..1540df1 100644
+--- a/Sources/mas/Models/InstalledApp.swift
++++ b/Sources/mas/Models/InstalledApp.swift
+@@ -327,36 +327,6 @@ func installedApps(matching metadataQuery: String, withFullJSON: Bool = false) a
+ 				.compactMap { ($0 as? NSMetadataItem).map { InstalledApp(for: $0, withFullJSON: withFullJSON) } }
+ 				.sorted(using: KeyPathComparator(\.name, comparator: .localizedStandard))
+ 
+-			if !["1", "true", "yes"].contains(ProcessInfo.processInfo.environment["MAS_NO_AUTO_INDEX"]?.lowercased()) {
+-				let installedAppPathSet = Set(installedApps.map(\.path))
+-				for installedAppURL in applicationsFolderURLs.flatMap(\.installedAppURLs)
+-				where !installedAppPathSet.contains(installedAppURL.filePath) { // swiftformat:disable:this indent
+-					MAS.printer.warning(
+-						"Found a likely App Store app that is not indexed in Spotlight in ",
+-						installedAppURL.filePath,
+-						"""
+-
+-
+-						Indexing now; will likely complete sometime after mas exits
+-
+-						Disable auto-indexing via: export MAS_NO_AUTO_INDEX=1
+-						""",
+-						separator: "",
+-					)
+-					Task {
+-						do {
+-							_ = try await run(
+-								"/usr/bin/mdimport",
+-								installedAppURL.filePath,
+-								errorMessage: "Failed to index the Spotlight data for \(installedAppURL.filePath)",
+-							)
+-						} catch {
+-							MAS.printer.error(error: error)
+-						}
+-					}
+-				}
+-			}
+-
+ 			continuation.resume(returning: installedApps)
+ 		}
+ 

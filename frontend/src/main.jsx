@@ -1,9 +1,18 @@
+// Must stay the first import: it takes the sign-in assertion out of the URL before any other module runs.
+import "./portalAssertionCapture";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";
 import ReactDOM from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 import App from "./App.jsx";
 import "./index.css";
+import { queryRetryDelay, shouldRetryQuery } from "./utils/license";
+import { handlePreloadError } from "./utils/preloadErrorReload";
+import { registerPrefetchClient } from "./utils/routePrefetch";
+
+window.addEventListener("vite:preloadError", (event) =>
+	handlePreloadError(event),
+);
 
 // Create a client for React Query
 //
@@ -29,11 +38,14 @@ const queryClient = new QueryClient({
 	defaultOptions: {
 		queries: {
 			refetchOnWindowFocus: true,
-			retry: 1,
+			retry: shouldRetryQuery,
+			retryDelay: queryRetryDelay,
 			staleTime: 60 * 1000, // 1 minute
 		},
 	},
 });
+
+registerPrefetchClient(queryClient);
 
 ReactDOM.createRoot(document.getElementById("root")).render(
 	<StrictMode>

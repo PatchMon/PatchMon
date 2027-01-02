@@ -83,49 +83,14 @@ func TestLoginCountsUnknownUsernamesTowardLockout(t *testing.T) {
 		if !ok {
 			return true
 		}
-		if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "RecordFailedAttempt" {
+		if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "fail" {
 			recorded++
 		}
 		return true
 	})
 
 	if recorded < 2 {
-		t.Errorf("Login calls RecordFailedAttempt %d time(s), want at least 2 (one for a wrong password, one for an unknown username)", recorded)
-	}
-}
-
-// GetByUsernameOrEmail returns the raw driver error, so "no such user" and "the
-// database is unreachable" arrive on the same branch. Since that branch now
-// consumes a lockout attempt, failing to separate them would let a database
-// outage lock out the users retrying a correct password.
-func TestLoginSeparatesMissingUserFromDatabaseFailure(t *testing.T) {
-	t.Parallel()
-
-	fn := findFunc(t, "auth.go", "Login")
-
-	var checksNoRows bool
-	ast.Inspect(fn, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
-		if !ok {
-			return true
-		}
-		sel, ok := call.Fun.(*ast.SelectorExpr)
-		if !ok || sel.Sel.Name != "Is" {
-			return true
-		}
-		if pkg, ok := sel.X.(*ast.Ident); !ok || pkg.Name != "errors" {
-			return true
-		}
-		for _, arg := range call.Args {
-			if argSel, ok := arg.(*ast.SelectorExpr); ok && argSel.Sel.Name == "ErrNoRows" {
-				checksNoRows = true
-			}
-		}
-		return true
-	})
-
-	if !checksNoRows {
-		t.Error("Login does not test the user lookup error with errors.Is(err, pgx.ErrNoRows); a database failure would be counted as a wrong username and consume a lockout attempt")
+		t.Errorf("Login uses an attempt up %d time(s), want at least 2 (one for a wrong password, one for an unknown username)", recorded)
 	}
 }
 

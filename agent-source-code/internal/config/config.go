@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"patchmon-agent/internal/pkgversion"
+	"patchmon-agent/internal/proxmox"
 	"patchmon-agent/internal/winsec"
 	"patchmon-agent/pkg/models"
 
@@ -34,17 +35,32 @@ const (
 	CronFilePath = "/etc/cron.d/patchmon-agent"
 )
 
-// Windows default paths
-const (
-	DefaultConfigFileWindows      = "C:\\ProgramData\\PatchMon\\config.yml"
-	DefaultCredentialsFileWindows = "C:\\ProgramData\\PatchMon\\credentials.yml"
-	DefaultLogFileWindows         = "C:\\ProgramData\\PatchMon\\patchmon-agent.log"
+// Windows default paths, under %ProgramData%\PatchMon as winsec resolves it.
+var (
+	DefaultConfigFileWindows      = WindowsDataDir() + `\config.yml`
+	DefaultCredentialsFileWindows = WindowsDataDir() + `\credentials.yml`
+	DefaultLogFileWindows         = WindowsDataDir() + `\patchmon-agent.log`
 )
+
+// WindowsDataDir is %ProgramData%\PatchMon, falling back to C:\ProgramData when the variable is unset.
+func WindowsDataDir() string {
+	base := os.Getenv("ProgramData")
+	if base == "" {
+		base = `C:\ProgramData`
+	}
+	return strings.TrimRight(base, `\`) + `\PatchMon`
+}
+
+// DefaultLogFileDarwin is the macOS log path.
+const DefaultLogFileDarwin = "/Library/Logs/PatchMon/agent.log"
 
 // getDefaultPaths returns config, credentials, and log file paths based on OS
 func getDefaultPaths() (configFile, credentialsFile, logFile string) {
 	if runtime.GOOS == "windows" {
 		return DefaultConfigFileWindows, DefaultCredentialsFileWindows, DefaultLogFileWindows
+	}
+	if runtime.GOOS == "darwin" {
+		return DefaultConfigFile, DefaultCredentialsFile, DefaultLogFileDarwin
 	}
 	return DefaultConfigFile, DefaultCredentialsFile, DefaultLogFile
 }
@@ -67,7 +83,6 @@ var AvailableIntegrations = []string{
 	"docker",
 	"compliance",
 	"ssh-proxy-enabled",
-	"rdp-proxy-enabled",
 	// Future: "proxmox", "kubernetes", etc.
 }
 
@@ -147,11 +162,38 @@ func (m *Manager) GetConfig() *models.Config {
 	return m.config
 }
 
+// ServerAndLogFile returns copies that are safe to read while another goroutine
+// saves the config.
+func (m *Manager) ServerAndLogFile() (server, logFile string) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.config.PatchmonServer, m.config.LogFile
+}
+
 // GetCredentials returns the current credentials
 func (m *Manager) GetCredentials() *models.Credentials {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.credentials
+}
+
+// A config file the agent user owns must not choose where root writes logs or reads credentials.
+func (m *Manager) pinPathsIfForeignOwnedLocked() {
+	if os.Geteuid() != 0 {
+		return
+	}
+	if !privsepHost() {
+		info, err := os.Stat(m.configFile)
+		if err != nil {
+			return
+		}
+		if uid, _, ok := fileOwnerUID(info); !ok || uid == 0 {
+			return
+		}
+	}
+	_, credentialsFile, logFile := getDefaultPaths()
+	m.config.LogFile = logFile
+	m.config.CredentialsFile = credentialsFile
 }
 
 // LoadConfig loads configuration from file
@@ -175,7 +217,11 @@ func (m *Manager) LoadConfig() error {
 	// A concurrent write of this same file locks the open out on Windows. The
 	// file is intact either side of that window, so the read is retried rather
 	// than failing the load.
-	if err := retryTransientFile(v.ReadInConfig); err != nil {
+	read := v.ReadInConfig
+	if privsepHost() {
+		read = func() error { return readConfigNoFollow(v, m.configFile) }
+	}
+	if err := retryTransientFile(read); err != nil {
 		m.loadErr = err
 		return fmt.Errorf("error reading config file: %w", err)
 	}
@@ -197,6 +243,7 @@ func (m *Manager) LoadConfig() error {
 	}
 	m.loadErr = nil
 	m.config = &loaded
+	m.pinPathsIfForeignOwnedLocked()
 
 	// Handle backward compatibility: set defaults for fields that may not exist in older configs
 	// If UpdateInterval is 0 or not set, use default of 60 minutes
@@ -404,6 +451,9 @@ func (m *Manager) SaveCredentials(apiID, apiKey string) error {
 	if err := tmpFile.Chmod(0600); err != nil {
 		return fmt.Errorf("error setting temp file permissions: %w", err)
 	}
+	if err := preserveOwner(tmpPath, m.config.CredentialsFile); err != nil {
+		return fmt.Errorf("error setting temp file owner: %w", err)
+	}
 
 	// Write credentials to temp file
 	if _, err := tmpFile.WriteString(content); err != nil {
@@ -474,6 +524,7 @@ func (m *Manager) saveConfigLocked() error {
 		m.config.Integrations = make(map[string]interface{})
 	}
 	m.ensureComplianceNestedLocked()
+	delete(m.config.Integrations, "rdp-proxy-enabled")
 	for _, integrationName := range AvailableIntegrations {
 		if _, exists := m.config.Integrations[integrationName]; !exists {
 			switch integrationName {
@@ -482,8 +533,6 @@ func (m *Manager) saveConfigLocked() error {
 					"enabled": "on-demand", "openscap_enabled": true, "docker_bench_enabled": false,
 				}
 			case "ssh-proxy-enabled":
-				m.config.Integrations[integrationName] = false
-			case "rdp-proxy-enabled":
 				m.config.Integrations[integrationName] = false
 			default:
 				m.config.Integrations[integrationName] = false
@@ -501,12 +550,29 @@ func (m *Manager) saveConfigLocked() error {
 	configViper.Set("apk_secdb", map[string]interface{}{
 		"enabled": m.apkSecDBEnabledLocked(),
 	})
+	if runtime.GOOS == "darwin" {
+		configViper.Set("app_store", map[string]interface{}{
+			"lookup_enabled": m.appStoreLookupEnabledLocked(),
+		})
+		configViper.Set("macos", map[string]interface{}{
+			"install_tools": m.config.MacOS.InstallTools != nil && *m.config.MacOS.InstallTools,
+		})
+	}
 	configViper.Set("apt", map[string]interface{}{
 		"disable_retries": m.aptDisableRetriesLocked(),
 	})
 
 	return writeConfigAtomically(configViper, m.configFile)
 }
+
+// upgradeNote is a comment, not a key, so that editing config.yml never changes what root runs.
+var upgradeNote = sync.OnceValue(func() string {
+	p, ok, err := proxmox.Detect()
+	if err != nil || !ok {
+		return ""
+	}
+	return "# Upgrade method: " + p.UpgradeMethod() + ".\n# Detected on this host. It is not a setting.\n"
+})
 
 // writeConfigAtomically stages the config to a sibling temp file and renames it
 // over the target.
@@ -546,14 +612,23 @@ func writeConfigAtomically(v *viper.Viper, path string) error {
 	if err := os.Chmod(tmpName, mode); err != nil {
 		return fmt.Errorf("error setting temp config permissions: %w", err)
 	}
+	if err := preserveOwner(tmpName, path); err != nil {
+		return fmt.Errorf("error setting temp config owner: %w", err)
+	}
 
 	if err := v.WriteConfigAs(tmpName); err != nil {
 		return fmt.Errorf("error writing config file: %w", err)
 	}
 
-	f, err := os.OpenFile(tmpName, os.O_RDWR, mode)
+	f, err := os.OpenFile(tmpName, os.O_RDWR|os.O_APPEND, mode)
 	if err != nil {
 		return fmt.Errorf("error reopening temp config file: %w", err)
+	}
+	if note := upgradeNote(); note != "" {
+		if _, err := f.WriteString(note); err != nil {
+			_ = f.Close()
+			return fmt.Errorf("error writing config file: %w", err)
+		}
 	}
 	if err := f.Sync(); err != nil {
 		_ = f.Close()
@@ -753,6 +828,32 @@ func (m *Manager) GetAPKSecDBEnabled() bool {
 
 func (m *Manager) apkSecDBEnabledLocked() bool {
 	return m.config.APKSecDB.Enabled == nil || *m.config.APKSecDB.Enabled
+}
+
+// GetMacOSInstallTools reports whether the agent may install Homebrew.
+func (m *Manager) GetMacOSInstallTools() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.config.MacOS.InstallTools != nil && *m.config.MacOS.InstallTools
+}
+
+// SetMacOSInstallTools records the request to install Homebrew.
+func (m *Manager) SetMacOSInstallTools(enabled bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.config.MacOS.InstallTools = &enabled
+	return m.saveConfigLocked()
+}
+
+// GetAppStoreLookupEnabled reports whether macOS hosts query the App Store for updates.
+func (m *Manager) GetAppStoreLookupEnabled() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.appStoreLookupEnabledLocked()
+}
+
+func (m *Manager) appStoreLookupEnabledLocked() bool {
+	return m.config.AppStore.LookupEnabled == nil || *m.config.AppStore.LookupEnabled
 }
 
 // GetAptDisableRetries defaults to true when the key is absent.
@@ -1063,18 +1164,18 @@ func (m *Manager) setupDirectories() error {
 		filepath.Dir(m.config.LogFile),
 	}
 
+	// Windows ignores file modes, so the standard data directory is created, or checked, with an ACL for SYSTEM and
+	// Administrators before MkdirAll could create it with inherited permissions. A no-op off Windows.
+	if m.config.CredentialsFile == DefaultCredentialsFileWindows {
+		if err := winsec.EnsureDataDir(); err != nil {
+			return fmt.Errorf("error securing data directory: %w", err)
+		}
+	}
+
 	for _, dir := range dirs {
 		// Use 0750 - owner full access, group read/execute, no world access
 		if err := os.MkdirAll(dir, 0750); err != nil {
 			return fmt.Errorf("error creating directory %s: %w", dir, err)
-		}
-	}
-
-	// Windows ignores file modes, so lock the standard data directory to SYSTEM
-	// and Administrators by ACL. Guarded to the default path; a no-op off Windows.
-	if m.config.CredentialsFile == DefaultCredentialsFileWindows {
-		if err := winsec.EnsureDataDir(); err != nil {
-			return fmt.Errorf("error securing data directory: %w", err)
 		}
 	}
 

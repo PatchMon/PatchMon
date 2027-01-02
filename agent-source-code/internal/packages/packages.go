@@ -1,10 +1,13 @@
 package packages
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
 
+	"patchmon-agent/ee/macpackages"
+	"patchmon-agent/internal/logutil"
 	"patchmon-agent/internal/pkgmgr"
 	"patchmon-agent/internal/textsan"
 	"patchmon-agent/pkg/models"
@@ -16,7 +19,12 @@ import (
 type CacheRefreshConfig struct {
 	Mode   string // "always", "if_stale", "never"
 	MaxAge int    // minutes, only used when Mode == "if_stale"
+	// Refresher, when set, refreshes the cache out of process instead of running the update here.
+	Refresher Refresher
 }
+
+// Refresher refreshes a package manager's metadata cache.
+type Refresher func(ctx context.Context, manager string) error
 
 // Manager handles package information collection
 type Manager struct {
@@ -28,6 +36,7 @@ type Manager struct {
 	freebsdManager *FreeBSDManager
 	zypperManager  *ZypperManager
 	winManager     *WindowsManager
+	macosManager   *macpackages.MacOSManager
 
 	windowsUpdatesOmitted bool
 }
@@ -37,9 +46,14 @@ func New(logger *logrus.Logger, cacheRefresh CacheRefreshConfig) *Manager {
 	aptManager := NewAPTManager(logger, cacheRefresh)
 	dnfManager := NewDNFManager(logger)
 	apkManager := NewAPKManager(logger)
+	apkManager.refresher = cacheRefresh.Refresher
+	dnfManager.refresher = cacheRefresh.Refresher
+	dnfManager.refreshMode = cacheRefresh.Mode
 	pacmanManager := NewPacmanManager(logger)
 	freebsdManager := NewFreeBSDManager(logger)
 	winManager := NewWindowsManager(logger)
+	macosManager := macpackages.NewMacOSManager(logger)
+	macosManager.SetRefresher(cacheRefresh.Refresher)
 
 	return &Manager{
 		logger:         logger,
@@ -48,8 +62,9 @@ func New(logger *logrus.Logger, cacheRefresh CacheRefreshConfig) *Manager {
 		apkManager:     apkManager,
 		pacmanManager:  pacmanManager,
 		freebsdManager: freebsdManager,
-		zypperManager:  NewZypperManager(logger),
+		zypperManager:  &ZypperManager{logger: logger, refresher: cacheRefresh.Refresher, refreshMode: cacheRefresh.Mode},
 		winManager:     winManager,
+		macosManager:   macosManager,
 	}
 }
 
@@ -78,6 +93,9 @@ func (m *Manager) GetPackages() ([]models.Package, error) {
 		pkgs, err = m.freebsdManager.GetPackages()
 	case "zypper":
 		pkgs, err = m.zypperManager.GetPackages()
+	case "macos":
+		pkgs, err = m.macosManager.GetPackages()
+		pkgs = dedupePackageNames(m.logger, textsan.CleanPackages(pkgs))
 	default:
 		return nil, fmt.Errorf("unsupported package manager: %s", packageManager)
 	}
@@ -89,6 +107,27 @@ func (m *Manager) GetPackages() ([]models.Package, error) {
 	return textsan.CleanPackages(pkgs), nil
 }
 
+// dedupePackageNames keeps the first package of each name: the server's bulk
+// upsert fails the whole report when one name appears twice.
+func dedupePackageNames(logger *logrus.Logger, pkgs []models.Package) []models.Package {
+	seen := make(map[string]bool, len(pkgs))
+	out := pkgs[:0]
+	for _, p := range pkgs {
+		if seen[p.Name] {
+			logger.WithFields(logrus.Fields{"package": logutil.Sanitize(p.Name), "category": logutil.Sanitize(p.Category)}).Warn("Dropping duplicate package name from report")
+			continue
+		}
+		seen[p.Name] = true
+		out = append(out, p)
+	}
+	return out
+}
+
+// SetAppStoreLookupEnabled controls the macOS App Store update lookup.
+func (m *Manager) SetAppStoreLookupEnabled(enabled bool) {
+	m.macosManager.SetAppStoreLookupEnabled(enabled)
+}
+
 // SetAPKSecDBEnabled controls whether Alpine hosts look up security fixes in secdb.
 func (m *Manager) SetAPKSecDBEnabled(enabled bool) { m.apkManager.SetSecDBEnabled(enabled) }
 
@@ -97,7 +136,7 @@ func (m *Manager) SetAPKSecDBEnabled(enabled bool) { m.apkManager.SetSecDBEnable
 func (m *Manager) WindowsUpdatesOmitted() bool { return m.windowsUpdatesOmitted }
 
 // DetectPackageManager detects which package manager is available on the system.
-// Returns one of: apt, dnf, yum, apk, pacman, zypper, pkg, windows, or unknown.
+// Returns one of: apt, dnf, yum, apk, pacman, zypper, pkg, windows, macos, or unknown.
 func (m *Manager) DetectPackageManager() string {
 	return pkgmgr.Detect()
 }

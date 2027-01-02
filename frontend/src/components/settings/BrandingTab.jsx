@@ -1,11 +1,16 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, Image, RotateCcw, Upload, X } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { useTheme } from "../../contexts/ThemeContext";
 import { settingsAPI } from "../../utils/api";
+import { failedToLoad } from "../../utils/loadErrors";
 import { isLegacyDefaultPath, resolveLogoPath } from "../../utils/logoPaths";
+import LoadError from "../LoadError";
 import ModalPortal from "../ui/ModalPortal";
+import { useDialogFocus } from "../ui/useDialogFocus";
 
 const BrandingTab = () => {
+	const { isGlass } = useTheme();
 	// Logo management state
 	const [logoUploadState, setLogoUploadState] = useState({
 		dark: { uploading: false, error: null },
@@ -18,14 +23,11 @@ const BrandingTab = () => {
 	const queryClient = useQueryClient();
 
 	// Fetch current settings
-	const {
-		data: settings,
-		isLoading,
-		error,
-	} = useQuery({
+	const settingsQuery = useQuery({
 		queryKey: ["settings"],
 		queryFn: () => settingsAPI.get().then((res) => res.data),
 	});
+	const { data: settings, isLoading } = settingsQuery;
 
 	// Helper function to encode logo path for URLs (handles spaces and special characters)
 	const encodeLogoPath = (path) => {
@@ -150,40 +152,12 @@ const BrandingTab = () => {
 		);
 	}
 
-	if (error) {
-		return (
-			<div className="bg-red-50 dark:bg-red-900 border border-red-200 dark:border-red-700 rounded-md p-4">
-				<div className="flex">
-					<AlertCircle className="h-5 w-5 text-red-400 dark:text-red-300" />
-					<div className="ml-3">
-						<h3 className="text-sm font-medium text-red-800 dark:text-red-200">
-							Error loading settings
-						</h3>
-						<p className="mt-1 text-sm text-red-700 dark:text-red-300">
-							{error.response?.data?.error || "Failed to load settings"}
-						</p>
-					</div>
-				</div>
-			</div>
-		);
+	if (failedToLoad(settingsQuery)) {
+		return <LoadError query={settingsQuery} what="the settings" />;
 	}
 
 	return (
 		<div className="space-y-8">
-			{/* Header */}
-			<div>
-				<div className="flex items-center mb-6">
-					<Image className="h-6 w-6 text-primary-600 mr-3" />
-					<h2 className="text-xl font-semibold text-secondary-900 dark:text-white">
-						Logo & Branding
-					</h2>
-				</div>
-				<p className="text-sm text-secondary-500 dark:text-white mb-6">
-					Customize your PatchMon installation with custom logos and favicon.
-					These will be displayed throughout the application.
-				</p>
-			</div>
-
 			{/* Logo Section Header */}
 			<div className="flex items-center mb-4">
 				<Image className="h-5 w-5 text-primary-600 mr-2" />
@@ -198,7 +172,13 @@ const BrandingTab = () => {
 					<h4 className="text-sm font-medium text-secondary-900 dark:text-white mb-4">
 						Dark Logo
 					</h4>
-					<div className="flex items-center justify-center p-4 bg-secondary-50 dark:bg-secondary-700 rounded-lg mb-4">
+					<div
+						className={`flex items-center justify-center p-4 rounded-lg mb-4 ${
+							isGlass
+								? "bg-secondary-900"
+								: "bg-secondary-50 dark:bg-secondary-700"
+						}`}
+					>
 						<img
 							key={`dark-${settings?.logo_dark}-${settings?.updated_at}`}
 							src={`${encodeLogoPath(resolveLogoPath(settings?.logo_dark, "logo_dark"))}?v=${
@@ -265,7 +245,13 @@ const BrandingTab = () => {
 					<h4 className="text-sm font-medium text-secondary-900 dark:text-white mb-4">
 						Light Logo
 					</h4>
-					<div className="flex items-center justify-center p-4 bg-secondary-50 dark:bg-secondary-700 rounded-lg mb-4">
+					<div
+						className={`flex items-center justify-center p-4 rounded-lg mb-4 ${
+							isGlass
+								? "bg-secondary-100"
+								: "bg-secondary-50 dark:bg-secondary-700"
+						}`}
+					>
 						<img
 							key={`light-${settings?.logo_light}-${settings?.updated_at}`}
 							src={`${encodeLogoPath(resolveLogoPath(settings?.logo_light, "logo_light"))}?v=${
@@ -518,14 +504,26 @@ const LogoUploadModal = ({
 		onClose();
 	};
 
+	const panelRef = useRef(null);
+	useDialogFocus(panelRef, { isOpen, onClose: handleClose });
+
 	if (!isOpen) return null;
 
 	const modal = (
 		<div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[120]">
-			<div className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-2xl w-full mx-4 max-h-[90vh] overflow-y-auto">
+			<div
+				ref={panelRef}
+				role="dialog"
+				aria-modal="true"
+				aria-labelledby="branding-logo-upload-title"
+				className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-2xl w-full mx-4 max-h-[90vh] overflow-y-auto"
+			>
 				<div className="px-6 py-4 border-b border-secondary-200 dark:border-secondary-600">
 					<div className="flex items-center justify-between">
-						<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
+						<h3
+							id="branding-logo-upload-title"
+							className="text-lg font-medium text-secondary-900 dark:text-white"
+						>
 							Upload{" "}
 							{logoType === "favicon"
 								? "Favicon"
@@ -534,6 +532,7 @@ const LogoUploadModal = ({
 						<button
 							type="button"
 							onClick={handleClose}
+							aria-label="Close"
 							className="text-secondary-400 hover:text-secondary-600 dark:text-white dark:hover:text-secondary-300"
 						>
 							<X className="h-5 w-5" />

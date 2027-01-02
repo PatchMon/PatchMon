@@ -1,7 +1,6 @@
 package packages
 
 import (
-	"bufio"
 	"context"
 	"os"
 	"os/exec"
@@ -9,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"patchmon-agent/internal/privileged"
 	"patchmon-agent/pkg/models"
 
 	"github.com/sirupsen/logrus"
@@ -22,7 +22,9 @@ var updateinfoPackageRe = regexp.MustCompile(`^\S+-(\d+:)?[^-\s]+-[^-\s]+\.[A-Za
 
 // DNFManager handles dnf/yum package information collection
 type DNFManager struct {
-	logger *logrus.Logger
+	logger      *logrus.Logger
+	refresher   Refresher
+	refreshMode string
 }
 
 // NewDNFManager creates a new DNF package manager
@@ -61,6 +63,9 @@ func looksLikeRPMVersion(s string) bool {
 	return startsWithVersion(s) && strings.Contains(s, "-")
 }
 
+// IsRPMArch reports whether s is an RPM architecture name.
+func IsRPMArch(s string) bool { return rpmArchSuffixes[s] }
+
 // Both parsers must agree: CombinePackageData keys its upgradable set on
 // Package.Name.
 func stripRPMArchSuffix(name string) string {
@@ -91,6 +96,14 @@ func (m *DNFManager) GetPackages() ([]models.Package, error) {
 	packageManager := m.detectPackageManager()
 
 	m.logger.WithField("manager", packageManager).Debug("Using package manager")
+
+	if m.refresher != nil && m.refreshMode != "never" {
+		ctx, cancel := context.WithTimeout(context.Background(), networkCollectorTimeout)
+		if err := m.refresher(ctx, packageManager); err != nil {
+			m.logger.WithError(err).WithField("manager", packageManager).Warn("Failed to refresh package metadata")
+		}
+		cancel()
+	}
 
 	// Note: We don't run 'makecache' because:
 	// 1. It causes delays on systems without internet (tries to reach remote repos)
@@ -207,9 +220,8 @@ func (m *DNFManager) enrichWithRepoAttribution(packages []models.Package) {
 
 	// Parse tab-separated output: name -> from_repo
 	repoByName := make(map[string]string)
-	scanner := bufio.NewScanner(strings.NewReader(string(output)))
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
+	for line := range textLines(string(output)) {
+		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
 		}
@@ -285,9 +297,8 @@ func (m *DNFManager) getSecurityPackages(packageManager string) map[string]bool 
 
 func (m *DNFManager) parseSecurityPackages(updateInfoOutput []byte) map[string]bool {
 	securityPackages := make(map[string]bool)
-	scanner := bufio.NewScanner(strings.NewReader(string(updateInfoOutput)))
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
+	for line := range textLines(string(updateInfoOutput)) {
+		line = strings.TrimSpace(line)
 
 		// Skip header lines and empty lines
 		if line == "" || strings.Contains(line, "Last metadata") ||
@@ -379,9 +390,15 @@ func startsWithVersion(s string) bool {
 func (m *DNFManager) parseUpgradablePackages(output string, packageManager string, installedPackages map[string]models.Package, securityPackages map[string]bool) []models.Package {
 	var packages []models.Package
 
-	scanner := bufio.NewScanner(strings.NewReader(output))
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
+	for raw := range textLines(output) {
+		// yum and dnf4 print "Obsoleting Packages", dnf5 "Obsoleting packages"; nothing after it is an update.
+		if strings.EqualFold(strings.TrimRight(raw, " \r"), "Obsoleting Packages") {
+			break
+		}
+		if strings.HasPrefix(raw, " ") || strings.HasPrefix(raw, "\t") {
+			continue
+		}
+		line := strings.TrimSpace(raw)
 
 		// Skip header lines and empty lines
 		if line == "" || strings.Contains(line, "Loaded plugins") ||
@@ -421,8 +438,9 @@ func (m *DNFManager) parseUpgradablePackages(output string, packageManager strin
 			}
 		}
 
-		// If still not found in installed packages, try to get it with a command as fallback
-		if currentVersion == "" {
+		// If still not found in installed packages, try to get it with a command as fallback.
+		// The name check is the only guard: dnf5 refuses "--" for list.
+		if currentVersion == "" && privileged.ValidPackageName(packageManager, packageName) {
 			// yum (CentOS 7 / legacy) requires positional argument; dnf accepts --installed flag
 			var getCurrentCmd *exec.Cmd
 			var cancelCurrent context.CancelFunc
@@ -480,10 +498,8 @@ func (m *DNFManager) parseUpgradablePackages(output string, packageManager strin
 func (m *DNFManager) parseInstalledPackages(output string) map[string]models.Package {
 	installedPackages := make(map[string]models.Package)
 
-	scanner := bufio.NewScanner(strings.NewReader(output))
 	var pendingName string // holds a wrapped package name waiting for its version line
-	for scanner.Scan() {
-		line := scanner.Text()
+	for line := range textLines(output) {
 		trimmed := strings.TrimSpace(line)
 
 		if trimmed == "" || strings.HasPrefix(trimmed, "Installed Packages") ||

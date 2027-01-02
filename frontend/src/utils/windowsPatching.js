@@ -1,3 +1,4 @@
+import { snapshotRefusalText } from "./hypervisorText";
 import {
 	isPacmanHost,
 	PACMAN_SELECTED_PATCH_UNSUPPORTED,
@@ -13,7 +14,7 @@ export const UNPATCHABLE_REASON_TEXT = {
 	winget_pinned:
 		"Pinned with winget pin; remove the pin on the host to update it",
 	store_app:
-		"Microsoft Store app: update the PatchMon agent on this host to v2.1.9 or later to patch it",
+		"Microsoft Store app: update the PatchMon agent on this host to v2.2.0 or later to patch it",
 	pacman_partial_upgrade: PACMAN_SELECTED_PATCH_UNSUPPORTED,
 };
 
@@ -35,8 +36,16 @@ const REJECT_REASON_TEXT = {
 
 // Builds a readable message from a trigger error, listing each rejected
 // package with its reason when the server returns them.
+export const REBOOT_PERMISSION_REQUIRED_MESSAGE =
+	"Rebooting after patching needs the Reboot Hosts permission. Set Reboot after patching to Never, or ask an administrator for the permission.";
+
 export const patchErrorMessage = (err, fallback = "Request failed") => {
 	const data = err?.response?.data;
+	if (data?.code === "reboot_permission_required") {
+		return REBOOT_PERMISSION_REQUIRED_MESSAGE;
+	}
+	const snapshot = snapshotRefusalText(err);
+	if (snapshot) return snapshot;
 	const base = data?.error || err?.message || fallback;
 	const rejected = Array.isArray(data?.rejected) ? data.rejected : [];
 	if (rejected.length === 0) return base;
@@ -47,13 +56,23 @@ export const patchErrorMessage = (err, fallback = "Request failed") => {
 };
 
 export const FEATURE_UPGRADE_WARNING =
-	"Feature upgrades download several GB, can take over an hour and need one or more restarts to finish.";
+	"Feature upgrades download several GB, can take over an hour and need one or more reboots to finish.";
 
 export const RESTART_NOT_AUTOMATIC =
-	"The host may need a restart afterwards. PatchMon does not restart it.";
+	"The host may need a reboot afterwards. PatchMon does not reboot it.";
+
+export const restartNote = (rebootPolicy) => {
+	if (rebootPolicy === "always")
+		return "PatchMon reboots the host after patching.";
+	if (rebootPolicy === "if_required") {
+		return "PatchMon reboots the host after patching if a reboot is needed.";
+	}
+	if (rebootPolicy === "never") return RESTART_NOT_AUTOMATIC;
+	return "The host may need a reboot afterwards.";
+};
 
 export const RESTART_REQUIRED_BANNER =
-	"A restart is required to finish installing updates.";
+	"A reboot is required to finish installing updates.";
 
 export const DEFAULT_WINDOWS_SCOPE = Object.freeze({
 	updates: true,
@@ -61,9 +80,9 @@ export const DEFAULT_WINDOWS_SCOPE = Object.freeze({
 });
 
 export const RESTART_REQUIRED_BADGE = Object.freeze({
-	label: "Restart required",
+	label: "Reboot required",
 	className: "badge-warning",
-	title: "Installed, but the host must restart to finish installing it",
+	title: "Installed, but the host must reboot to finish installing it",
 });
 
 export const isPendingRestart = (row) =>
@@ -138,6 +157,7 @@ export const windowsPatchInfo = (row) => {
 				.trim()
 				.toLowerCase() === "driver",
 		featureUpgrade: isFeatureUpgradeRow(row),
+		patchAllLeftOut: pick(row, "patchAllLeftOut", "patch_all_left_out") || null,
 	};
 };
 
@@ -246,7 +266,7 @@ export const RUN_ITEM_STATUS = {
 		className: "badge-secondary",
 	},
 	installed_pending_reboot: {
-		label: "Installed, restart required",
+		label: "Installed, reboot required",
 		className: "badge-warning",
 	},
 	installed_with_errors: {
@@ -256,6 +276,7 @@ export const RUN_ITEM_STATUS = {
 	failed: { label: "Failed", className: "badge-danger" },
 	aborted: { label: "Aborted", className: "badge-danger" },
 	skipped: { label: "Skipped", className: "badge-secondary" },
+	confirmed: { label: "Confirmed installed", className: "badge-success" },
 };
 
 export const runItemStatus = (status) =>
@@ -264,8 +285,14 @@ export const runItemStatus = (status) =>
 		className: "badge-secondary",
 	};
 
+const RUN_ITEM_SOURCE_LABELS = {
+	wua: "Windows Update",
+	winget: "winget",
+	softwareupdate: "macOS system update",
+};
+
 export const runItemSourceLabel = (kind) =>
-	kind === "wua" ? "Windows Update" : kind === "winget" ? "winget" : kind || "";
+	RUN_ITEM_SOURCE_LABELS[kind] || kind || "";
 
 // Formats an HRESULT or exit code as 0x-prefixed upper-case hex. Negative
 // numbers are treated as uint32, matching how Windows reports them.

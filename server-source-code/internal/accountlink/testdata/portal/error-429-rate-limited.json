@@ -1,0 +1,7 @@
+{
+	"error": "rate_limited",
+	"error_description": "Too many requests.",
+	"reason": null,
+	"fields": null,
+	"retry_after": 42
+}

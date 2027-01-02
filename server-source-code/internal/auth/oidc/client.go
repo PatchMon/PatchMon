@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/netguard"
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
 )
@@ -28,6 +29,8 @@ const (
 var errProviderResponseTooLarge = errors.New("oidc: provider response exceeds size limit")
 
 var microsoftGraphPhotoURL = "https://graph.microsoft.com/v1.0/me/photo/$value"
+
+var microsoftGraphPhotoTimeout = 3 * time.Second
 
 // SessionData holds PKCE and state data for the OIDC flow.
 type SessionData struct {
@@ -154,7 +157,7 @@ func (c *Client) connect(ctx context.Context) error {
 // withCappedHTTPClient bounds every body read from the provider, including the
 // JWKS fetches go-oidc makes later with the client captured at discovery.
 func withCappedHTTPClient(ctx context.Context) context.Context {
-	base := http.DefaultClient
+	base := netguard.DeploymentClient(ctx)
 	if hc, ok := ctx.Value(oauth2.HTTPClient).(*http.Client); ok && hc != nil {
 		if _, capped := hc.Transport.(*cappedTransport); capped {
 			return ctx
@@ -475,7 +478,9 @@ func resolveProviderPicture(ctx context.Context, issuerURL string, token *oauth2
 	// If Graph fetch succeeds, prefer it; otherwise fall back to the raw claim only
 	// if it's a renderable non-Graph URL (rare but possible for hybrid setups).
 	if token != nil && token.AccessToken != "" {
-		picture, err := fetchMicrosoftGraphPhotoDataURL(ctx, token)
+		photoCtx, cancel := context.WithTimeout(ctx, microsoftGraphPhotoTimeout)
+		picture, err := fetchMicrosoftGraphPhotoDataURL(photoCtx, token)
+		cancel()
 		if err == nil && picture != "" {
 			return picture, nil
 		}

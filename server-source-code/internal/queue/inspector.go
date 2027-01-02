@@ -3,9 +3,12 @@ package queue
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/hibiken/asynq"
 )
 
@@ -203,63 +206,66 @@ func GetHostJobs(ctx context.Context, inspector *asynq.Inspector, hostID, apiID 
 	return data, nil
 }
 
-// RunScanTaskInfo is a run_scan task with parsed payload, for active scans display.
-type RunScanTaskInfo struct {
-	ID          string
-	HostID      string
-	ApiID       string
-	ProfileType string
-	ProfileName string
-	State       string // "pending", "active"
-	StartedAt   time.Time
+// RunScanProfileName is the label shown for a run_scan profile type.
+func RunScanProfileName(profileType string) string {
+	switch profileType {
+	case "openscap":
+		return "OpenSCAP"
+	case "docker-bench":
+		return "Docker Bench"
+	case "mscp":
+		return "mSCP (macOS)"
+	case store.BenchmarkWindows:
+		return "Windows Server baseline"
+	default:
+		return profileType
+	}
 }
 
-// ListRunScanTasks returns run_scan tasks from the compliance queue (pending + active).
-func ListRunScanTasks(ctx context.Context, inspector *asynq.Inspector) ([]RunScanTaskInfo, error) {
+// ErrNotRunScanTask means the task under a host's run_scan ID is not a readable run_scan task.
+var ErrNotRunScanTask = errors.New("not a run_scan task")
+
+// GetRunScanTask looks up the host's run_scan task by its fixed ID and decodes its payload.
+func GetRunScanTask(inspector *asynq.Inspector, hostID string) (*asynq.TaskInfo, RunScanPayload, error) {
+	var p RunScanPayload
 	if inspector == nil {
-		return nil, nil
+		return nil, p, asynq.ErrTaskNotFound
 	}
-	var out []RunScanTaskInfo
-	appendTask := func(t *asynq.TaskInfo, state string) {
-		if t.Type != TypeRunScan {
-			return
-		}
-		var p RunScanPayload
-		if err := json.Unmarshal(t.Payload, &p); err != nil {
-			return
-		}
-		startedAt := t.NextProcessAt
-		if startedAt.IsZero() {
-			startedAt = time.Now()
-		}
-		var profileName string
-		switch p.ProfileType {
-		case "openscap":
-			profileName = "OpenSCAP"
-		case "docker-bench":
-			profileName = "Docker Bench"
-		default:
-			profileName = p.ProfileType
-		}
-		out = append(out, RunScanTaskInfo{
-			ID:          t.ID,
-			HostID:      p.HostID,
-			ApiID:       p.ApiID,
-			ProfileType: p.ProfileType,
-			ProfileName: profileName,
-			State:       state,
-			StartedAt:   startedAt,
-		})
+	info, err := inspector.GetTaskInfo(QueueCompliance, RunScanTaskID(hostID))
+	if errors.Is(err, asynq.ErrQueueNotFound) {
+		return nil, p, asynq.ErrTaskNotFound
 	}
-	active, _ := inspector.ListActiveTasks(QueueCompliance)
-	for _, t := range active {
-		appendTask(t, "active")
+	if err != nil {
+		return nil, p, err
 	}
-	pending, _ := inspector.ListPendingTasks(QueueCompliance)
-	for _, t := range pending {
-		appendTask(t, "pending")
+	if info.Type != TypeRunScan {
+		return info, p, fmt.Errorf("task %s is %s: %w", info.ID, info.Type, ErrNotRunScanTask)
 	}
-	return out, nil
+	if err := json.Unmarshal(info.Payload, &p); err != nil {
+		return info, p, fmt.Errorf("decode run_scan payload: %v: %w", err, ErrNotRunScanTask)
+	}
+	return info, p, nil
+}
+
+// RunScanLive reports whether a run_scan task is still waiting for, or handing the scan to, the agent.
+func RunScanLive(info *asynq.TaskInfo) bool {
+	switch info.State {
+	case asynq.TaskStateActive, asynq.TaskStatePending, asynq.TaskStateScheduled, asynq.TaskStateRetry:
+		return true
+	default:
+		return false
+	}
+}
+
+// RunScanQueuedAt is when the scan was queued; tasks queued before the payload carried it fall back to their
+// last failed attempt, then their next run.
+func RunScanQueuedAt(info *asynq.TaskInfo, p RunScanPayload) time.Time {
+	for _, t := range []time.Time{p.QueuedAt, info.LastFailedAt, info.NextProcessAt} {
+		if !t.IsZero() {
+			return t.UTC()
+		}
+	}
+	return time.Now().UTC()
 }
 
 // retryTaskState shows a task waiting out an expected condition, such as an

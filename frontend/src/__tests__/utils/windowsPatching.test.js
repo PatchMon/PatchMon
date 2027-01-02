@@ -8,6 +8,8 @@ import {
 	isWindowsScopeValid,
 	partitionPatchableHosts,
 	patchErrorMessage,
+	RESTART_NOT_AUTOMATIC,
+	restartNote,
 	runItemResultCode,
 	runItemResultParts,
 	runItemStatus,
@@ -279,7 +281,7 @@ describe("run item results", () => {
 			className: "badge-secondary",
 		});
 		expect(runItemStatus("installed_pending_reboot")).toEqual({
-			label: "Installed, restart required",
+			label: "Installed, reboot required",
 			className: "badge-warning",
 		});
 		expect(runItemStatus("would_install").className).toBe("badge-primary");
@@ -335,7 +337,7 @@ describe("patchErrorMessage", () => {
 	});
 });
 
-describe("pending restart and result parts", () => {
+describe("pending reboot and result parts", () => {
 	it("reads pendingRestart in either case", () => {
 		expect(isPendingRestart({ pendingRestart: true })).toBe(true);
 		expect(isPendingRestart({ pending_restart: true })).toBe(true);
@@ -427,7 +429,7 @@ describe("Microsoft Store apps", () => {
 		const info = windowsPatchInfo(store);
 		expect(info.patchable).toBe(false);
 		expect(info.reasonText).toBe(
-			"Microsoft Store app: update the PatchMon agent on this host to v2.1.9 or later to patch it",
+			"Microsoft Store app: update the PatchMon agent on this host to v2.2.0 or later to patch it",
 		);
 		expect(windowsSourceLabel(info)).toBe("winget");
 		expect(windowsBadges(info)).toEqual([
@@ -469,5 +471,16 @@ describe("Microsoft Store apps", () => {
 		expect(info.reason).toBeNull();
 		expect(windowsSourceLabel(info)).toBe("winget");
 		expect(windowsBadges(info)).toEqual([]);
+	});
+});
+
+describe("restartNote", () => {
+	it("matches the reboot choice", () => {
+		expect(restartNote("never")).toBe(RESTART_NOT_AUTOMATIC);
+		expect(restartNote("always")).toBe(
+			"PatchMon reboots the host after patching.",
+		);
+		expect(restartNote("if_required")).toMatch(/if a reboot is needed/);
+		expect(restartNote(null)).toBe("The host may need a reboot afterwards.");
 	});
 });

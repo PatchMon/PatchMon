@@ -31,16 +31,15 @@ This is the deployment, configuration, and maintenance guide for PatchMon operat
 
 ### Overview
 
-PatchMon runs as a single container backed by three supporting services. The PatchMon server binary serves both the API and the embedded React frontend. There is no separate frontend container.
+PatchMon runs as a single container backed by two supporting services. The PatchMon server binary serves both the API and the embedded React frontend. There is no separate frontend container.
 
 | Service | Image | Purpose |
 |---------|-------|---------|
 | `server` | `ghcr.io/patchmon/patchmon-server` | PatchMon application (API + frontend + migrations) |
 | `database` | `postgres:17-alpine` | Primary data store |
 | `redis` | `redis:7-alpine` | Background job queues (asynq) |
-| `guacd` | `guacamole/guacd:1.6.0` | RDP gateway (required for in-browser RDP) |
 
-The services communicate over an isolated internal Docker network (`patchmon-internal`). `guacd` does not join that network: it shares the `server` container's network namespace, because the server hands it a per-session RDP port on `127.0.0.1`. Only the `server` port is exposed to the host.
+The services communicate over an isolated internal Docker network (`patchmon-internal`). Only the `server` port is exposed to the host.
 
 ---
 
@@ -65,7 +64,17 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/PatchMon/PatchMon/refs/h
 
 If a `.env` already exists, the script keeps it and its secrets. It generates secrets only for keys that are missing or empty, and runs on Linux and macOS.
 
+> **Running it on an install that is already in use:** answer `y` when it asks about a reverse proxy if you use one. Answering `n` sets `TRUST_PROXY=false`. If your `.env` has no `AI_ENCRYPTION_KEY`, the script creates one, which changes the encryption key. Secrets already stored (SSO, Discord, notification destinations, the AI provider key) must then be entered again.
+
 Once it completes, skip to [step 3](#3-configure-your-access-url).
+
+**No Docker on the machine yet?** On Ubuntu, Debian, RHEL, CentOS Stream, Rocky Linux, AlmaLinux and Fedora, one script does the whole install:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/PatchMon/PatchMon/refs/heads/main/setup-docker.sh | sudo bash
+```
+
+It installs Docker Engine and Compose if needed, creates `/opt/patchmon` with the compose file and `.env`, asks for your access URL, and starts PatchMon. Use it on a machine that runs no other containers. If Docker 24 or newer is not installed and running, the script installs Docker and first removes the packages that conflict with it, on Ubuntu and Debian also `containerd` and `runc`. That stops the containers running there, and a Kubernetes node would lose its container runtime. When it has finished, open your URL and create the admin account. To update such an install, see [Updating PatchMon](#updating-patchmon).
 
 #### 2. Manual setup (alternative)
 
@@ -78,16 +87,21 @@ mkdir patchmon && cd patchmon
 curl -fsSL -o docker-compose.yml https://raw.githubusercontent.com/PatchMon/PatchMon/refs/heads/main/docker/docker-compose.yml
 curl -fsSL -o env.example https://raw.githubusercontent.com/PatchMon/PatchMon/refs/heads/main/docker/env.example
 
-# Create your .env and generate the three required secrets
+# Create your .env and generate the five secrets (on macOS write: sed -i '' "s/...")
 cp env.example .env
+chmod 600 .env
 sed -i "s/^POSTGRES_PASSWORD=$/POSTGRES_PASSWORD=$(openssl rand -hex 32)/" .env
 sed -i "s/^REDIS_PASSWORD=$/REDIS_PASSWORD=$(openssl rand -hex 32)/" .env
 sed -i "s/^JWT_SECRET=$/JWT_SECRET=$(openssl rand -hex 64)/" .env
+sed -i "s/^SESSION_SECRET=$/SESSION_SECRET=$(openssl rand -hex 64)/" .env
+sed -i "s/^AI_ENCRYPTION_KEY=$/AI_ENCRYPTION_KEY=$(openssl rand -hex 64)/" .env
 ```
+
+Set all five before the first start. `AI_ENCRYPTION_KEY` protects the secrets PatchMon stores in its database (see [Encryption Keys](#14-encryption-keys)). If both `AI_ENCRYPTION_KEY` and `SESSION_SECRET` are empty, that key is derived from `DATABASE_URL`, and a later change of the database password makes the stored secrets unreadable.
 
 #### 3. Configure your access URL
 
-Open `.env` and set `CORS_ORIGIN` to the full URL that PatchMon will be reachable at in a browser. This is the only URL-related env var the server reads from `.env`:
+Open `.env` and set `CORS_ORIGIN` to the full URL that PatchMon will be reachable at in a browser. This is the only URL you need to set in `.env` for a basic install; single sign-on and AI assistant access have their own:
 
 ```env
 CORS_ORIGIN=https://patchmon.example.com
@@ -105,9 +119,11 @@ If users reach PatchMon on more than one URL (for example an external domain and
 CORS_ORIGIN=https://patchmon.example.com,https://patchmon.internal.lan
 ```
 
+Changes made while signed in to the web UI (saving, deleting, triggering patches, signing out) are accepted only from a page served by PatchMon itself or from an origin listed in `CORS_ORIGIN`; anything else gets 403 `origin_mismatch`. Integrations that authenticate with an API key or a bearer token are not affected. If your reverse proxy rewrites the `Host` header without sending `X-Forwarded-Host`, list the URL users type in `CORS_ORIGIN` (not `*`), or every save will be refused.
+
 After first login, go to **Settings** in the PatchMon UI to configure the server URL that agents use to connect back (protocol, host, port). These are stored in the database, not in `.env`. The Settings page is also where you configure update intervals, auto-update behaviour, and other server-level options.
 
-> **Tip:** Do not edit the `docker-compose.yml` file to add env vars. The compose file uses `env_file: .env` to pass your entire `.env` into each container. All configuration lives in `.env`.
+> **Tip:** Do not edit the `docker-compose.yml` file to add env vars. The compose file uses `env_file: .env` to pass your entire `.env` into each container, except the [fleet join code](#fleet-join-code), which only the server gets. All configuration lives in `.env`.
 
 For the full list of available environment variables (rate limiting, logging, OIDC SSO, TOTP, database pool tuning, session timeouts, and more), see the [PatchMon Environment Variables Reference](#patchmon-environment-variables-reference).
 
@@ -144,16 +160,16 @@ ghcr.io/patchmon/patchmon-server
 | Tag | Description |
 |-----|-------------|
 | `latest` | Latest stable release |
-| `x.y.z` | Exact version pin (e.g. `1.5.0`) |
-| `x.y` | Latest patch in a minor series (e.g. `1.5`) |
-| `x` | Latest minor and patch in a major series (e.g. `1`) |
-| `edge` | Latest development build from the main branch. Unstable, for testing only. |
+| `x.y.z` | Exact version pin (e.g. `2.2.0`) |
+| `x.y` | Latest patch in a minor series (e.g. `2.2`) |
+| `x` | Latest minor and patch in a major series (e.g. `2`) |
+| `edge` | Latest development build from the main branch, published separately as `ghcr.io/patchmon/patchmon-server-edge:edge`. Unstable, for testing only. |
 
 ---
 
 ### Compose File Reference
 
-This is the production `docker-compose.yml` used by PatchMon. You do not need to edit it; all configuration is controlled via your `.env` file.
+This is the `docker-compose.yml` that PatchMon ships. You do not need to edit it; all configuration is controlled via your `.env` file.
 
 ```yaml
 name: patchmon
@@ -163,9 +179,11 @@ services:
   server:
     image: ghcr.io/patchmon/patchmon-server:latest
     restart: unless-stopped
+    # Keep this name. The server uses it to recognise its own agent connections
+    # after the container is recreated. If several servers share one Redis, give
+    # each its own POD_ID in .env instead.
+    hostname: patchmon-server
     env_file: .env
-    environment:
-      GUACD_ADDRESS: "127.0.0.1:4822"
     ports:
       - "${PORT:-3000}:${PORT:-3000}"
     networks:
@@ -175,11 +193,18 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   database:
     image: postgres:17-alpine
     restart: unless-stopped
     env_file: .env
+    environment:
+      PATCHMON_FLEET_JOIN: ""
     volumes:
       - postgres_data:/var/lib/postgresql/data
     networks:
@@ -189,11 +214,18 @@ services:
       interval: 3s
       timeout: 5s
       retries: 7
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   redis:
     image: redis:7-alpine
     restart: unless-stopped
     env_file: .env
+    environment:
+      PATCHMON_FLEET_JOIN: ""
     command: redis-server --requirepass ${REDIS_PASSWORD}
     volumes:
       - redis_data:/data
@@ -204,31 +236,11 @@ services:
       interval: 3s
       timeout: 5s
       retries: 7
-
-  guacd:
-    image: guacamole/guacd:1.6.0
-    restart: unless-stopped
-    network_mode: "service:server"
-    depends_on:
-      server:
-        condition: service_started
-    entrypoint: ["/bin/sh", "-c"]
-    command:
-      - |
-        /opt/guacamole/entrypoint.sh -b 127.0.0.1 & pid=$$!
-        trap 'kill $$pid; wait $$pid; exit 0' TERM INT
-        while kill -0 $$pid 2>/dev/null && ls /sys/class/net | grep -q '^eth'; do sleep 5 & wait $$!; done
-        kill $$pid 2>/dev/null; exit 1
-    read_only: true
-    tmpfs:
-      - /tmp:size=64m
-      - /home/guacd:size=16m,uid=1000,gid=1000
-    healthcheck:
-      test: ["CMD-SHELL", "nc -z 127.0.0.1 4822 && ls /sys/class/net | grep -q '^eth' || exit 1"]
-      interval: 10s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
 
 volumes:
   postgres_data:
@@ -270,12 +282,22 @@ volumes:
 
 By default the compose file uses the `latest` tag. To update to the newest release:
 
+**Coming from 2.1.8 or older? Work through [Before you upgrade to 2.2.0](#before-you-upgrade-to-2-2-0) first.** The first start changes the database, and without the backup described there you cannot go back.
+
 ```bash
 docker compose pull
 docker compose up -d
 ```
 
 This pulls the latest image, recreates the `server` container, and runs any new database migrations automatically on startup. Your data is preserved in the named volumes.
+
+If you installed with `setup-docker.sh`, run the two commands as root in `/opt/patchmon`, or run the script again with `--update`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/PatchMon/PatchMon/refs/heads/main/setup-docker.sh | sudo bash -s -- --update
+```
+
+It pulls the server image named in your `docker-compose.yml` and restarts PatchMon. It makes no backup and does not change `docker-compose.yml`. Do not leave out `--update`: without it the script offers to reinstall, which replaces your `docker-compose.yml`.
 
 #### Pinning to a specific version
 
@@ -284,7 +306,7 @@ If you prefer to control when you update, pin the image tag in your `docker-comp
 ```yaml
 services:
   server:
-    image: ghcr.io/patchmon/patchmon-server:1.5.0
+    image: ghcr.io/patchmon/patchmon-server:2.2.0
 ```
 
 Then pull and restart when you are ready to upgrade:
@@ -296,60 +318,469 @@ docker compose up -d
 
 Check the [GitHub releases page](https://github.com/PatchMon/PatchMon/releases) for version-specific changes and migration notes before upgrading.
 
-#### Upgrading to 2.1.4: guacd compose change for in-browser RDP {#upgrading-to-2-1-4-guacd}
+#### Before you go back to an older version {#before-you-go-back-to-an-older-version}
 
-Up to 2.1.3, the `guacd` service in the shipped `docker-compose.yml` could not open any RDP session. It ran on its own network address, so it could not reach the per-session port the server opens on `127.0.0.1`, and its read-only filesystem left FreeRDP no writable home directory. Every connection failed straight after **Connect**, typically with *Server refused connection* or *Security negotiation failed*.
+Going back needs the backup you made before the upgrade. For versions before 2.2.0, follow [Going Back to Your Old Version](#going-back-from-2-2-0).
 
-`docker compose pull` does not change your compose file, so if you use in-browser RDP, make these changes to your existing `docker-compose.yml`:
+**API credentials with a host group limit.** Versions before 2.2.0 do not know this limit. Such a credential would reach **every host** there: its script could read all hosts and, with **Delete** under **Hosts**, delete any of them. Switch these credentials off first:
 
-1. In the `server` service, delete the `guacd:` entry (and its `condition: service_healthy` line) under `depends_on`, and add:
+1. Open **Settings → API integrations → Scoped credentials** and write down every credential that shows **Only host groups**.
+2. Click **Disable** on each of them, and stop the scripts that use them.
+3. Go back to the older version.
+4. Look at the list again before you start any script. A restored backup brings each credential back as it was when you made the backup. One that existed then can be active again, without its limit. Disable it again.
 
-   ```yaml
-       environment:
-         GUACD_ADDRESS: "127.0.0.1:4822"
+Switch them on again only after you have upgraded to 2.2.0 or later and have checked their host groups.
+
+#### Before you upgrade to 2.2.0 {#before-you-upgrade-to-2-2-0}
+
+PatchMon 2.2.0 changes the database the first time it starts, and an earlier version will not start against the upgraded database. Do steps 1 to 9 while your current version is still running. Agents with auto-update on follow by themselves within about 10 minutes of the server, so prepare the hosts first too. Steps that do not apply to you take a minute to rule out:
+
+| Step | Applies to |
+|------|------------|
+| 1 and 2: backup, duplicate accounts | Everyone |
+| 3: a way in besides SSO | Installs where administrators sign in with SSO |
+| 4: reverse proxy | Installs behind a proxy that replaces the `Host` header |
+| 5: mail relay on the server | Email destinations that use `localhost` |
+| 6: saved SSH host keys | Installs that set `PATCHMON_SSH_KNOWN_HOSTS` |
+| 7: own folder with agent files | Installs that set `AGENTS_DIR` or `AGENT_BINARIES_DIR` themselves |
+| 8: Linux agents and Docker | Linux hosts, above all those with Docker monitoring |
+| 9: `policy.yaml` | Hosts that have this file |
+| 10 and 11: `guacd`, first start | Everyone |
+| 12: after the upgrade | Everyone |
+
+**1. Back up the database**
+
+```bash
+[ -e patchmon-before-2.2.0.sql ] && echo 'STOP: this file exists already' || \
+docker compose exec -T database pg_dump -U patchmon_user -d patchmon_db > patchmon-before-2.2.0.sql
+```
+
+The command never overwrites an existing backup. If it says `STOP`, you have made this backup already: keep it. Use your own `POSTGRES_USER` and `POSTGRES_DB` if you changed them in `.env`. If you installed PatchMon with the Proxmox community script, follow [Community-script installs](#before-you-upgrade-community-script) instead of this step.
+
+Then check that the file is complete:
+
+```bash
+grep -q '^-- PostgreSQL database dump complete' patchmon-before-2.2.0.sql && echo complete
+```
+
+This must print `complete`. If it prints nothing, the file is empty or cut off, for example because the disk was full. Only then, and only while your old version is still running, delete the file and make the backup again before you continue. A backup you made yourself with `pg_dump -Fc` needs another check, which must print `complete` too: `docker compose exec -T database pg_restore -f /dev/null < file.dump && echo complete`.
+
+##### Going Back to Your Old Version {#going-back-from-2-2-0}
+
+**Do not run the backup command above again.** You need the backup you made before the upgrade. One made with 2.2.0 does not work with an older version.
+
+Switching back to the old image alone is not a way back: the old server refuses to start against the upgraded database and Docker restarts it in a loop. Going back means pinning the image tag to the version you were running (for example `ghcr.io/patchmon/patchmon-server:2.1.8`; `latest` now pulls 2.2.0), putting back your old compose file if you changed it, restoring this backup into an empty database, and starting the stack.
+
+**If you limited API credentials to host groups,** switch them off first and check them again afterwards: see [Before you go back to an older version](#before-you-go-back-to-an-older-version).
+
+**If you have a PatchMon PRO licence, remove it before you go back,** while 2.2.0 is still running: **Remove licence** under **Settings → Licence** (see [Licence](https://patchmon.net/docs/patchmon-admin-guide#licence) in the admin guide). This releases the licence, and works only while the licence service can be reached. After you upgrade again, enter your licence key. If you don't have it, if PatchMon says the licence is in use on another server, or if 2.2.0 no longer starts, contact us at support@patchmon.net.
+
+If your licence comes from your IT provider, skip this step and do not leave the fleet; ask your provider for a new code after you have upgraded again.
+
+Then restore:
+
+```bash
+{ grep -q '^-- PostgreSQL database dump complete' patchmon-before-2.2.0.sql || { echo 'STOP: the backup is missing or incomplete'; false; }; } && \
+N=$(awk '/^COPY public.schema_migrations /{getline; print $1; exit}' patchmon-before-2.2.0.sql) && \
+{ [ "${N:-0}" -le 121 ] || { echo 'STOP: this backup was made with 2.2.0, not before it'; false; }; } && \
+P=$(docker compose config | sed -n 's/^name: //p') && [ -n "$P" ] && \
+docker compose down && \
+docker volume rm -f "${P}_postgres_data" "${P}_redis_data" && \
+{ [ -z "$(docker volume ls -q -f label=com.docker.compose.project="$P" -f label=com.docker.compose.volume=postgres_data)" ] || { echo 'STOP: the database volume is still there'; false; }; } && \
+{ [ -z "$(docker volume ls -q -f label=com.docker.compose.project="$P" -f label=com.docker.compose.volume=redis_data)" ] || { echo 'STOP: the Redis volume is still there'; false; }; } && \
+docker compose up -d --wait database && \
+docker compose exec -T database psql -v ON_ERROR_STOP=1 -1 -U patchmon_user -d patchmon_db < patchmon-before-2.2.0.sql && \
+docker compose up -d
+```
+
+Paste it as one block. It first checks the backup, and stops before it deletes anything if something is wrong with it. If it stops with an error later on, your backup file is not changed. Correct the cause and paste the block again.
+
+If it says that a volume is still there, your volumes have names of their own: find them with `docker volume ls`, remove them with `docker volume rm`, and paste the block again. If your compose file declares the volumes as `external` or keeps the data in folders instead of volumes, the block cannot tell: remove the volumes, or empty the folders, of `database` and `redis` yourself after `docker compose down`.
+
+Anything recorded after the backup was taken is lost.
+
+The block also deletes the Redis data, because jobs that 2.2.0 left there could otherwise still start on your hosts. With it go waiting jobs, the job history under **Automation** and alerts that were not sent yet. Your accounts, hosts and settings are in the database.
+
+Patch runs that were waiting or planned for later when you made the backup still show as **Queued** or **Scheduled**, but no longer start. A queued one also blocks new runs on its host for up to 24 hours. Delete them all under **Patching** and create them again.
+
+##### Community-Script Installs (Proxmox LXC) {#before-you-upgrade-community-script}
+
+The community script always installs the newest version. It cannot install an older one, so your way back is a Proxmox backup of the whole container.
+
+**Before the upgrade**
+
+1. Do steps 2 to 9 below while PatchMon is still running. Instead of `docker compose exec database psql ...`, use `sudo -u postgres psql -d patchmon_db`. Step 10 is for Docker only.
+2. In the container, as root, stop PatchMon and keep it from starting by itself. A container restored from the backup then starts without it:
+
+   ```bash
+   systemctl disable --now patchmon-server
    ```
 
-   If the service already has an `environment:` block, add the `GUACD_ADDRESS` line to it.
+3. In Proxmox, back up the container: select it, open **Backup** and click **Backup now**, or use `vzdump`. Check that the backup finished without an error.
+4. In the container, switch the service on again:
 
-2. In the `guacd` service, delete the `networks:` block (the `- patchmon-internal` line under it), then add `network_mode`, `depends_on`, `entrypoint`, `command` and the second `tmpfs` entry, and change the healthcheck, so it reads:
-
-   ```yaml
-     guacd:
-       image: guacamole/guacd:1.6.0
-       restart: unless-stopped
-       network_mode: "service:server"
-       depends_on:
-         server:
-           condition: service_started
-       entrypoint: ["/bin/sh", "-c"]
-       command:
-         - |
-           /opt/guacamole/entrypoint.sh -b 127.0.0.1 & pid=$$!
-           trap 'kill $$pid; wait $$pid; exit 0' TERM INT
-           while kill -0 $$pid 2>/dev/null && ls /sys/class/net | grep -q '^eth'; do sleep 5 & wait $$!; done
-           kill $$pid 2>/dev/null; exit 1
-       read_only: true
-       tmpfs:
-         - /tmp:size=64m
-         - /home/guacd:size=16m,uid=1000,gid=1000
-       healthcheck:
-         test: ["CMD-SHELL", "nc -z 127.0.0.1 4822 && ls /sys/class/net | grep -q '^eth' || exit 1"]
+   ```bash
+   systemctl enable patchmon-server
    ```
 
-   Keep the rest of the service (`security_opt`, `cap_drop`, limits, the healthcheck timings, `logging`) as it is. The `-b 127.0.0.1` matters: without it `guacd` also listens on the server container's network address, where any other container on that network could use it to open connections to the server's loopback ports. The `command` keeps `guacd` attached to the server container: if the server container is restarted on its own, or crashes and is restarted, `guacd` exits within a few seconds and Docker restarts it in the server's new network namespace. Docker cannot do that for a server container that was *recreated* on its own (for example `docker compose up -d --force-recreate server`): run `docker compose up -d` afterwards and Compose recreates `guacd` too. A normal `docker compose pull && docker compose up -d` handles both containers itself.
+5. Run the script's update straight away. It starts PatchMon. If it finds no newer version, PatchMon stays off: start it with `systemctl start patchmon-server`.
+6. Check that the server can offer every agent. As root in the container, with the version you have now:
 
-3. In `.env`, delete the `GUACD_ADDRESS=guacd:4822` line, or change it to `GUACD_ADDRESS=127.0.0.1:4822`. The compose `environment:` entry overrides it either way, but leaving the old value in place is confusing.
+   ```bash
+   /opt/patchmon/patchmon-server agent-files --without-macos 2.2.0 /opt/patchmon/agents
+   ```
 
-4. Recreate the stack so both containers pick up the change:
+   This must list ten files and end without an error.
+
+**Going back**
+
+1. If you have a PatchMon PRO licence, remove it first, as described above.
+2. In Proxmox, restore the backup and start the container. PatchMon stays off.
+3. In the container, as root, clear the Redis data of PatchMon. Otherwise patch runs that have come due since the backup start at once:
+
+   ```bash
+   redis-cli -n 0 FLUSHDB
+   redis-cli SAVE
+   ```
+
+   This deletes everything in database number 0. The script gives PatchMon a Redis of its own, so nothing else is in it. If you changed the Redis settings in `/opt/patchmon/.env`, use the number from `REDIS_DB` after `-n`, and add `-h`, `-p`, `--user` or `--askpass` to both commands to match the others. Never use `FLUSHALL`.
+4. Start PatchMon:
+
+   ```bash
+   systemctl enable --now patchmon-server
+   ```
+
+Anything recorded after the backup is lost. Patch runs that show as **Queued** or **Scheduled** no longer start: delete them and create them again.
+
+> We tried the Redis commands in a container, but not the whole way back on a community-script install. If you can, try it on a copy of the container first, with its network disconnected.
+
+**Compliance scans on Linux.** The script downloads the scan content (SCAP) without our signatures, and agents from 2.2.0 on install only signed content. Hosts keep the content they have. A new host gets none from such a server, so OpenSCAP can only use content that the host already has, for example from its own packages.
+
+**2. Check for duplicate usernames and emails**
+
+From 2.2.0, usernames and email addresses are unique regardless of letter case, and a username cannot equal another account's email address. Earlier versions allowed both, and the upgrade stops part-way if your install holds such accounts. Connect to the database:
+
+```bash
+docker compose exec database psql -U patchmon_user -d patchmon_db
+```
+
+and run these three queries, which only read:
+
+```sql
+SELECT LOWER(username) AS duplicate, COUNT(*) FROM users GROUP BY LOWER(username) HAVING COUNT(*) > 1;
+
+SELECT LOWER(email) AS duplicate, COUNT(*) FROM users GROUP BY LOWER(email) HAVING COUNT(*) > 1;
+
+SELECT a.id, a.username, b.id AS email_owner_id, b.email
+FROM users a JOIN users b ON LOWER(b.email) = LOWER(a.username) AND b.id <> a.id;
+```
+
+All three must return no rows. If any returns rows, resolve them now, before upgrading, with steps 1 to 3 of [Fix: Duplicate Usernames or Emails Block Startup](#fix-duplicate-usernames-or-emails). Skip step 4 of that section: there is no migration marker to clear until an upgrade has failed.
+
+**3. Keep a way in besides SSO**
+
+Keep at least one active `superadmin` that is not linked to SSO, with a PatchMon password and two-factor authentication of its own, and sign in with it once before you upgrade. If SSO does not work straight after the upgrade, that account lets you correct the settings. If **Disable local auth** is on, such an account can sign in only while the identity provider is unreachable and **Superadmin password login if SSO is down** is on; see [Password Login When the SSO Provider Is Unreachable](#sso-provider-unreachable-password-login). For any other SSO fault there is the database step in [Re-enable Local Login When OIDC is Broken](#workaround-re-enable-local-login-when-oidc-is-broken).
+
+**4. Check that your reverse proxy keeps the host name**
+
+From 2.2.0, changes made in the web interface (saving, deleting, starting a patch run, signing out) are accepted only from a page that PatchMon itself served or from an address listed in `CORS_ORIGIN`. If your proxy replaces the `Host` header and does not send the original name in `X-Forwarded-Host`, every save is refused with 403 `origin_mismatch`. The examples in [Reverse Proxy Examples](#reverse-proxy-examples) pass the name on and need no change. Otherwise make the proxy send it, or list the URL your users type in `CORS_ORIGIN`. A `*` there is not enough.
+
+**5. Check mail relays on the PatchMon server itself**
+
+If an email destination uses `localhost`, `127.0.0.1` or `::1` as its SMTP host, it keeps working on ports 25, 465, 587 and 2525. On any other port 2.2.0 refuses it: before you upgrade, move the relay to one of those ports, or use the server's LAN address as the SMTP host. When it starts, 2.2.0 logs `a saved email destination will not deliver` for each enabled destination it refuses.
+
+**6. Check where saved SSH host keys are kept**
+
+If you set `PATCHMON_SSH_KNOWN_HOSTS`, it must point to a file inside a mounted folder that the server can write to, for example `/data/ssh/known_hosts` with `/data/ssh` mounted. Do not mount the file on its own. 2.2.0 carries your saved keys over by writing a new file next to the old one and renaming it into place, and a file that is itself a mount cannot be replaced that way. Until the keys are carried over, the Web SSH Terminal does not connect in Direct mode, and the server logs `saved SSH host keys not carried over; direct SSH stays off until they are`.
+
+**7. Clean up your own folder of agent files**
+
+This applies only if you set `AGENTS_DIR` or `AGENT_BINARIES_DIR` to a folder of your own. Install and removal scripts in `AGENTS_DIR` replace the ones built into the server, so delete old copies of `patchmon_install.sh`, `patchmon_remove.sh`, `patchmon_install_windows.ps1` and `patchmon_remove_windows.ps1` there, or new hosts are set up with the old scripts. Agents from 2.2.0 also install an update only with its release signature. The published server carries the signatures of the agents of its own release, so server and agent files must be from the same release. For any other agent file, put `<binary>.sig` next to the binary. A `.sig` file that belongs to another file, for example one left from an older release, is ignored and logged. The simplest way is to unset both variables: the official image contains all of these files.
+
+**8. Prepare Linux hosts, above all those with Docker**
+
+On Linux hosts with systemd or OpenRC, the 2.2.0 agent runs as the user `patchmon` instead of root, and a small root helper does the work that needs root. The agent converts the host itself when it starts for the first time.
+
+This also works in containers. Where a container does not let a service set up its own mounts, such as a privileged LXC container with nesting turned off, the agent runs as `patchmon` with a smaller sandbox, and you do not have to prepare anything. See [Agent Privilege Separation (Linux)](#agent-privilege-separation).
+
+On a host where `systemctl` is installed but systemd is not running, as in some containers, the agent stays down after its update from 2.1.8 to 2.2.0. [Start it once by hand](#agent-down-without-running-systemd).
+
+Two kinds of very old agents need your help. The host's page shows the version of its agent:
+
+- **Agent 1.3.6** updates itself, but its service then stays stopped and the host goes offline. Run `sudo systemctl start patchmon-agent` on the host.
+- **Agents older than 1.3.0** are shell scripts and cannot update themselves, although **Update Now** says that the update was queued. Run the install command from the host's page on the host.
+
+##### Docker Monitoring After the Upgrade {#docker-monitoring-after-2-2-0}
+
+**Docker monitoring stops on these hosts until you allow it.** The host's Docker status then says that `policy.yaml` blocks it. The **Docker** page lists the hosts this affects, once they run the new agent. To allow it, run this on each host whose containers you want to see:
+
+```bash
+sudo sh -c 'cd /etc/patchmon && [ -n "$(find . -prune -type d -user 0 \( ! -perm -020 ! -perm -002 -o -perm -1000 \))" ] || { echo "Nothing was changed: other accounts can replace files in /etc/patchmon, or it does not exist." >&2; exit 1; }; if [ -e policy.yaml ] || [ -L policy.yaml ]; then old=policy.yaml; [ -n "$(find policy.yaml -prune -type f -user 0 -links 1 ! -perm -020 ! -perm -002)" ] || { echo "Nothing was changed: /etc/patchmon/policy.yaml is not a plain file that only root can write." >&2; exit 1; }; else old=/dev/null; fi && d=$(mktemp -d .policy.XXXXXX) && sed "/^allow_docker_socket:/d" "$old" > "$d/policy.yaml" && printf "\nallow_docker_socket: true\n" >> "$d/policy.yaml" && chmod 0644 "$d/policy.yaml" && mv "$d/policy.yaml" policy.yaml && rmdir "$d"'
+```
+
+It sets `allow_docker_socket: true` in `/etc/patchmon/policy.yaml`. This gives the agent's account, `patchmon`, access to the Docker socket, which is equivalent to root on that host.
+
+- **Before the upgrade:** Docker data carries on without a gap.
+- **After the upgrade:** Docker data stops until you run the command, and is back within about two minutes. The agent restarts itself.
+
+The command keeps the other settings in the file, and you can run it twice. If the file is not a plain file that only root can write, it changes nothing and says so. Then check the settings in the file, replace it with the command in step 9 below, and run this one again. If it says that other accounts can replace files in the folder, run `sudo chown root /etc/patchmon && sudo chmod o-w,+t /etc/patchmon`. A file or link that somebody put there stays, so replace the file with the command in step 9 below, check its settings, and run this command again. It expects one setting per line, as PatchMon writes them: edit a file in another form, such as `{allow_reboot: true}`, by hand. Do the same if it has `---` below the first setting, or line ends other than the usual Linux ones, for example from Windows. After editing the file by hand, check it with `sudo cat /etc/patchmon/policy.yaml`: no setting may appear twice.
+
+On a host with `mode: report-only`, `allow_docker_socket: true` alone is not enough, because that mode refuses Docker access too. Such a host also needs another `mode`.
+
+**Many hosts at once.** This works before and after the upgrade. Save the script below as `allow-docker.sh`. It does the same as the command above, and it leaves out hosts that have no Docker socket or no PatchMon agent. It changes nothing and says so if others can write to the file or replace it, if the file has more than one setting on a line, a setting twice, a second document after `---` or Windows line endings. You can run it as often as you like.
+
+**On every host it changes, the account `patchmon` gets access that is equivalent to root.** Name only the hosts whose containers you want to see.
+
+```sh
+#!/bin/sh
+set -eu
+export LC_ALL=C
+refuse() { echo "Refused, nothing was changed: $1" >&2; exit 1; }
+
+[ "$(id -u)" = 0 ] || refuse "run this as root"
+[ -S /var/run/docker.sock ] || { echo "Skipped: no Docker on this host"; exit 0; }
+[ -d /etc/patchmon ] || { echo "Skipped: no PatchMon agent on this host"; exit 0; }
+
+cd /etc/patchmon
+[ -n "$(find . -prune -type d -user 0 \( ! -perm -020 ! -perm -002 -o -perm -1000 \))" ] ||
+  refuse "other accounts can replace files in /etc/patchmon"
+
+old=/dev/null
+if [ -e policy.yaml ] || [ -L policy.yaml ]; then
+  [ -n "$(find policy.yaml -prune -type f -user 0 -links 1 ! -perm -020 ! -perm -002)" ] ||
+    refuse "/etc/patchmon/policy.yaml is not a plain file that only root can write"
+  old=policy.yaml
+fi
+awk '
+  /[\001-\010\013-\037\177]|\302\205|\342\200[\250\251]/ { bad = 1; exit }
+  /^[ \t]*(#.*)?$/ { next }
+  /^---[ \t]*$/ && !started { started = 1; next }
+  !/^[a-z_]+:([ \t]|$)/ { bad = 1; exit }
+  { started = 1; key = $0; sub(/:.*/, "", key) }
+  key != "allow_docker_socket" && seen[key]++ { bad = 1; exit }
+  END { exit bad }
+' "$old" || refuse "/etc/patchmon/policy.yaml is not a simple list of settings, one per line and each only once. Edit it by hand"
+
+if [ "$(grep -c '^allow_docker_socket:' "$old")" = 1 ] &&
+  grep -Eq '^allow_docker_socket:[[:space:]]+true[[:space:]]*(#.*)?$' "$old"; then
+  echo "Unchanged: Docker monitoring is already allowed"
+  exit 0
+fi
+
+new=$(mktemp -d .policy.XXXXXX)
+trap 'rm -f "$new/policy.yaml"; rmdir "$new"' EXIT
+sed '/^allow_docker_socket:/d' "$old" > "$new/policy.yaml"
+printf '\nallow_docker_socket: true\n' >> "$new/policy.yaml"
+chmod 0644 "$new/policy.yaml"
+mv "$new/policy.yaml" policy.yaml
+echo "Changed: Docker monitoring is allowed"
+```
+
+- **With Ansible,** save this playbook as `allow-docker.yml` in the same folder:
+
+  ```yaml
+  - name: Allow PatchMon to read Docker
+    hosts: "{{ docker_hosts }}"
+    become: true
+    gather_facts: false
+    tasks:
+      - name: Set allow_docker_socket in policy.yaml
+        ansible.builtin.script:
+          cmd: allow-docker.sh
+          executable: /bin/sh
+        register: docker_access
+        changed_when: "'Changed:' in (docker_access.stdout | default(''))"
+
+      - name: Show the result
+        ansible.builtin.debug:
+          msg: "{{ docker_access.stdout | trim }}"
+        when: docker_access.stdout is defined
+  ```
+
+  Run it with your inventory, and put the group of hosts you chose in place of `docker_monitoring`. Without a group it stops with an error and changes nothing. Add `--ask-become-pass` if `sudo` asks for a password. With `--check`, Ansible skips the script, so that does not show what would change:
+
+  ```bash
+  ansible-playbook -i inventory.ini allow-docker.yml -e docker_hosts=docker_monitoring
+  ```
+
+- **Without Ansible,** list the hosts you chose in `hosts.txt`, one per line, and run this in the same folder. It needs a login with an SSH key and a `sudo` that asks for no password: a host where it asks is reported as `FAILED` and stays as it was. If you sign in as root, write `sh -s` instead of `sudo -n sh -s`:
+
+  ```bash
+  while read -r host || [ -n "$host" ]; do
+    [ -n "$host" ] || continue
+    echo "== $host"
+    ssh -o BatchMode=yes -o ConnectTimeout=10 -- "$host" 'sudo -n sh -s' < allow-docker.sh ||
+      echo "FAILED: $host" >&2
+  done < hosts.txt
+  ```
+
+Each host answers with `Changed`, `Unchanged`, `Skipped` or `Refused`. Refused hosts are left as they were: check the file and the folder there, as described above.
+
+To keep an agent running as root instead, write `run_as_root: true` into the file before the agent updates. Such an agent reads the Docker socket itself. See [Agent Privilege Separation (Linux)](#agent-privilege-separation).
+
+**9. Check `policy.yaml` on hosts that already have it**
+
+Version 2.1.8 and earlier ignore this file. The 2.2.0 agent follows `policy.yaml` in every patch run, also where it runs as root: on Windows, macOS and FreeBSD, and on Linux with `run_as_root: true` or without systemd or OpenRC. A host without the file is patched as before. `mode: report-only` stops patch runs on the host. `mode: security-only` stops them too, except on `dnf` and `yum`, where a run now installs security updates only, also when an agent that runs as root used to install everything. **A file the agent does not trust counts as `report-only`.** A refused run ends as failed, and its message names the file, the reason and the fix. Look at the file before you upgrade the agents:
+
+| Platform | Command | Ready for 2.2.0 when |
+|----------|---------|----------------------|
+| Linux, FreeBSD, macOS | `sudo ls -l /etc/patchmon/policy.yaml; sudo cat /etc/patchmon/policy.yaml` | There is no such file, or the first line starts with `-rw-r--r--` and names `root` as the owner, and `mode` is missing or is the one you want |
+| Windows, in PowerShell as administrator | `Get-Acl "$env:ProgramData\PatchMon\policy.yaml" \| Format-List Owner, AccessToString; Get-Content "$env:ProgramData\PatchMon\policy.yaml"` | There is no such file, or the owner is Administrators or SYSTEM, only those two have access, and `mode` is missing or is the one you want. If the file exists, also follow [Windows hosts with a `policy.yaml`](#windows-policy-file) once your server runs 2.2.0 |
+
+On Linux, FreeBSD and macOS this replaces the file with a copy that only root can write. Run it only if the file exists:
+
+```bash
+sudo sh -c 'cd /etc/patchmon && [ -n "$(find . -prune -type d -user 0 \( ! -perm -020 ! -perm -002 -o -perm -1000 \))" ] || { echo "Nothing was changed: other accounts can replace files in /etc/patchmon, or it does not exist." >&2; exit 1; }; plain() { [ -n "$(find policy.yaml -prune -type f -links 1)" ]; }; plain && chown -h root policy.yaml && [ -n "$(find policy.yaml -prune -type f -user 0 -links 1)" ] || { echo "The file was not replaced: /etc/patchmon/policy.yaml is missing, a link or not a plain file." >&2; exit 1; }; d=$(mktemp -d .policy.XXXXXX) && cat policy.yaml > "$d/policy.yaml" && chmod 0644 "$d/policy.yaml" && mv "$d/policy.yaml" policy.yaml && rmdir "$d"'
+```
+
+It checks the folder and the file first:
+
+- **Other accounts can replace files in the folder:** run `sudo chown root /etc/patchmon && sudo chmod o-w,+t /etc/patchmon`, then run the command above again. Repairing the folder does not make the file in it safe, so always do both.
+- **The file is a link or not a plain file:** do not use its contents, because it can point to any file on the host. Remove it with `sudo rm /etc/patchmon/policy.yaml` and write the settings you want into a new file. Without the file the host is patched as before, whatever `mode` it had, so make sure no patch run is due until the new file is in place.
+
+Afterwards, check the settings in the file: another account may have written them.
+
+##### Windows Hosts With a `policy.yaml` {#windows-policy-file}
+
+The 2.2.0 agent trusts the file only in a data folder that the 2.2.0 installer made. Until you have run that installer, it refuses patch runs on the host. **The installer moves an older data folder aside and does not bring `policy.yaml` back. Without the file, the host is patched and may be rebooted.** So save the file first and put it back straight after the install. Do this once your server runs 2.2.0, and make sure no patch run is queued or due for the host until you have finished. Use one PowerShell window, opened as administrator:
+
+1. Save the file in a new folder that only administrators can open:
+
+   ```powershell
+   $save = "$env:ProgramFiles\PatchMon-policy-copy"
+   New-Item -ItemType Directory -Path $save -ErrorAction Stop | Out-Null
+   icacls $save /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
+   Copy-Item -LiteralPath "$env:ProgramData\PatchMon\policy.yaml" -Destination "$save\policy.yaml" -ErrorAction Stop
+   ```
+
+2. Read the copy and check every setting, because on an old install other people may have been able to change the file. If something is wrong, correct it in the copy. If this shows an error or nothing, stop here:
+
+   ```powershell
+   Get-Content -LiteralPath "$save\policy.yaml"
+   ```
+
+3. On the host's page in PatchMon, choose **Actions > API keys**, then **Regenerate** on the **Quick Install** tab. Copy the install command and run it in the PowerShell window.
+
+4. As soon as it has finished, put the file back:
+
+   ```powershell
+   Stop-Service PatchMonAgent
+   Copy-Item -LiteralPath "$save\policy.yaml" -Destination "$env:ProgramData\PatchMon\policy.yaml" -ErrorAction Stop
+   icacls "$env:ProgramData\PatchMon\policy.yaml" /reset
+   icacls "$env:ProgramData\PatchMon\policy.yaml" /setowner "*S-1-5-32-544"
+   Start-Service PatchMonAgent
+   ```
+
+5. Check what the agent makes of it:
+
+   ```powershell
+   & "$env:ProgramFiles\PatchMon\patchmon-agent.exe" diagnostics
+   ```
+
+   The **Host Policy** section must show the mode from your file. If it says that the file does not exist or is not trusted, do step 4 again.
+
+6. When it is right, delete the copy:
+
+   ```powershell
+   Remove-Item -LiteralPath $save -Recurse
+   ```
+
+Later installs keep the file, because the folder is then the new one, as long as the PatchMon service is still on the machine. On a machine without the service, before the first install or after the agent was removed, the installer moves any existing data folder aside, `policy.yaml` included. Put the file in place after such an install, not before it.
+
+##### What the Agent Makes of the File
+
+Once an agent runs 2.2.0, it tells you itself what it makes of the file. `sudo patchmon-agent diagnostics` (on Windows, `& 'C:\Program Files\PatchMon\patchmon-agent.exe' diagnostics` as administrator) has a **Host Policy** section with the mode, whether patch runs are allowed, and the reason and the fix when they are not.
+
+Two more things change with the 2.2.0 agent:
+
+- **Docker Bench** runs one exact version of its image, so a host needs access to Docker Hub (or a registry mirror set up in Docker) for the first scan. An image you loaded onto the host by hand is no longer used.
+- **SCAP content** from the server needs a signature, also where the agent runs as root. The official server images carry signed content. A server image you built yourself does not, so its agents keep the SCAP content they have.
+
+**10. Remove the `guacd` service and upgrade**
+
+In-browser RDP has been removed and the server no longer uses the `guacd` container. Follow [Upgrading to 2.2.0: in-browser RDP removed](#upgrading-to-2-2-0-rdp-removed), which ends with the `docker compose pull` and `docker compose up -d --remove-orphans` that perform the upgrade.
+
+If several PatchMon servers use the same database, stop all of them before you start the first one on 2.2.0. A server that is still on the old version signs people out once the database is upgraded.
+
+**11. Let the first start finish**
+
+On its first start the new server applies its database migrations before it listens for connections, so PatchMon is unavailable until they finish. They add new tables and columns, copy your existing patch policies and each host's integration settings into Host Policies (see [what the upgrade changes](#upgrading-rollout-rings)), and add the uniqueness rules checked in step 2. No existing table or column is removed.
+
+How long this takes depends mostly on how many patch runs the database holds. These figures were measured in a lab (Postgres 17 on a shared, busy server) and are examples, not guarantees:
+
+| Install | Database size | Migrations | `docker compose up -d` to healthy |
+|---------|---------------|------------|-----------------------------------|
+| 6 hosts, 60 patch runs | under 10 MB | about 2 seconds | about 5 seconds |
+| 200 hosts, 200,000 patch runs, 200,000 host package rows | about 300 MB | about 4 seconds | about 6 seconds |
+| 2,000 hosts, 2 million patch runs, 2 million host package rows | about 3.4 GB | about 21 seconds | about 23 seconds |
+
+Do not restart or stop the server while the migrations run. If the first start is interrupted, the next start stops with a `[migrate]` block that names the statement to run; see "Fix: Stuck on Dirty" in [Server Troubleshooting](#server-troubleshooting).
+
+The upgrade is complete when `docker compose logs server` shows a `[migrate]` line ending `applied successfully (version N)` and `curl http://localhost:3000/health` returns `healthy`.
+
+**12. After the upgrade**
+
+- **`JWT_SECRET`.** Check that its value in your `.env` is a generated one, for example the 128 characters that `openssl rand -hex 64` prints, and not a command. If it is not: run `openssl rand -hex 64`, put the value it prints in place of the old one, and run `docker compose up -d server`. Everybody then has to sign in again; hosts, settings and saved passwords are not affected. You can do this before or after the upgrade. Leave `AI_ENCRYPTION_KEY` and `SESSION_SECRET` as they are, even if one of them is empty: PatchMon encrypts saved passwords and keys with them, and could no longer read those after a change.
+- **Backup codes.** If you ever regenerated your two-factor backup codes in an earlier version, do it again in **My Profile**. That page did not show the new codes, so the ones you wrote down no longer work.
+- **Gemini.** The Gemini API key is now sent in a request header. If you use Gemini, we recommend creating a new key after upgrading.
+- **Scripts that use the API.** Some lists now have an end, for example 1,000 alerts in one answer: [Most Rows in One Answer](#most-rows-in-one-answer) shows how to get the rest. Requests that change the old patch policies (`/api/v1/patching/policies`) are answered with `410`.
+- **Notification rules.** Rules set to **All events** also receive the new event types.
+- **Windows machines.** If other people sign in to a Windows machine that runs the agent, [renew its key](#renewing-the-key-of-a-windows-host) after the upgrade.
+- **Intune.** Download the scripts and `patchmon-settings.txt` again and build the package again. Your server's address and the token now go into `patchmon-settings.txt`. Create a new token for it, upload the package to the same app, then delete the old token. A package built earlier keeps the old scripts. See *Deploying the Windows Agent with Microsoft Intune* in the API & Integrations Guide.
+- **Sign-in settings.** Changing the Discord sign-in settings or the SSO scopes now needs the **Manage Superusers** permission as well as **Manage Settings**. The built-in `admin` role does not have it; `superadmin` does.
+- **Custom roles that manage administrators.** 2.2.0 adds the permissions **Manage licence**, **Reboot Hosts**, **Manage Approval Rules**, **View Fleet** and **Manage Fleet**. The upgrade gives them to the built-in `superadmin` and `admin` roles (and **Reboot Hosts** to `host_manager`), not to custom roles. A custom role can edit only users whose permissions it holds itself, so a role that was meant to do everything can no longer edit administrators.
+  - **To allow it again:** a `superadmin` opens **Settings → Roles**, clicks the edit icon of that role, ticks the five permissions and saves.
+  - **If the role should not reboot hosts,** leave **Reboot Hosts** off. It then cannot edit administrators, which is on purpose.
+  - **Without a `superadmin`:** an `admin` can do the same, unless the role has **Manage Superusers**. In that case, make one account `superadmin` with the first `UPDATE` in step 2 of [Recovering administrator access](#recovering-administrator-access), and sign in again with it.
+- **Hosts you had excluded from a patch policy.** Host Policies have no exclusions. The **Host Policies** page lists each of these hosts with what the upgrade did. Read the list before you give a policy an automatic trigger: see [below](#upgrading-rollout-rings).
+- **Rollout rings.** If you already use Host Policies with rollout rings, open each policy and check its first ring. A rollout leaves out hosts whose trigger is **Manual**. If the first ring holds only such hosts, the policy patches nothing until you add another host to the ring or change the trigger.
+- **Hosts that have never sent a report.** The server does not know their agent version, so it does not update their agent on its own. If such a host is connected, open it, go to the **Overview** tab and click **Update Now**. If the **Host Setup** window opens first, close it.
+- **Proxmox hosts.** Once their agent is updated, they are listed as Proxmox VE, Proxmox Backup Server or Proxmox Mail Gateway instead of Debian. Change saved filters and integrations that look for `Debian`.
+- **Guest names on Proxmox VE nodes.** The agent on a node sends PatchMon the names of all virtual machines and containers on it, and everyone who can view hosts sees them. To turn that off for a node, set `allow_guest_inventory: false` in its `policy.yaml`: see *Guest list of a Proxmox VE node* under [Agent Privilege Separation (Linux)](#agent-privilege-separation).
+- **Log searches.** Server logs name an agent by `host_id` or by a short `agent_ref` instead of its API ID. See [Following One Agent in the Server Log](#following-one-agent-in-the-server-log).
+
+#### What the upgrade to 2.2.0 changes in the database and in Host Policies {#upgrading-rollout-rings}
+
+Some of the database migrations add indexes to the `patch_runs` table, and these are not built `CONCURRENTLY`. While they are being built, new patch runs and patch run output cannot be written, so the server finishes starting only once they are done. How long that takes depends on how many patch runs the database holds. On an install with a large patch history, upgrade outside a patching window.
+
+The upgrade also copies each host's current Docker, compliance mode, OpenSCAP and Docker Bench settings into a host override, so the upgrade changes nothing on any host. Until those settings are removed from a host's override, or the override is removed, in **Host Policies > Host overrides**, the integration settings of the host's policies do not apply to it. The **Host Policies** page lists these hosts in an upgrade-notes banner until they are acknowledged. See Host Policies in the admin guide.
+
+Patch policies are copied into Host Policies, which have no exclusions. Where the policy a host was excluded from now applies to it through a group, the upgrade to 2.2.0 sets the host's trigger to **Manual** in its own override, so no policy patches it on its own. This also happens on an install that already has Host Policies. Three kinds of excluded host are not changed: a host that a rollout ring of the policy names, a host whose override already has a schedule of its own, and a host to which that policy does not apply now, because another policy comes first or the host is not in its group. Such a host is patched if a policy with an automatic trigger applies to it, now or later. The same banner lists every excluded host with what the upgrade did, so check it before you give a policy an automatic trigger.
+
+Names longer than 255 characters are shortened to 255. This applies to the names of hosts, notification destinations and scheduled reports, and to the first and last names of users.
+
+#### Upgrading to 2.2.0: when manual patch runs start {#upgrading-to-2-2-0-manual-runs}
+
+From 2.2.0 the host policy decides when a run that a person or an AI assistant starts begins: **Manual patch runs start** in the **Schedule** section of the policy or host override. The old patch policies no longer count. Automatic runs do not change.
+
+Most hosts start as before. If you come from 2.1.8 or older, only hosts that are in several groups with different patch policies can start at another time. During the upgrade PatchMon compares the old and the new start of every host. Where they differ, the **Host Policies** page lists the host in a banner with both starts. Hosts with the same change are grouped; open a group to page through its hosts or search them, or click **Download CSV** for the whole list. Check this list before you start the next patch runs:
+
+- **Manual patch runs start at another time.** The host is in several groups whose old patch policies differed, and which one applied was not defined. On a server that already had Host Policies before this upgrade, there are three more reasons:
+  - The host policy has its own time zone. A fixed time is now in that zone, before it was in the organisation time zone.
+  - The trigger of the policy is **When updates are available, after a delay**. Its number of minutes is now also the delay of manual runs.
+  - The host was moved to a host policy that sets no manual timing. Its runs now start immediately.
+- **Manual patch runs are refused until a start time is set.** This can only happen on a server that already had Host Policies before this upgrade. The policy editor there dropped the number of minutes of a delay when a policy was saved. The upgrade puts the number back from the old patch policy, except where it is not certain or where it would also delay automatic runs. Where it is missing, a run starts only with **Run immediately** until you enter the number. If one host of the policy has the trigger **When updates are available, after a delay** in its own override, the upgrade writes the delay its automatic runs have now into that override, so that they stay the same. That host then keeps its own delay: a later change to the Default policy no longer reaches it.
+
+To change a start time, open the policy or the host override, set **Manual patch runs start** and save. Then click **Acknowledge** in the banner. The button names how many hosts it covers and clears the list for all of them.
+
+#### Upgrading to 2.2.0: in-browser RDP removed {#upgrading-to-2-2-0-rdp-removed}
+
+PatchMon 2.2.0 no longer includes in-browser RDP for Windows hosts, and the server no longer uses the `guacd` container. Everything else, including the SSH terminal, works as before.
+
+`docker compose pull` does not change your compose file, so tidy it up by hand:
+
+1. Delete the `guacd` service from your `docker-compose.yml`.
+2. In the `server` service, delete the `GUACD_ADDRESS` line under `environment:` (and the `environment:` key itself if nothing else is under it). Delete any `GUACD_ADDRESS` or `GUACD_PATH` line from `.env` as well. The server ignores both variables, so leaving them in place does no harm.
+3. Pull and recreate the stack. `--remove-orphans` removes the old `guacd` container:
 
    ```bash
    docker compose pull
-   docker compose up -d --force-recreate server guacd
+   docker compose up -d --remove-orphans
    ```
 
-Alternatively, download the current `docker/docker-compose.yml` from the repository and re-apply any local edits you had made.
+4. Optionally, delete the image: `docker image rm guacamole/guacd:1.6.0`.
 
-To check it worked, run `docker compose exec server sh -c 'nc -z 127.0.0.1 4822 && echo guacd reachable'`, then open an RDP session from a Windows host's **RDP** tab.
+On Windows hosts, the agent ignores an `integrations.rdp-proxy-enabled` key left in `config.yml` and removes it the next time it writes the file.
 
 #### Migrating from 1.4.2 to 2.0.0 {#migrating-from-1-4-2-to-2-0-0}
 
@@ -373,10 +804,16 @@ The script does **not** start the new stack, and it does **not** back up your da
 - Back up the database while the 1.4.2 stack is still running. The 2.0.0 server migrates the schema on first start, so restoring the old compose files alone is not enough to go back:
 
   ```bash
+  [ -e patchmon-1.4.2.sql ] && echo 'STOP: this file exists already' || \
   docker compose exec -T database pg_dump -U patchmon_user -d patchmon_db > patchmon-1.4.2.sql
   ```
 
-  Check that the file is not empty before you continue.
+  Check that the file is complete. This must print `complete`. If it prints nothing, delete the file and make the backup again, while 1.4.2 is still running:
+
+  ```bash
+  grep -q '^-- PostgreSQL database dump complete' patchmon-1.4.2.sql && echo complete
+  ```
+- You end up on the newest 2.x release, which has stricter rules for accounts. Run the three queries in step 2 of [Before you upgrade to 2.2.0](#before-you-upgrade-to-2-2-0) as well, and resolve any duplicates first.
 
 **Run the migration**
 
@@ -396,28 +833,35 @@ docker compose up -d
 
 **Verify**
 
-- `docker compose ps` shows `server`, `database`, `redis` and `guacd` running, and `server` becomes healthy.
-- `docker compose logs server` contains `[migrate] applied successfully` and no errors after it.
+- `docker compose ps` shows `server`, `database` and `redis` running, and `server` becomes healthy.
+- `docker compose logs server` contains a `[migrate]` line ending `applied successfully (version N)`, where `N` is a number, and no errors after it.
 - You can log in with your existing account, and your hosts, packages and history are present.
 - Agents reconnect and their last check-in time updates.
 
-If the server exits straight after `[migrate] applied successfully`, check the server logs (see **Troubleshooting** below) and that `REDIS_PASSWORD` and the database settings in `.env` are set.
+If the server exits straight after the `applied successfully` line, check the server logs (see **Troubleshooting** below) and that `REDIS_PASSWORD` and the database settings in `.env` are set.
 
 **Roll back**
+
+**Do not run the backup command above again.** You need the backup you made with 1.4.2.
 
 If the script fails part-way, it prints the commands to restore your original files from the backup folder. If 2.0.0 has already started against your database, restore the database as well:
 
 ```bash
-docker compose down
-cp backup-1-4-2-<timestamp>/docker-compose.yml docker-compose.yml
-cp backup-1-4-2-<timestamp>/.env .env
-docker volume rm <project>_postgres_data
-docker compose up -d --wait database
-docker compose exec -T database psql -U patchmon_user -d patchmon_db < patchmon-1.4.2.sql
+{ grep -q '^-- PostgreSQL database dump complete' patchmon-1.4.2.sql || { echo 'STOP: the backup is missing or incomplete'; false; }; } && \
+P=$(docker compose config | sed -n 's/^name: //p') && [ -n "$P" ] && \
+docker compose down && \
+cp backup-1-4-2-<timestamp>/docker-compose.yml docker-compose.yml && \
+cp backup-1-4-2-<timestamp>/.env .env && \
+docker volume rm -f "${P}_postgres_data" && \
+{ [ -z "$(docker volume ls -q -f label=com.docker.compose.project="$P" -f label=com.docker.compose.volume=postgres_data)" ] || { echo 'STOP: the database volume is still there'; false; }; } && \
+docker compose up -d --wait database && \
+docker compose exec -T database psql -v ON_ERROR_STOP=1 -1 -U patchmon_user -d patchmon_db < patchmon-1.4.2.sql && \
 docker compose up -d
 ```
 
-Replace `<project>` with your Compose project name (`patchmon` unless you changed it; `docker volume ls` shows it). If you had no `.env` before migrating, delete the new one instead of copying it back.
+Paste it as one block. It first checks the backup, and stops before it deletes anything if something is wrong with it. If it stops with an error later on, your backup file is not changed. Correct the cause and paste the block again.
+
+Replace `<timestamp>` with the one of your backup folder. If you had no `.env` before migrating, replace the line that copies `.env` with `rm -f .env && \`.
 
 **Clean up**
 
@@ -441,8 +885,9 @@ PatchMon listens on port `3000` inside the container, mapped to port `3000` on t
 
 When deploying behind a reverse proxy, ensure:
 
-- WebSocket connections are proxied correctly. PatchMon uses WebSockets for agent communication, SSH terminal, and RDP sessions.
-- The `X-Forwarded-For`, `X-Forwarded-Proto`, and `Host` headers are forwarded so PatchMon can construct correct URLs
+- WebSocket connections are passed through. PatchMon uses WebSockets for agent communication, the SSH terminal, and live patch logs.
+- `X-Forwarded-For` and `X-Forwarded-Proto` are sent, so PatchMon knows the client's address and that the connection is HTTPS.
+- The host name users type reaches PatchMon, in `X-Forwarded-Host` or in `Host`, and is listed in `CORS_ORIGIN`. Any other name gets 403 (`cors_mismatch` or `host_mismatch`).
 
 If you use Nginx Proxy Manager, enable "Websockets Support" on the proxy host entry.
 
@@ -474,19 +919,9 @@ Verify that `REDIS_PASSWORD` in your `.env` is set. The Redis container uses thi
 
 At startup the server logs a `connecting to redis` line whose `addr` field shows the Redis address it resolved (for example `redis:6379`), and the same address appears in the `[fatal] redis` line if the connection fails. If it shows `localhost:6379`, `REDIS_HOST` is not reaching the `server` container: check the variable is set in `.env` (or the service's `environment:` block) and recreate the container.
 
-#### Server exits straight after "[migrate] applied successfully"
+#### Server exits straight after the migrations are applied
 
 The server stopped on a fatal startup error, most often Redis being unreachable or rejecting `REDIS_PASSWORD`. Fatal startup errors are always printed to the container output as a line starting `[fatal]`, even when `ENABLE_LOGGING=false`, so check `docker compose logs server` for it.
-
-#### In-browser RDP stops working after a host reboot (guacd shows `Exited`)
-
-On 2.1.6 and earlier, the server could exit when the host rebooted because the database was not yet accepting connections, and Docker then left `guacd` stopped, since it shares the server container's network. `docker compose ps -a` shows `guacd` as `Exited`. Bring it back with:
-
-```bash
-docker compose up -d
-```
-
-or `docker start <guacd container name>`. From 2.1.7 the server waits for the database and Redis at startup, so this no longer happens.
 
 #### Checking server logs
 
@@ -509,14 +944,14 @@ docker compose up -d
 
 #### Port 3000 already in use
 
-Change the host-side port in `docker-compose.yml`:
+Set another port in `.env` and update `CORS_ORIGIN` to match. The published port follows `PORT`, so the compose file needs no change:
 
-```yaml
-ports:
-  - "8080:3000"   # Expose on host port 8080 instead
+```env
+PORT=8080
+CORS_ORIGIN=http://localhost:8080
 ```
 
-Update `SERVER_PORT` in your `.env` to match if agents need to reach the server directly on that port.
+Then run `docker compose up -d`. If agents connect to that port directly, change it in **Settings → Server URL** as well.
 
 ---
 
@@ -550,7 +985,6 @@ Practical implications for the chart:
 | Queue | BullMQ | Asynq |
 | Migrations | Prisma | golang-migrate (embedded, automatic) |
 | Listen port | backend 3001, frontend 3000 | server 3000 (both `/api/*` and SPA) |
-| RDP sidecar | n/a | `guacamole/guacd` (optional, required for in-browser RDP) |
 
 If your version of the chart still ships with separate backend and frontend deployments, set the frontend deployment to `enabled: false` and point your Ingress exclusively at the backend image tagged `ghcr.io/patchmon/patchmon-server:2.0.0` or later, exposed on port 3000. Where the chart's values file uses `backend.env.*` keys, those now map to the single `patchmon-server` container's environment.
 
@@ -563,7 +997,6 @@ If your version of the chart still ships with separate backend and frontend depl
 - A PersistentVolume provisioner in the cluster (for PostgreSQL and Redis data)
 - An Ingress controller (e.g. NGINX Ingress) for external access (strongly recommended)
 - cert-manager for automatic TLS certificate management (optional)
-- Metrics Server for HPA (optional)
 
 ---
 
@@ -571,20 +1004,19 @@ If your version of the chart still ships with separate backend and frontend depl
 
 | Component | Image | Default Tag |
 |-----------|-------|-------------|
-| Server | `ghcr.io/patchmon/patchmon-server` | `2.0.0` |
-| Database | `docker.io/postgres` | `17-alpine` |
-| Redis | `docker.io/redis` | `7-alpine` |
-| guacd (RDP sidecar, optional) | `docker.io/guacamole/guacd` | `1.6.0` |
+| Server | `ghcr.io/patchmon/patchmon-server` | See the chart's `values.yaml` |
+| Database | `docker.io/postgres` | `18-alpine` |
+| Redis | `docker.io/redis` | `8-alpine` |
 
 #### Available tags (server image)
 
 | Tag | Description |
 |-----|-------------|
 | `latest` | Latest stable release |
-| `x.y.z` | Exact version pin (e.g. `2.0.0`) |
-| `x.y` | Latest patch in a minor series (e.g. `2.0`) |
+| `x.y.z` | Exact version pin (e.g. `2.2.0`) |
+| `x.y` | Latest patch in a minor series (e.g. `2.2`) |
 | `x` | Latest minor and patch in a major series (e.g. `2`) |
-| `edge` | Latest development build from the main branch. Unstable, for testing only. |
+| `edge` | Latest development build from the main branch, published separately as `ghcr.io/patchmon/patchmon-server-edge:edge`. Unstable, for testing only. |
 
 ---
 
@@ -597,7 +1029,7 @@ The quickest way to try PatchMon on Kubernetes is the provided `values-quick-sta
 #### 1. Install the chart
 
 ```bash
-wget https://raw.githubusercontent.com/RuTHlessBEat200/PatchMon-helm/refs/heads/main/values-quick-start.yaml
+wget https://raw.githubusercontent.com/RuTHlessBEat200/PatchMon-helm/refs/heads/main/examples/values-quick-start.yaml
 
 helm install patchmon oci://ghcr.io/ruthlessbeat200/charts/patchmon \
   --namespace patchmon \
@@ -614,7 +1046,7 @@ kubectl get pods -n patchmon -w
 The server pod runs embedded migrations on first boot. Follow the logs to watch them apply:
 
 ```bash
-kubectl logs -n patchmon deploy/patchmon-server -f
+kubectl logs -n patchmon statefulset/patchmon-dev-server -f
 ```
 
 #### 3. Access PatchMon
@@ -624,7 +1056,7 @@ If an Ingress is configured, open the host you set (e.g. `https://patchmon.examp
 Without Ingress, use port-forwarding:
 
 ```bash
-kubectl port-forward -n patchmon svc/patchmon-server 3000:3000
+kubectl port-forward -n patchmon svc/patchmon-dev-server 3000:3000
 ```
 
 Then open `http://localhost:3000` and complete the [first-time admin setup](#first-time-admin-setup).
@@ -633,11 +1065,11 @@ Then open `http://localhost:3000` and complete the [first-time admin setup](#fir
 
 ### Production Deployment
 
-For production, start from `values-prod.yaml` in the chart repository. The example below demonstrates how to:
+For production, start from `examples/values-prod.yaml` in the chart repository. The example below demonstrates how to:
 
 - Use an external Kubernetes Secret (managed by SOPS, Sealed Secrets, or External Secrets Operator) instead of inline passwords
 - Configure HTTPS with cert-manager
-- Set the `CORS_ORIGIN` to the external URL your users access (comma-separate multiple URLs with no spaces if PatchMon is reached from more than one origin)
+- Set `corsOrigin` to the external URL your users access (comma-separate multiple URLs with no spaces if PatchMon is reached from more than one origin)
 
 #### 1. Create your secrets
 
@@ -674,12 +1106,12 @@ kubectl create secret generic patchmon-secrets \
 
 #### 2. Create your values file
 
-Start from `values-prod.yaml` and adjust:
+Start from `examples/values-prod.yaml` in the chart repository and adjust:
 
 ```yaml
 global:
   storageClass: "your-storage-class"
-  imageTag: "2.0.0"
+  imageTag: "2.2.0"
 
 fullnameOverride: "patchmon-prod"
 
@@ -687,9 +1119,12 @@ server:
   env:
     # Comma-separate with no spaces to allow multiple origins, e.g.
     # "https://patchmon.example.com,https://patchmon.internal.lan"
-    CORS_ORIGIN: "https://patchmon.example.com"
-    ENABLE_HSTS: "true"
-    TRUST_PROXY: "true"
+    corsOrigin: "https://patchmon.example.com"
+    serverProtocol: "https"
+    serverHost: "patchmon.example.com"
+    serverPort: "443"
+    enableHsts: "true"
+    trustProxy: "true"
   existingSecret: "patchmon-secrets"
   existingSecretJwtKey: "jwt-secret"
   existingSecretAiEncryptionKey: "ai-encryption-key"
@@ -766,7 +1201,7 @@ helm install patchmon oci://ghcr.io/ruthlessbeat200/charts/patchmon \
 | `database.enabled` | Deploy the PostgreSQL StatefulSet | `true` |
 | `database.image.registry` | Image registry | `docker.io` |
 | `database.image.repository` | Image repository | `postgres` |
-| `database.image.tag` | Image tag | `17-alpine` |
+| `database.image.tag` | Image tag | `18-alpine` |
 | `database.auth.database` | Database name | `patchmon_db` |
 | `database.auth.username` | Database user | `patchmon_user` |
 | `database.auth.password` | Database password (required unless `existingSecret` is set) | `""` |
@@ -784,7 +1219,7 @@ helm install patchmon oci://ghcr.io/ruthlessbeat200/charts/patchmon \
 | Parameter | Description | Default |
 |-----------|-------------|---------|
 | `redis.enabled` | Deploy the Redis StatefulSet | `true` |
-| `redis.image.tag` | Image tag | `7-alpine` |
+| `redis.image.tag` | Image tag | `8-alpine` |
 | `redis.auth.password` | Redis password (required unless `existingSecret` is set) | `""` |
 | `redis.auth.existingSecret` | Existing Secret containing the password | `""` |
 | `redis.auth.existingSecretPasswordKey` | Key inside the existing Secret | `redis-password` |
@@ -803,7 +1238,7 @@ In 2.0 the server is a single Go binary that serves `/api/*` and the embedded Re
 | `server.enabled` | Deploy the PatchMon server | `true` |
 | `server.image.registry` | Image registry | `ghcr.io` |
 | `server.image.repository` | Image repository | `patchmon/patchmon-server` |
-| `server.image.tag` | Image tag (overridden by `global.imageTag` if set) | `2.0.0` |
+| `server.image.tag` | Image tag (overridden by `global.imageTag` if set) | `2.0.2` |
 | `server.replicaCount` | Number of replicas | `1` |
 | `server.jwtSecret` | JWT signing secret (required unless `existingSecret` is set) | `""` |
 | `server.aiEncryptionKey` | Encryption key for secrets at rest | `""` |
@@ -820,45 +1255,35 @@ In 2.0 the server is a single Go binary that serves `/api/*` and the embedded Re
 
 ##### Server environment variables
 
-The `server.env.*` keys map directly to the environment variables the PatchMon binary reads. See the [Environment Variables Reference](#patchmon-environment-variables-reference) for the full list.
+The chart sets the environment variables of the server from its `server.env.*` keys. It passes on only the keys it knows, written as in `corsOrigin`: a key such as `CORS_ORIGIN` there has no effect. Set any other variable under `server.extraEnv`, as a list of `name` and `value`. The chart's `values.yaml` lists the keys your chart version has. See the [Environment Variables Reference](#patchmon-environment-variables-reference) for the full list.
 
 | Key | Description | Default |
 |-----|-------------|---------|
-| `CORS_ORIGIN` | Browser origin(s) allowed to use PatchMon; must match the URL users type in their browser. Comma-separate to allow more than one, e.g. `https://patchmon.example.com,https://patchmon.internal.lan` | `http://localhost:3000` |
-| `ENABLE_HSTS` | Enable HSTS header for HTTPS | `false` |
-| `TRUST_PROXY` | Trust proxy headers when behind an Ingress controller | `true` |
-| `ENABLE_LOGGING` | Enable structured logging to stdout | `true` |
-| `LOG_LEVEL` | Log level (`debug`, `info`, `warn`, `error`) | `info` |
-| `JSON_BODY_LIMIT` | Max JSON body size | `5mb` |
-| `AGENT_UPDATE_BODY_LIMIT` | Max agent update body size | `5mb` |
-| `COMPLIANCE_BODY_LIMIT` | Max compliance scan result body size | `20mb` |
-| `AGENT_PING_BODY_LIMIT` | Max agent ping body size | `64kb` |
-| `TZ` | IANA timezone for log timestamps | `UTC` |
+| `corsOrigin` | Browser origin(s) allowed to use PatchMon; must match the URL users type in their browser. Comma-separate to allow more than one, e.g. `https://patchmon.example.com,https://patchmon.internal.lan` | `http://patchmon.example.com` |
+| `enableHsts` | Enable HSTS header for HTTPS | `false` |
+| `trustProxy` | Trust proxy headers when behind an Ingress controller | `true` |
+| `enableLogging` | Enable structured logging to stdout | `true` |
+| `logLevel` | Log level (`debug`, `info`, `warn`, `error`) | `info` |
 
 > **Tip:** Many of these can be changed later from the Settings UI without a restart of the whole cluster. See Settings in the web UI.
 
 ##### OIDC / SSO
 
+The chart sets these from `server.oidc.*`:
+
 | Key | Description | Default |
 |-----|-------------|---------|
-| `OIDC_ENABLED` | Enable OIDC authentication | `false` |
-| `OIDC_ISSUER_URL` | OIDC issuer URL | `""` |
-| `OIDC_CLIENT_ID` | OIDC client ID | `""` |
-| `OIDC_CLIENT_SECRET` | OIDC client secret (put this in an existing Secret) | `""` |
-| `OIDC_REDIRECT_URI` | Callback URL (`https://<host>/api/v1/auth/oidc/callback`) | `""` |
-| `OIDC_SCOPES` | Space-separated scopes | `openid email profile groups` |
-| `OIDC_AUTO_CREATE_USERS` | Auto-provision users on first login | `false` |
-| `OIDC_DEFAULT_ROLE` | Default role for new OIDC users | `user` |
-| `OIDC_SYNC_ROLES` | Sync roles from OIDC group claims on each login | `false` |
-| `OIDC_DISABLE_LOCAL_AUTH` | Disable local username/password authentication | `false` |
+| `enabled` | Enable OIDC authentication | `false` |
+| `issuerUrl` | OIDC issuer URL | `""` |
+| `clientId` | OIDC client ID | `""` |
+| `clientSecret` | OIDC client secret. If you use `server.existingSecret`, store it there under the key `oidc-client-secret` instead, and name that Secret in `server.oidc.existingSecret` too | `""` |
+| `scopes` | Space-separated scopes | `openid profile email` |
+| `autoCreateUsers` | Auto-provision users on first login | `true` |
+| `defaultRole` | Default role for new OIDC users | `user` |
+| `syncRoles` | Sync roles from OIDC group claims on each login | `true` |
+| `disableLocalAuth` | Disable local username/password authentication | `false` |
 
 Full OIDC configuration and group-to-role mapping variables are documented in the [Environment Variables Reference](#patchmon-environment-variables-reference).
-
-#### guacd sidecar (optional, for RDP)
-
-PatchMon 2.0 can proxy Windows RDP through the [Apache Guacamole daemon](https://guacamole.apache.org/). `guacd` must run as a second container **in the same pod as the server**, because the server hands it a per-session port on `127.0.0.1`, and `GUACD_ADDRESS` must be `127.0.0.1:4822` (the default). A `guacd` in its own Deployment and Service, reached by a Service name such as `guacd:4822`, cannot open any RDP session. `guacd` also needs a writable `/home/guacd`, for example an in-memory `emptyDir`, and should be started with `-b 127.0.0.1` so it listens on the pod's loopback only.
-
-> **Verify against the latest chart.** Check whether your chart version can add a sidecar container to the server pod. If it cannot, deploy with the [plain manifests](#deploying-with-plain-manifests), whose **Optional: in-browser RDP** section shows the sidecar.
 
 #### Ingress
 
@@ -891,7 +1316,7 @@ For detailed reverse proxy configuration (Nginx, Caddy, Traefik), see [Reverse p
 | `postgres-data` | Database | PostgreSQL data directory | `5Gi` |
 | `redis-data` | Redis | Redis data directory | `5Gi` |
 
-> **No agent files volume in 2.0.** In 1.4.x, agent binaries and SCAP compliance content were stored on a `agent-files` PVC. In 2.0 both are **embedded in the server binary**, so no application-specific volume is required. If your chart still declares `backend.persistence`, it can be removed.
+> **No agent files volume in 2.0.** In 1.4.x, agent binaries and SCAP compliance content were stored on a `agent-files` PVC. From 2.0 both are **part of the server image**, so no application-specific volume is required. If your chart still declares `backend.persistence`, it can be removed.
 
 ---
 
@@ -903,17 +1328,27 @@ For detailed reverse proxy configuration (Nginx, Caddy, Traefik), see [Reverse p
 helm upgrade patchmon oci://ghcr.io/ruthlessbeat200/charts/patchmon \
   -n patchmon \
   -f values-prod.yaml \
-  --set global.imageTag=2.0.1
+  --set global.imageTag=2.2.0
 ```
 
 When the new pod starts, `golang-migrate` applies any pending schema migrations automatically. No manual Job is required.
+
+Before moving to 2.2.0, work through [Before you upgrade to 2.2.0](#before-you-upgrade-to-2-2-0), and at least back up the database and run its duplicate username and email check against your PatchMon database. An earlier image will not start against a database that 2.2.0 has upgraded. Stop the old server first, so that both versions never run at the same time:
+
+```bash
+kubectl scale -n patchmon statefulset/patchmon-prod-server --replicas=0
+```
+
+The name is your `fullnameOverride` followed by `-server`. With the plain manifests below it is `deploy/patchmon-server`.
+
+The upgrade then starts the new version. If your chart or manifest does not set the number of replicas, scale it back to `1` afterwards.
 
 #### Pinning individual tags
 
 ```yaml
 server:
   image:
-    tag: "2.0.0"
+    tag: "2.2.0"
 ```
 
 #### Upgrading the chart version
@@ -954,54 +1389,52 @@ global:
 
 This changes every image pull to use the specified registry:
 
-- `registry.example.com/postgres:17-alpine`
-- `registry.example.com/redis:7-alpine`
-- `registry.example.com/patchmon/patchmon-server:2.0.0`
-- `registry.example.com/guacamole/guacd:1.6.0` (when RDP is enabled)
+- `registry.example.com/postgres:18-alpine`
+- `registry.example.com/redis:8-alpine`
+- `registry.example.com/patchmon/patchmon-server:2.2.0`
 
-#### Horizontal Pod Autoscaling
+#### Number of server replicas
 
-```yaml
-server:
-  autoscaling:
-    enabled: true
-    minReplicas: 2
-    maxReplicas: 10
-    targetCPUUtilizationPercentage: 70
-```
-
-> **Note:** Scaling the server beyond a single replica is safe as of 2.0. There are no writeable local file volumes, and background jobs are coordinated through Redis + Asynq. WebSocket connections (agent WS, SSH terminal WS, live patch streams) do need sticky sessions through the Ingress controller if you run multiple replicas; set `nginx.ingress.kubernetes.io/affinity: cookie` in your Ingress annotations.
+Run one server replica, and leave `server.autoscaling.enabled` at `false`. With several replicas, background jobs and agent commands are coordinated through Redis, but live patch output and SSH terminals in Proxy mode work only when the browser and the agent reach the same replica. Session affinity at the Ingress cannot guarantee that, because it steers the browser and not the agent. Patch results are still recorded.
 
 #### Using an external database
 
-Disable the built-in database and set `DATABASE_URL` to an external PostgreSQL instance:
+Disable the built-in database and name the external PostgreSQL instance:
 
 ```yaml
 database:
   enabled: false
-
-server:
-  env:
-    DATABASE_URL: "postgresql://patchmon:password@external-db.example.com:5432/patchmon"
+  host: "external-db.example.com"
+  port: 5432
+  auth:
+    database: "patchmon"
+    username: "patchmon"
+    existingSecret: "patchmon-secrets"
+    existingSecretPasswordKey: "postgres-password"
 ```
+
+The key must hold the password of that database user. Use a password of letters and digits only: the chart puts it into a connection URL as it is, where characters such as `@`, `/` or `#` break the address.
 
 #### OIDC / SSO integration
 
 ```yaml
 server:
-  env:
-    OIDC_ENABLED: "true"
-    OIDC_ISSUER_URL: "https://auth.example.com/realms/master"
-    OIDC_CLIENT_ID: "patchmon"
-    OIDC_REDIRECT_URI: "https://patchmon.example.com/api/v1/auth/oidc/callback"
-    OIDC_SCOPES: "openid profile email groups"
-    OIDC_BUTTON_TEXT: "Login with SSO"
-    OIDC_AUTO_CREATE_USERS: "true"
-    OIDC_SYNC_ROLES: "true"
-    OIDC_ADMIN_GROUP: "patchmon-admins"
+  existingSecret: "patchmon-secrets"
+  oidc:
+    enabled: true
+    issuerUrl: "https://auth.example.com/realms/master"
+    clientId: "patchmon"
+    existingSecret: "patchmon-secrets"
+    existingSecretClientSecretKey: "oidc-client-secret"
+    scopes: "openid profile email groups"
+    buttonText: "Login with SSO"
+    autoCreateUsers: true
+    syncRoles: true
+    groups:
+      admin: "patchmon-admins"
 ```
 
-The client secret should live in a Kubernetes Secret and be mounted as `OIDC_CLIENT_SECRET`, not set inline.
+Store the client secret in the Secret named in `server.existingSecret`, under the key `oidc-client-secret`. The chart builds the callback address from `serverProtocol`, `serverHost` and `serverPort` under `server.env`.
 
 ---
 
@@ -1394,55 +1827,6 @@ One line means the volume is mounted correctly. Two lines means a scratch direct
 - **Protect the volumes.** Both PVCs carry `argocd.argoproj.io/sync-options: Prune=false,Delete=false`, so removing the manifest from Git, or deleting the Argo CD Application, does not take the database with it.
 - **Never sync a PVC with Replace.** `Replace=true`, and the "Replace" option on a manual sync, delete and recreate the object. On a StorageClass with the default `Delete` reclaim policy, that destroys the volume and its data.
 
-#### Optional: in-browser RDP
-
-The server reaches Windows hosts over RDP through `guacd`. It is only needed for that feature. `guacd` must run as a second container in the `patchmon-server` pod, because the server hands it a per-session port on `127.0.0.1`; a separate `guacd` Deployment and Service cannot work. The `args` bind `guacd` to the pod's loopback, so other pods cannot reach it on the pod IP. There is deliberately no readiness probe on `guacd`: a pod is only Ready when all its containers are, so a guacd readiness failure would take the whole PatchMon server out of its Service. The liveness probe restarts only the `guacd` container. Leave `GUACD_ADDRESS` unset (it defaults to `127.0.0.1:4822`).
-
-Add this container to the `containers:` list of the `patchmon-server` Deployment, after the `server` container:
-
-```yaml
-        - name: guacd
-          image: guacamole/guacd:1.6.0
-          args: ["-b", "127.0.0.1"]
-          volumeMounts:
-            - name: guacd-tmp
-              mountPath: /tmp
-            - name: guacd-home
-              mountPath: /home/guacd
-          livenessProbe:
-            exec:
-              command: ["nc", "-z", "127.0.0.1", "4822"]
-            initialDelaySeconds: 10
-            periodSeconds: 30
-          resources:
-            requests:
-              cpu: 50m
-              memory: 64Mi
-            limits:
-              memory: 512Mi
-          securityContext:
-            readOnlyRootFilesystem: true
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop: [ALL]
-```
-
-and this `volumes:` block to the same pod spec, at the same level as `containers:`:
-
-```yaml
-      volumes:
-        - name: guacd-tmp
-          emptyDir:
-            medium: Memory
-            sizeLimit: 64Mi
-        - name: guacd-home
-          emptyDir:
-            medium: Memory
-            sizeLimit: 16Mi
-```
-
-If you followed an earlier version of this guide and created a `patchmon-guacd` Deployment and Service, delete them and remove `GUACD_ADDRESS: "patchmon-guacd:4822"` from the ConfigMap.
-
 #### Ingress controllers other than Traefik
 
 Traefik proxies WebSockets without extra configuration, so the Ingress above needs no annotations. On NGINX Ingress you must raise the timeouts, or agent connections, SSH terminals, and live patch streams will drop about every 30 seconds:
@@ -1484,7 +1868,7 @@ Migrations run inside the server pod on startup. Follow the startup logs:
 kubectl logs -n patchmon deploy/patchmon-server --since=5m | grep migrate
 ```
 
-You should see lines like `[migrate] running migrations from embedded binary` and either `[migrate] applied successfully (version N)` or `[migrate] already up to date`.
+You should see lines like `[migrate] running migrations from embedded binary` and, for each set of migrations, either a line ending `applied successfully (version N)` (for example `[migrate] core applied successfully (version N)`, where `N` is a number) or one ending `already up to date`.
 
 #### Health check
 
@@ -1495,6 +1879,8 @@ kubectl exec -n patchmon -it deploy/patchmon-server -- wget -qO- http://localhos
 ```
 
 Response is `healthy` (plain text) or a JSON structure when the `Accept: application/json` header is set.
+
+The host name of the request must be `localhost`, `127.0.0.1` or listed in `CORS_ORIGIN`. A check by pod or node IP address gets 403 `host_mismatch`, and that is what a plain `httpGet` probe sends. In an `httpGet` probe, set the `Host` header to `localhost`, or use a `tcpSocket` probe as the manifests in this chapter do.
 
 #### Common issues
 
@@ -1555,9 +1941,8 @@ Every PatchMon reverse proxy, regardless of flavour, must handle four things cor
 2. **Upgrade WebSocket connections.** PatchMon uses long-lived WebSockets for:
    - Agent control channel: `/api/v1/agents/ws`
    - Browser SSH terminal: `/api/v1/ssh-terminal/{hostId}`
-   - Browser RDP tunnel: `/api/v1/rdp/websocket-tunnel`
    - Live patch-run log stream: `/api/v1/patching/runs/{id}/stream`
-3. **Forward the original protocol** via `X-Forwarded-Proto: https`. The server reads this header to know the connection is secure and to construct correct `wss://` URLs for agents.
+3. **Forward the original protocol** via `X-Forwarded-Proto: https`. The server reads this header to know the connection is secure, for cookies, HSTS and SSO. The address agents connect to comes from **Settings → Server URL**, not from this header.
 4. **Use a long read timeout (86400 seconds / 24 hours).** The agent control channel is an idle-tolerant connection that sends pings every 30 seconds; most proxies default to a 60-second idle timeout and will drop the connection before the agent can detect the disconnect.
 
 #### Real client IP: which proxies PatchMon trusts
@@ -1577,17 +1962,22 @@ A client that connects to PatchMon directly from any other address cannot change
 
 `X-Forwarded-Proto` handling is not affected by these settings. See the [Environment Variables Reference](#patchmon-environment-variables-reference) for `TRUST_PROXY` and `TRUSTED_PROXY_RANGES`.
 
+#### Calendar feed URLs in proxy access logs
+
+Calendar subscription URLs (`/api/v1/calendar-feed/<id>/<secret>.ics`) carry their secret in the path, because Google Calendar, Outlook and Apple Calendar cannot send a login cookie or header. PatchMon redacts these paths from its own logs, but your reverse proxy's access log (for example Nginx Proxy Manager's per-host logs, or a CDN's request logs) will record the full URL. Treat those logs as sensitive, or exclude `/api/v1/calendar-feed/` from access logging if your proxy allows it.
+
+If a feed URL may have been exposed, the owner can open the calendar's subscription settings and choose **Regenerate**: the old URL stops working at once and the calendar app needs the new one. An administrator can turn off calendar subscriptions for everyone in **Settings**, which makes every feed URL stop working immediately without deleting the feeds.
+
 ---
 
 ### WebSocket endpoints to verify
 
-When you first wire up a proxy, test these four endpoints from a browser or agent and confirm they stay connected. All four require the same upgrade-and-long-timeout treatment:
+When you first wire up a proxy, test these three endpoints from a browser or agent and confirm they stay connected. All three require the same upgrade-and-long-timeout treatment:
 
 | Endpoint | Used by | Auth |
 |---|---|---|
 | `/api/v1/agents/ws` | PatchMon agent | `X-API-ID` + `X-API-KEY` headers |
 | `/api/v1/ssh-terminal/{hostId}` | Browser SSH terminal | Short-lived ticket in `?ticket=...` |
-| `/api/v1/rdp/websocket-tunnel` | Browser RDP (Guacamole) | Short-lived ticket |
 | `/api/v1/patching/runs/{id}/stream` | Patch-run live log UI | JWT cookie / bearer |
 
 If your agents show as "connecting" and then drop every few minutes, the read timeout is almost certainly too short.
@@ -1638,7 +2028,7 @@ server {
     location / {
         proxy_pass http://127.0.0.1:3000;
 
-        # Required for WebSockets (agent WS, SSH terminal, RDP, patch stream)
+        # Required for WebSockets (agent WS, SSH terminal, patch stream)
         proxy_http_version 1.1;
         proxy_set_header Upgrade    $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
@@ -1650,7 +2040,7 @@ server {
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header X-Forwarded-Host  $host;
 
-        # Long-lived WebSockets — 24h idle timeout so agent connections
+        # Long-lived WebSockets: 24h idle timeout so agent connections
         # aren't dropped by the proxy. PatchMon sends its own keepalive pings.
         proxy_read_timeout  86400s;
         proxy_send_timeout  86400s;
@@ -1670,6 +2060,8 @@ sudo ln -s /etc/nginx/sites-available/patchmon.conf /etc/nginx/sites-enabled/
 sudo nginx -t
 sudo systemctl reload nginx
 ```
+
+> **Port other than 80 or 443:** if users reach PatchMon on another port, such as `https://patchmon.example.com:8443`, write `$http_host` instead of `$host` in the `Host` and `X-Forwarded-Host` lines. `$host` drops the port, and every request is then refused with `cors_mismatch`.
 
 > **Tip:** If PatchMon is on a different host from Nginx, replace `127.0.0.1:3000` with the container's reachable address. Put the PatchMon container and Nginx on the same Docker network and use the service name for the cleanest setup.
 
@@ -1750,11 +2142,11 @@ patchmon.example.com {
 
 Traefik works well with Docker Compose because it discovers services via container labels.
 
-#### docker-compose.yml: minimal
+#### docker-compose.override.yml
+
+Save this as `docker-compose.override.yml` next to PatchMon's own `docker-compose.yml`. Docker Compose reads both files, so the `server`, `database` and `redis` services stay as they are:
 
 ```yaml
-name: patchmon
-
 services:
   traefik:
     image: traefik:v3
@@ -1782,59 +2174,19 @@ services:
       - patchmon-internal
 
   server:
-    image: ghcr.io/patchmon/patchmon-server:latest
-    restart: unless-stopped
-    env_file: .env
     labels:
       - "traefik.enable=true"
       - "traefik.http.routers.patchmon.rule=Host(`patchmon.example.com`)"
       - "traefik.http.routers.patchmon.entrypoints=websecure"
       - "traefik.http.routers.patchmon.tls.certresolver=le"
       - "traefik.http.services.patchmon.loadbalancer.server.port=3000"
-    networks:
-      - patchmon-internal
-    depends_on:
-      - database
-      - redis
-
-networks:
-  patchmon-internal:
-    driver: bridge
 ```
 
-#### The long-read-timeout middleware
+Set `CORS_ORIGIN=https://patchmon.example.com` in `.env`, then run `docker compose up -d`. The last label is the port inside the container, so change it if you set `PORT`.
 
-Traefik defaults to very short per-request timeouts. For the agent WebSocket to stay alive, add a `serversTransport` with a 24-hour read timeout and bind it to the service. Put this in a **static** config (a file referenced by `--providers.file` or a CLI flag, because you cannot set `serversTransport` from container labels):
+The stock compose file also publishes port 3000 on the host. Block that port in your firewall, or, with a current Docker Compose, add `ports: !reset []` under `server:` in the override file so that only Traefik is reachable. `docker compose config` shows whether your version understands it.
 
-```yaml
-# /etc/traefik/dynamic.yml
-http:
-  serversTransports:
-    patchmon-longtimeout:
-      forwardingTimeouts:
-        dialTimeout: "30s"
-        responseHeaderTimeout: "0s"   # disable response header timeout
-        idleConnTimeout: "86400s"
-
-  services:
-    patchmon:
-      loadBalancer:
-        serversTransport: patchmon-longtimeout
-        servers:
-          - url: "http://server:3000"
-```
-
-And tell Traefik to load it:
-
-```yaml
-# in the traefik command block
-- "--providers.file.filename=/etc/traefik/dynamic.yml"
-# mount it
-volumes:
-  - ./dynamic.yml:/etc/traefik/dynamic.yml:ro
-```
-
-> Traefik's default read/write timeouts are fine for normal HTTP, but they will drop the long-lived agent WebSocket. The 24-hour `idleConnTimeout` and a zeroed `responseHeaderTimeout` are the pieces that make it behave.
+Traefik passes WebSockets through without extra settings.
 
 Traefik automatically:
 
@@ -1858,8 +2210,8 @@ Traefik automatically:
 4. On the **Advanced** tab, paste the following snippet to extend the read timeout for agent WebSockets and for live patch log streaming:
 
 ```nginx
-# PatchMon — extend read timeout for long-lived WebSockets
-# (agent control channel, SSH terminal, RDP tunnel, patch stream)
+# PatchMon: extend read timeout for long-lived WebSockets
+# (agent control channel, SSH terminal, patch stream)
 proxy_read_timeout  86400s;
 proxy_send_timeout  86400s;
 proxy_buffering     off;
@@ -1870,6 +2222,8 @@ proxy_set_header X-Forwarded-Proto $scheme;
 proxy_set_header X-Forwarded-Host  $host;
 ```
 
+   If users reach PatchMon on a port other than 80 or 443, write `$http_host` instead of `$host` in the last line. `$host` drops the port, and every request is then refused with `cors_mismatch`.
+
 5. Save. Test the URL in a browser and, once the UI loads, enrol an agent and watch it stay online in the **Hosts** page for longer than a few minutes. That is the real test.
 
 > **Tip:** If you use Cloudflare or any other intermediate proxy, it must also be configured for WebSocket pass-through. Cloudflare has WebSockets enabled by default; other CDNs may need an explicit opt-in.
@@ -1878,7 +2232,7 @@ proxy_set_header X-Forwarded-Host  $host;
 
 ### Verifying Your Setup
 
-Once the proxy is live, verify all four WebSocket endpoints in turn.
+Once the proxy is live, check the web interface and the three WebSocket endpoints in turn.
 
 #### 1. Browser UI loads over HTTPS
 
@@ -1888,10 +2242,10 @@ Open `https://patchmon.example.com`. You should see the PatchMon login page serv
 
 Enrol one agent using the install command from **Hosts → Add Host → Install**. Within a few seconds the host should appear in the hosts list with a green **online** WebSocket indicator. Leave it running for at least 10 minutes; if it disconnects in that window, your proxy's read timeout is too short.
 
-Check the agent logs on the target server:
+Check the agent's log on that host:
 
 ```bash
-sudo journalctl -u patchmon-agent -n 50
+sudo tail -n 50 /etc/patchmon/logs/patchmon-agent.log
 ```
 
 You want to see `WebSocket connected` and no repeated reconnect loops.
@@ -1902,7 +2256,7 @@ Trigger a dry-run patch on any host from the UI. The output pane should stream s
 
 #### 4. SSH terminal
 
-Open **Hosts → <a host> → SSH Terminal**. The terminal should connect and echo keystrokes in real time. If the terminal connects and then hangs after 30–60 seconds, the issue is again the read timeout.
+Open **Hosts → <a host> → Terminal**. The terminal should connect and echo keystrokes in real time. If the terminal connects and then hangs after 30–60 seconds, the issue is again the read timeout.
 
 ---
 
@@ -1912,11 +2266,11 @@ Open **Hosts → <a host> → SSH Terminal**. The terminal should connect and ec
 |---|---|---|
 | Agents reconnect every ~60 seconds | Proxy read timeout too short | Set to `86400s` |
 | Live patch output arrives all at once | Proxy buffering enabled | `proxy_buffering off` |
-| `wss://` URLs try `http://` inside the agent install script | `X-Forwarded-Proto` missing or wrong | Explicitly set to `$scheme` (Nginx) / default in Caddy + Traefik |
+| The install command or the agent uses `http://` instead of `https://` | The saved server URL says HTTP | Set the protocol to HTTPS in **Settings → Server URL** |
 | Browser console: "CORS policy" errors | `CORS_ORIGIN` does not match the URL in the address bar | Set `CORS_ORIGIN=https://patchmon.example.com` exactly. To allow more than one origin, comma-separate with no spaces, e.g. `CORS_ORIGIN=https://patchmon.example.com,https://patchmon.internal.lan` |
 | Login works but nothing loads | API requests going to a different origin | Send all traffic (API + SPA) to the same hostname/port |
 | Sudden 413 Request Entity Too Large | Proxy body limit smaller than agent report or compliance scan result | `client_max_body_size 40m;` (Nginx) or equivalent |
-| Agent page shows "offline" but agent logs say connected | Reverse proxy is not sending `X-Forwarded-For`, or `TRUST_PROXY=false` was set explicitly | Ensure the reverse proxy adds `X-Forwarded-For` and leave `TRUST_PROXY` at its default of `true` |
+| AI assistant cannot connect; `/mcp` or `/.well-known/oauth-authorization-server` returns the PatchMon web page, or a JSON 404 | Web page: `MCP_ENABLED` is not `true`, or the MCP configuration is invalid (check the server log). JSON 404: **Allow AI assistants** is off in Settings. In either case, also check that the proxy forwards those paths | See [Enabling AI assistant access (MCP)](#enabling-ai-assistant-access-mcp) |
 
 ---
 
@@ -1924,7 +2278,6 @@ Open **Hosts → <a host> → SSH Terminal**. The terminal should connect and ec
 
 - [Installing PatchMon Server on Docker](#installing-patchmon-server-on-docker): the upstream compose file this page sits in front of
 - [PatchMon Environment Variables Reference](#patchmon-environment-variables-reference): details on `CORS_ORIGIN`, `TRUST_PROXY`, `ENABLE_HSTS`
-- WebSockets architecture: how PatchMon uses WebSockets under the hood
 
 ---
 
@@ -1932,9 +2285,11 @@ Open **Hosts → <a host> → SSH Terminal**. The terminal should connect and ec
 
 ### Overview
 
-The first time you open a fresh PatchMon install in a browser, you see the **first-time setup wizard** instead of the login page. The wizard creates your superadmin account, optionally sets up multi-factor authentication, confirms the URL agents will use to connect back to the server, and redirects you to the dashboard.
+The first time you open a fresh PatchMon install in a browser, you see the **first-time setup wizard** instead of the login page. The wizard creates your superadmin account, optionally sets up multi-factor authentication, confirms the URL agents will use to connect back to the server, offers a licence choice on self-hosted installs, and redirects you to the dashboard.
 
 The wizard only runs while no admin user exists in the database. Once the superadmin account is created, the wizard disappears forever and the login page takes over.
+
+> **PatchMon Cloud:** a new Cloud instance has no setup wizard. The person who signed up for it opens the instance and clicks **Continue with your PatchMon account**, which makes them its first superadmin. See [Signing in with your PatchMon account](#signing-in-with-your-patchmon-account).
 
 This page walks through every step so you know what to expect.
 
@@ -1950,7 +2305,7 @@ Before starting the wizard, PatchMon must already be running. You should be able
 
 ### Wizard Steps at a Glance
 
-The wizard has up to five steps. Some are skipped depending on your deployment mode:
+The wizard has up to six steps. Some are skipped depending on your deployment mode:
 
 | Step | Name | Always shown? |
 |---|---|---|
@@ -1959,8 +2314,9 @@ The wizard has up to five steps. Some are skipped depending on your deployment m
 | 3 | Confirm Server URL | Only shown on self-hosted |
 | 4 | Stay Updated (newsletter opt-in) | Hidden when newsletter is disabled |
 | 5 | Get in Touch (community links) | Yes |
+| 6 | Activate (licence choice, skippable) | Only shown on a self-hosted install without a licence |
 
-Self-hosted users see all five steps. PatchMon Cloud users skip step 3 (the server URL is set for you) and may see fewer of the others depending on branding.
+Self-hosted installs without a licence see all six steps. PatchMon Cloud users skip steps 3 and 6 (the server URL is set for you) and may see fewer of the others depending on branding.
 
 ---
 
@@ -1974,7 +2330,7 @@ The first screen collects the superadmin's name, username, email, and password.
 |---|---|
 | **First name** | Required |
 | **Last name** | Required |
-| **Username** | Required, at least 2 characters. Used to log in. |
+| **Username** | Required, at least 2 characters, and no `@` (use the Email field for an email address). Used to log in. |
 | **Email** | Required, valid email format |
 | **Password** | Must satisfy the active password policy (see below) |
 | **Confirm password** | Must match the password |
@@ -2003,11 +2359,11 @@ Keep at least one `superadmin`: only a `superadmin` can make someone an `admin`,
 
 In **Settings → Users**, and through the matching user-management API calls, PatchMon refuses to let you deactivate your own account. It also refuses to deactivate, demote or delete an active `superadmin` when no other active `superadmin` would remain, or an active `admin` when that would leave no active `admin` or `superadmin`.
 
-With `OIDC_SYNC_ROLES=true`, SSO sign-in sets each user's role from their identity provider groups, and that change is not subject to these checks. If `OIDC_SUPERADMIN_GROUP` is not set, SSO sign-in never demotes an existing `superadmin`; if it is set, a `superadmin` who is no longer in that group is demoted at their next SSO sign-in. Keep at least one `superadmin` who signs in with a local password rather than through SSO.
+With `OIDC_SYNC_ROLES=true`, SSO sign-in sets each user's role from their identity provider groups, under the same checks. If `OIDC_SUPERADMIN_GROUP` is not set, SSO sign-in never demotes an existing `superadmin`; if it is set, a `superadmin` who is no longer in that group is demoted at their next SSO sign-in, unless they are the last active `superadmin`. When a sign-in would demote the last active `superadmin`, or the last active `admin` when there is no active `superadmin`, the user still signs in, keeps their current role, and PatchMon logs the warning `oidc role sync kept the stored role`, writes an `oidc_role_sync_refused` audit record and raises the `oidc_role_sync_refused` notification event, so an alert route for **SSO role change refused** tells you about it. To remove the last `superadmin` from the identity provider's superadmin group, first add another user to that group and have them sign in; for the last `admin`, do the same with the admin group. Then remove the first user from the group. Keep at least one `superadmin` who signs in with a local password rather than through SSO.
 
 #### Recovering administrator access {#recovering-administrator-access}
 
-If every administrator account has been lost (for example, all are deactivated, or nobody knows a superadmin password), recover access from the database. The commands below use the stock Docker Compose service name and credentials; adjust them for your deployment.
+If every administrator account has been lost (for example, all are deactivated, or nobody knows a superadmin password), recover access from the database. If an `admin` or `superadmin` can still sign in with SSO, you do not need this: set a password in **My Profile** instead (see [Password Login When the SSO Provider Is Unreachable](#sso-provider-unreachable-password-login)). The commands below use the stock Docker Compose service name and credentials; adjust them for your deployment.
 
 1. Open a `psql` session on the PatchMon database:
 
@@ -2015,14 +2371,15 @@ If every administrator account has been lost (for example, all are deactivated, 
    docker compose exec database psql -v ON_ERROR_STOP=1 -U patchmon_user -d patchmon_db
    ```
 
-2. Pick an existing account to restore (`alice` below), then promote and reactivate it and turn off its two-factor authentication, so a lost authenticator does not keep you out:
+2. Pick an existing account to restore (`alice` below), then promote and reactivate it, turn off its two-factor authentication, so a lost authenticator does not keep you out, and make PatchMon forget the devices it remembered:
 
    ```sql
    UPDATE users SET role = 'superadmin', is_active = true, updated_at = CURRENT_TIMESTAMP WHERE username = 'alice';
    UPDATE users SET tfa_enabled = false, tfa_secret = NULL, tfa_backup_codes = NULL, updated_at = CURRENT_TIMESTAMP WHERE username = 'alice';
+   UPDATE user_trusted_devices SET is_revoked = true WHERE user_id = (SELECT id FROM users WHERE username = 'alice');
    ```
 
-   Type `\q` to leave `psql`. An SSO-only account needs nothing more: it can now sign in through your identity provider.
+   Type `\q` to leave `psql`. An SSO-only account needs nothing more: it can now sign in through your identity provider. If the provider is down as well, continue with step 3, and if **Disable local auth** is on, see [Re-enable Local Login When OIDC is Broken](#workaround-re-enable-local-login-when-oidc-is-broken).
 
 3. If nobody knows that account's password, set a new one. The password is read without being shown and handed to `psql` through an environment variable, so it never appears on a command line or in shell history. It needs `psql` 15 or later for `\getenv` (the stock image ships 17) and the `pgcrypto` extension, which needs a database role allowed to create extensions (the stock Compose user is):
 
@@ -2047,7 +2404,7 @@ If every administrator account has been lost (for example, all are deactivated, 
 After the admin account details are entered, the wizard offers to set up TOTP-based multi-factor authentication (MFA). You have two choices:
 
 - **Setup MFA now**: the admin account is created immediately and the TFA setup UI appears in-line. You scan a QR code, confirm with a 6-digit code, then receive one-time backup codes to save somewhere safe.
-- **Skip (I'll do it later)**: the wizard moves on and the admin account is created at the end, with MFA disabled. You can enable it any time afterwards from **Settings → My Profile → Two-Factor Authentication**.
+- **Skip (I'll do it later)**: the wizard moves on and the admin account is created at the end, with MFA disabled. You can enable it any time afterwards from **Settings → My Profile → Multi-factor**.
 
 #### The "Setup MFA now" flow
 
@@ -2064,7 +2421,7 @@ Follow the in-page instructions:
 3. **Save the backup codes.** PatchMon issues a set of one-time backup codes when MFA verification succeeds. Download them as a text file and store them somewhere that is **not** your authenticator app (a password manager is ideal). Each code can be used exactly once if you lose your authenticator; once you run out, you'll need to reset MFA by signing in with another admin account.
 4. Click **Continue** to return to the wizard.
 
-> **Important:** The backup codes are displayed **once only**. If you close the tab before copying them, you'll need to disable and re-enable MFA from your profile page to generate a new set.
+> **Important:** The backup codes are displayed **once only**. If you close the tab before copying them, click **Regenerate Codes** under **Backup Codes** on your profile page to get a new set.
 
 #### Why MFA is recommended
 
@@ -2112,14 +2469,28 @@ This step is hidden if the server's login-settings response includes `show_newsl
 
 ### Step 5: Get in Touch
 
-The final screen lists community and support links: Discord, GitHub, documentation, the feature roadmap, and bug reporting. Feature requests go to the feedback portal; bugs go to GitHub Issues. Click **Access Dashboard** to finish setup.
+This screen lists community and support links: Discord, GitHub, documentation, the feature roadmap, and bug reporting. Feature requests go to the feedback portal; bugs go to GitHub Issues. On a self-hosted install without a licence, click **Continue**: PatchMon creates your account and saves the settings, then shows the last step, **Activate**. A self-hosted install that already has a licence also shows **Continue**, and then goes straight to the dashboard. On PatchMon Cloud this is the last step; click **Access Dashboard** to finish setup.
 
 #### What happens when you finish
 
 1. If you didn't choose "Setup MFA now" earlier, the admin account is created now via `POST /api/v1/auth/setup-admin`.
 2. The server URL settings are saved via `PATCH /api/v1/settings` (self-hosted only).
 3. If you opted in to the newsletter, one subscribe call goes out.
-4. Cookies are set for your admin session and you're redirected to `/` (the dashboard).
+4. Cookies are set for your admin session. On PatchMon Cloud you're redirected to `/` (the dashboard); on a self-hosted install the wizard moves on to **Activate**.
+
+### Step 6: Activate
+
+The last step on a self-hosted install that has no licence, shown after your admin account exists and you're signed in. Nothing here is required: every choice, and **Skip**, finishes setup. The plans show as three cards side by side, or one under another on a narrow screen.
+
+The step shows the same plans as the Licence page under **Choose a plan**, as cards (Community, Community Registered and PRO, with what each includes), with one action per card:
+
+| Action | What it does |
+|---|---|
+| **Continue as Community** | Unlimited hosts and every core feature. Takes you to the dashboard. You can manage your licence at any time in **Settings › Licence**. |
+| **Register free** | Community Registered: unlocks CVE scanning and the macOS agent on 25 hosts for free. Patching stays free on unlimited hosts. Opens the PatchMon client portal, the same as **Register free** on the Licence page. |
+| **See prices** | PRO: prices, buying and PRO trials, in the client portal. PatchMon itself shows no prices. |
+
+If this server can't reach the licence service, PatchMon says so before **Register free** or **See prices** opens the portal, and tells you which address to allow for the licence and which for CVE scanning. When you come back from the portal and the licence installs, PatchMon takes you to the dashboard. If it can't be installed, you stay on the Licence page, which says why and offers **Try again**. If the licence can't be read when this step opens, the wizard goes straight to the dashboard.
 
 The first-time wizard is complete. The next time you open PatchMon, you'll see the normal login page.
 
@@ -2150,7 +2521,7 @@ docker compose logs -f server
 
 #### Browser says "CORS policy" after clicking Next
 
-Your `CORS_ORIGIN` doesn't match the URL in your browser's address bar. Fix it in `.env`, restart the `server` container, and reload the page. If users access PatchMon from more than one URL, comma-separate the values with no spaces, e.g. `CORS_ORIGIN=https://patchmon.example.com,https://patchmon.internal.lan`. See [Environment Variables Reference: `CORS_ORIGIN`](#section_2_server_configuration).
+Your `CORS_ORIGIN` doesn't match the URL in your browser's address bar. Fix it in `.env`, run `docker compose up -d server`, and reload the page. If users access PatchMon from more than one URL, comma-separate the values with no spaces, e.g. `CORS_ORIGIN=https://patchmon.example.com,https://patchmon.internal.lan`. See [Environment Variables Reference: `CORS_ORIGIN`](#2-server-configuration).
 
 ---
 
@@ -2178,7 +2549,7 @@ With the wizard complete, the usual next steps are:
 
 **Applies to: PatchMon 2.0+ (Go server)**
 
-This document is the authoritative reference for all environment variables supported by the PatchMon server. Configure these in your `.env` file, which Docker reads and passes into the `server` container via `env_file:`.
+This chapter lists the environment variables for a self-hosted PatchMon server. Configure these in your `.env` file, which Docker reads and passes into the `server` container via `env_file:`.
 
 Variables are loaded from `.env` in the working directory by default. To use a different file, set the `ENV_FILE` variable to the path you want the server to read at startup.
 
@@ -2187,10 +2558,12 @@ Variables are loaded from `.env` in the working directory by default. To use a d
 PatchMon resolves configuration in this order, highest to lowest priority:
 
 1. **Environment variable** (set in `.env` or in your container/Pod spec)
-2. **Database value** (set via the Settings UI; only for values marked _Editable in UI_ below)
+2. **Database value** (set in the web UI; only for the values you can edit in **Settings → Environment**)
 3. **Built-in default**
 
-This means: if a variable is set in `.env`, editing it in **Settings → Environment** has no effect until you remove the env value. The UI flags overridden values with a yellow "env" badge so you can tell at a glance why your change is being ignored. See Settings in the web UI for more on runtime tuning.
+This means: if a variable is set in `.env`, editing it in **Settings → Environment** has no effect until you remove the env value. For such a value the **Source** column shows `.env` and the **Action** column says **Set in .env**.
+
+After any change in `.env`, run `docker compose up -d server`. `docker compose restart` keeps the old values.
 
 ---
 
@@ -2206,13 +2579,15 @@ This means: if a variable is set in `.env`, editing it in **Settings → Environ
 8. [Logging and Profiling](#8-logging-and-profiling)
 9. [OIDC / SSO](#9-oidc--sso)
 10. [Compliance / SSG](#10-compliance--ssg)
-11. [RDP / Remote Access](#11-rdp--remote-access)
+11. [Remote Access](#11-remote-access)
 12. [Body Limits](#12-body-limits)
 13. [Timezone](#13-timezone)
 14. [Encryption Keys](#14-encryption-keys)
 15. [Agent Binary Overrides](#15-agent-binary-overrides)
 16. [Telemetry](#16-telemetry)
 17. [File Loading](#17-file-loading)
+18. [Licensing (PatchMon PRO)](#18-licensing-patchmon-pro)
+19. [AI Assistant Access (MCP)](#19-ai-assistant-access-mcp)
 
 ---
 
@@ -2225,14 +2600,18 @@ The server will refuse to start if either of these is missing or empty.
 | `DATABASE_URL` | _(none)_ | **Yes** | PostgreSQL connection string. |
 | `JWT_SECRET` | _(none)_ | **Yes** | Secret key used to sign JWT tokens. Must be a strong, randomly generated value. |
 
+Generate the secret first with `openssl rand -hex 64`, then paste the value it prints into `.env`. Commands are not run inside `.env`.
+
 **Examples:**
 
 ```bash
 DATABASE_URL="postgresql://patchmon_user:strongpassword@localhost:5432/patchmon_db"
-JWT_SECRET="$(openssl rand -hex 64)"
+JWT_SECRET=<paste the generated value>
 ```
 
 > Keep `JWT_SECRET` stable across restarts. Changing it invalidates all active sessions and forces every user to log in again.
+
+> If the database password contains characters with a special meaning in URLs (`@`, `:`, `/`, `?`, `#`, `%`, spaces), percent-encode them in `DATABASE_URL`: for example `p@ss/word` becomes `p%40ss%2Fword`. PatchMon still accepts an unescaped `@` in the password, but the other characters must be encoded. Passwords generated by `setup-env.sh` contain only hex characters and need no encoding.
 
 ---
 
@@ -2248,6 +2627,8 @@ General HTTP server and network settings.
 | `ENABLE_HSTS` | `false` | No | When `true`, the server adds an `HTTP Strict Transport Security` header to responses. Enable this only when PatchMon is served over HTTPS. |
 | `TRUST_PROXY` | `true` | No | When `true`, the server trusts `X-Forwarded-For` / `X-Forwarded-Proto` and related headers from a reverse proxy (Traefik, Caddy, nginx, NPM, etc.). Required for accurate client IP detection, correct rate limiting, and OIDC's HTTPS check when TLS is terminated at the proxy. Default is `true` because the officially supported deployment is Docker behind a reverse proxy; set to `false` explicitly only if PatchMon is exposed directly to the internet without a proxy. |
 | `TRUSTED_PROXY_RANGES` | (empty) | No | Comma-separated CIDRs or bare IPs of the reverse proxies in front of PatchMon, for example `10.0.0.0/8,172.16.0.0/12`. Used together with `TRUST_PROXY` to work out the real client IP from `X-Forwarded-For`, which drives rate limiting, login lockout, and audit logging. `X-Forwarded-For` is only read from a trusted peer: with this list empty, any loopback, private (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`), link-local or CGNAT (`100.64.0.0/10`) address; with it set, only the addresses listed, so include your own reverse proxy. A client connecting to PatchMon directly therefore cannot forge its own IP. Leave it empty when there is a single reverse proxy on the same host or private network, which is the usual setup: PatchMon then uses the address your proxy appended to the header, which a client cannot forge. Set it when your reverse proxy reaches PatchMon from a public IP address (PatchMon logs a warning naming that address when it ignores the header), or when proxies are chained (for example Cloudflare in front of Nginx Proxy Manager), listing the intermediate hops so the original client IP is resolved rather than your CDN's egress address. Configured via environment only, and shown read-only in the settings UI, because widening it would allow clients to spoof their own IP. |
+
+| `GOMEMLIMIT` | `256MiB` in the image | No | The size the server tries to keep its memory under. It is not a hard limit. If you raise it, for example to `512MiB`, keep it below the container's memory limit. |
 
 **Production example:**
 
@@ -2265,7 +2646,7 @@ TRUST_PROXY=true
 
 ### 3. Database Connection Pool
 
-These variables control how the server manages its PostgreSQL connection pool. The defaults work well for most deployments; adjust them if you are running a large number of monitored hosts or see connection timeout errors.
+These variables control how the server connects to PostgreSQL. The defaults suit most deployments. Adjust them if you monitor a large number of hosts.
 
 All timeout values are in seconds unless otherwise noted.
 
@@ -2274,23 +2655,14 @@ All timeout values are in seconds unless otherwise noted.
 | `PM_DB_CONN_MAX_ATTEMPTS` | `30` | No | How many times the server tries to connect to the database, and then to Redis, at startup before giving up. The database wait runs before migrations, so a server started before PostgreSQL is ready (for example after a host reboot) waits instead of exiting. Connection refused, DNS lookup failures, timeouts, "the database system is starting up" and "too many clients" are retried; a wrong password, a missing database, a certificate error or a Redis authentication or permission error stops the server at once. |
 | `PM_DB_CONN_WAIT_INTERVAL` | `2` | No | Seconds to wait between startup connection attempts, for both the database and Redis. |
 | `DB_CONNECTION_LIMIT` | `30` | No | Maximum number of concurrent database connections in the pool. |
-| `DB_POOL_TIMEOUT` | `20` | No | Seconds to wait for an available connection from the pool before returning a timeout error. |
 | `DB_CONNECT_TIMEOUT` | `10` | No | Seconds to wait when establishing a new individual connection to PostgreSQL. Also the limit for each startup connection attempt to the database and to Redis, so the startup wait can last up to `PM_DB_CONN_MAX_ATTEMPTS` × (`DB_CONNECT_TIMEOUT` + `PM_DB_CONN_WAIT_INTERVAL`) seconds when the address drops packets. |
-| `DB_IDLE_TIMEOUT` | `300` | No | Seconds an idle connection is kept open before being closed and removed from the pool. |
-| `DB_MAX_LIFETIME` | `1800` | No | Maximum lifetime in seconds of any connection in the pool, regardless of activity. Connections are recycled after this time to prevent stale connections. |
-| `DB_TRANSACTION_MAX_WAIT` | `10000` | No | Milliseconds to wait for a transaction to acquire a database lock before giving up. |
-| `DB_TRANSACTION_TIMEOUT` | `30000` | No | Milliseconds allowed for a standard database transaction to complete. |
-| `DB_TRANSACTION_LONG_TIMEOUT` | `60000` | No | Milliseconds allowed for long-running operations (for example, bulk package imports or compliance scans). Increase this if those operations are timing out. |
+| `DB_TRANSACTION_LONG_TIMEOUT` | `60000` | No | Milliseconds allowed for long-running operations (for example, bulk package imports or compliance scans). Increase this if those operations are timing out. Set it in `.env`: the server does not use the value entered in **Settings → Environment**. |
 
 **Sizing guidance:**
 
-| Deployment size | `DB_CONNECTION_LIMIT` |
-|---|---|
-| Small (1–10 hosts) | `15` |
-| Medium (10–50 hosts) | `30` (default) |
-| Large (50+ hosts) | `50` or higher |
+The default of 30 suits up to about 50 hosts. Above that, the server logs `database connection pool may be undersized for current host count` at startup with a recommended value, about 1.5 connections per host. Postgres allows 100 connections by default, so raise `max_connections` in Postgres before you set a limit near or above that.
 
-If you see `connection pool exhausted` errors in the server logs, increase `DB_CONNECTION_LIMIT` in increments of 10 and monitor until the errors stop.
+Background jobs share this limit with the pages and the agents. The server runs up to 20 jobs at once: 10 for work that must start on time, such as patch runs, reboots, policy schedules and host status, and 10 for slower work, such as compliance, scheduled reports, notifications and CVE scans. Each job uses one connection most of the time, so on a busy server keep the limit well above 20.
 
 ---
 
@@ -2312,7 +2684,11 @@ Lockout is applied per combination of client IP address and the username that wa
 
 Because the counter is per username, a lockout does not stop an attacker who tries a different username each time. The protection against that is the auth rate limit (`AUTH_RATE_LIMIT_MAX` and `AUTH_RATE_LIMIT_WINDOW_MS`), which is applied per client IP address across all sign-in attempts.
 
-Usernames are matched case-insensitively, and the lockout counter follows the same rule, so `admin` and `Admin` are one account with one shared allowance rather than two.
+Usernames are matched case-insensitively, and the lockout counter follows the same rule, so `admin` and `Admin` are one account with one shared allowance rather than two. The name is counted as typed, so a username and its email address are counted separately.
+
+An attempt is counted before its password is checked and given back if the password could not be checked. Requests sent at the same time therefore share one allowance, and an attempt whose connection is dropped while the password is being checked still counts. When as many checks are running as there are attempts left, further requests are answered `429` straight away. A right password clears the count. Confirming an SSO sign-in with a password uses the same allowance.
+
+The password that confirms an action while signed in (changing your password, linking Discord, generating new backup codes, turning off two-factor authentication, resetting another user's two-factor authentication) has its own allowance, with the same limit and duration, counted per user. Using it up does not stop that user from signing in. A right password clears it, and so does an administrator who resets the user's password; ending sessions or signing in again does not. An account without a password confirms new backup codes with a two-factor code; wrong codes there have an allowance of their own as well, with the limits of `MAX_TFA_ATTEMPTS`.
 
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
@@ -2348,19 +2724,18 @@ These settings apply only to users who have TFA enabled on their accounts.
 | `MAX_TFA_ATTEMPTS` | `5` | No | Number of consecutive failed TFA code entries before the account is temporarily locked. |
 | `TFA_LOCKOUT_DURATION_MINUTES` | `30` | No | How long (in minutes) a TFA lockout lasts. |
 | `TFA_REMEMBER_ME_EXPIRES_IN` | `30d` | No | How long a "remember this device" TFA exemption is valid. Accepts duration strings such as `7d`, `30d`, `90d`. |
-| `TFA_MAX_REMEMBER_SESSIONS` | `5` | No | Maximum number of remembered devices per user. When the limit is reached, the oldest remembered session is removed. |
 
 #### User Defaults
 
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
-| `DEFAULT_USER_ROLE` | `user` | No | Role assigned to newly created users. Accepted values: `user`, `admin`, `readonly`. This does not affect existing users. |
+| `DEFAULT_USER_ROLE` | `user` | No | Has no effect on an installed server: the role chosen as **Default role for new users** in **Settings → Users** is used. Change it there. |
 
 ---
 
 ### 5. Redis Configuration
 
-Redis is used for background job queues (asynq), bootstrap tokens, and TFA lockout state. A running Redis instance is required.
+Redis is used for background job queues (asynq), rate limits, bootstrap tokens, and login and TFA lockout state. A running Redis instance is required.
 
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
@@ -2374,6 +2749,7 @@ Redis is used for background job queues (asynq), bootstrap tokens, and TFA locko
 | `REDIS_TLS_CA` | _(none)_ | No | Path to a custom CA certificate file for verifying the Redis TLS connection. Only used when `REDIS_TLS=true`. |
 | `REDIS_CONNECT_TIMEOUT_MS` | `60000` | No | Milliseconds to wait when establishing a new connection to Redis before timing out. |
 | `REDIS_COMMAND_TIMEOUT_MS` | `60000` | No | Milliseconds to wait for a Redis command to complete before timing out. |
+| `POD_ID` | The container's host name | No | Name under which this server records its agent connections in Redis. If several PatchMon servers share one Redis, give each a different value. |
 
 **Required Redis permissions when using ACLs:**
 
@@ -2382,10 +2758,10 @@ If you set `REDIS_USER` and restrict that user with an ACL command allowlist, th
 Grant at least:
 
 ```
-ACL SETUSER patchmon on >yourpassword ~* +@read +@write +@keyspace +eval +evalsha +script
+ACL SETUSER patchmon on >yourpassword ~* &* +@all -@admin
 ```
 
-Without `+eval` and `+evalsha`, rate limiting fails. Sign-in and password endpoints deliberately fail closed when the rate limiter is unavailable, so the visible symptom is `503 Service temporarily unavailable` on login rather than a rate limiting warning. If you see that after tightening an ACL, check these permissions first.
+The server also needs connection, publish/subscribe and transaction commands. If `PING` is refused, the server does not start. Without `EVAL` and `EVALSHA`, rate limiting fails. Sign-in and password endpoints deliberately fail closed when the rate limiter is unavailable, so the visible symptom is `503 Service temporarily unavailable` on login rather than a rate limiting warning. If you see that after tightening an ACL, check these permissions first.
 
 Redis users with no ACL restrictions, and deployments using `REDIS_PASSWORD` alone, need no change.
 
@@ -2399,7 +2775,7 @@ openssl rand -hex 32
 
 ### 6. Rate Limiting
 
-Rate limits protect the API from abuse. Limits are applied per IP address, split across three endpoint categories. All window values are in milliseconds.
+Rate limits protect the API from abuse. Limits are applied per IP address, split across four endpoint categories. All window values are in milliseconds.
 
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
@@ -2409,8 +2785,12 @@ Rate limits protect the API from abuse. Limits are applied per IP address, split
 | `AUTH_RATE_LIMIT_MAX` | `500` | No | Maximum requests per window for authentication endpoints. |
 | `AGENT_RATE_LIMIT_WINDOW_MS` | `60000` | No | Time window for agent check-in, reporting and auto-enrolment endpoints (default: 1 minute). |
 | `AGENT_RATE_LIMIT_MAX` | `1000` | No | Maximum requests per window for agent endpoints. Increase this if you have a large number of agents checking in frequently. |
-| `PASSWORD_RATE_LIMIT_WINDOW_MS` | `900000` | No | Time window for password change and reset operations (default: 15 minutes). |
-| `PASSWORD_RATE_LIMIT_MAX` | `5` | No | Maximum password change attempts per window. Kept deliberately low to limit brute-force attacks on password reset flows. |
+| `PASSWORD_RATE_LIMIT_WINDOW_MS` | `900000` | No | Time window for changing a password, linking Discord, turning off two-factor authentication and generating new backup codes (default: 15 minutes). |
+| `PASSWORD_RATE_LIMIT_MAX` | `5` | No | Maximum attempts at these per window and client IP address, all counted together. Kept deliberately low to limit brute-force attacks on password reset flows. |
+
+Credentials of the Integration API have fixed limits for each credential, which these variables do not change: 3,000 `GET` requests a minute, of which 60 large ones, and 60 other requests a minute. Failed sign-ins are limited to 60 in 5 minutes for one key from one address, and to 300 from one address. Without Redis, requests of these credentials that change something are answered with `503`, and reads go on. See [Rate Limits](https://patchmon.net/docs/patchmon-api-integrations-guide#integration-api-rate-limits) in the API & Integrations Guide.
+
+The AI assistant sign-in endpoints have their own limit, `MCP_OAUTH_RATE_LIMIT_WINDOW_MS` and `MCP_OAUTH_RATE_LIMIT_MAX`, listed under [AI Assistant Access (MCP)](#19-ai-assistant-access-mcp).
 
 **Quick reference: window conversions**
 
@@ -2477,19 +2857,28 @@ The `reason` field distinguishes the failure:
 | `invalid_password` | The account exists and the password was wrong |
 | `account_disabled` | The correct password was given for a deactivated account. A wrong password for a deactivated account is logged as `invalid_password` |
 | `no_password_set` | The account has no local password, typically SSO-only |
-| `locked_out` | Refused on arrival because a lockout from earlier attempts is still in force |
+| `locked_out` | Refused on arrival because a lockout from earlier attempts is still in force, or because the attempts being checked at that moment are all that were left |
 | `busy` | Too many sign-ins were already being checked; the attempt waited about 5 seconds for a slot and was answered `503 Too many sign-in attempts, try again shortly`. It does not count towards the lockout |
 | `missing_credentials` | The request omitted the username or the password |
 | `username_too_long` | The submitted username exceeded 254 characters and was rejected before any lookup |
 | `malformed_request` | The request body was not valid JSON |
-| `local_auth_disabled` | A password sign-in or two-factor step was attempted while password sign-in is disabled |
-| `invalid_tfa_code` | The password was accepted but the two-factor code was wrong |
+| `local_auth_disabled` | A password sign-in or two-factor step was attempted while password sign-in is disabled, or the two-factor step of a Discord sign-in was attempted while the SSO provider is unreachable |
+| `invalid_tfa_code` | The password, Discord or client portal sign-in was accepted but the two-factor code was wrong |
+| `own_password_invalid` | A signed-in user confirmed an action, such as changing their password or linking Discord, with a wrong password |
 | `tfa_locked_out` | Refused on arrival because a two-factor lockout from earlier wrong codes is still in force |
 | `tfa_token_malformed` | The submitted two-factor code was not six alphanumeric characters |
-| `tfa_ticket_invalid` | The two-factor step was reached without a valid, unexpired ticket from the password step |
+| `tfa_ticket_invalid` | The two-factor step was reached without a valid, unexpired ticket from the password, Discord or client portal step |
 | `tfa_user_ineligible` | The ticket resolved to an account that is inactive or has no two-factor enrolled |
+| `tfa_ticket_outdated` | The account changed (for example its password) between the first step and the two-factor code, so the sign-in must start again |
+| `sign_in_changed` | The account changed while a correct sign-in was being completed, so no session was created |
+| `sso_fallback_not_superadmin` | A password sign-in while the SSO provider is unreachable, by an account that is not a `superadmin` |
+| `sso_fallback_tfa_required` | The same, by a `superadmin` without two-factor authentication |
+| `sso_link_invalid_password`, `sso_link_invalid_tfa_code`, `sso_link_locked_out`, `sso_link_tfa_locked_out`, `sso_link_account_disabled` | Connecting an SSO sign-in to an existing account was refused, for the reason in the name |
+| `sso_link_sub_taken` | The SSO identity is already connected to another PatchMon account |
+| `discord_link_invalid_tfa_code` | A wrong two-factor code while linking Discord |
 
-The client never sees these reasons. An unknown username, an SSO-only account, a wrong password and a deactivated account all return the same `Invalid credentials` message and are designed to take about the same time to answer, so the response does not reveal which accounts exist. The exception is an account whose password was stored by an older PatchMon release with a cheaper hash: it answers faster until that user next signs in successfully, when PatchMon upgrades the stored hash automatically. Only a caller who supplies the correct password for a deactivated account is told `Account is disabled`.
+
+The client never sees these reasons. An unknown username, an SSO-only account, a wrong password and a deactivated account all return the same `Invalid credentials` message and are designed to take about the same time to answer, so the response does not reveal which accounts exist. PatchMon upgrades the stored hash of an older password automatically at the next successful sign-in. Only a caller who supplies the correct password for a deactivated account is told `Account is disabled`.
 
 A failed lookup caused by the database being unreachable is **not** reported as `user_not_found`. It is logged separately at `error` level as `auth login lookup failed`, and it does not consume a lockout attempt, so a database problem cannot lock out the people retrying a correct password.
 
@@ -2518,8 +2907,8 @@ OpenID Connect configuration for Single Sign-On. When `OIDC_ENABLED=true`, the f
 | `OIDC_CLIENT_ID` | _(none)_ | If OIDC enabled | The client ID registered in your identity provider. |
 | `OIDC_CLIENT_SECRET` | _(none)_ | If OIDC enabled | The client secret from your identity provider. |
 | `OIDC_REDIRECT_URI` | _(none)_ | If OIDC enabled | The callback URL registered in your identity provider. Must be: `https://your-patchmon-url/api/v1/auth/oidc/callback` |
-| `OIDC_SCOPES` | `openid email profile groups` | No | Space-separated list of OAuth scopes to request. The `groups` scope is required for group-to-role mapping to work. |
-| `OIDC_ENFORCE_HTTPS` | `true` | No | When `true` (the default), the server rejects OIDC configurations using a non-HTTPS issuer URL. Set to `false` only in a local development environment with a non-TLS identity provider. |
+| `OIDC_SCOPES` | `openid email profile groups` | No | Space-separated list of OAuth scopes to request. The `groups` scope is required for group-to-role mapping to work. Changing the scopes in **Settings → OIDC / SSO** needs the **Manage Superusers** permission. |
+| `OIDC_ENFORCE_HTTPS` | `true` | No | When `true` (the default) and `APP_ENV` is `production`, SSO sign-in is refused with 403 `HTTPS required for authentication` unless the browser reached PatchMon over HTTPS. Behind a proxy this needs `X-Forwarded-Proto: https` and `TRUST_PROXY=true`. The issuer URL itself is not checked. Set to `false` only for local development. |
 | `OIDC_TRUST_UNVERIFIED_EMAIL` | `false` | No | When `true`, PatchMon links and creates accounts even if the identity provider does not confirm the email address is verified. This reduces account-takeover protection, so only enable it if your provider cannot assert verification. See [The verified email requirement](#the-verified-email-requirement). Also settable in **Settings > OIDC**, but only when OIDC itself is configured in the UI rather than through environment variables. |
 
 #### User Provisioning
@@ -2556,7 +2945,12 @@ Map groups from your identity provider directly to PatchMon roles. Set `OIDC_SYN
 | `OIDC_READONLY_GROUP` | _(none)_ | No | Name of the IdP group whose members are granted the `readonly` role. |
 | `OIDC_USER_GROUP` | _(none)_ | No | Name of the IdP group whose members are granted the standard `user` role. |
 
-> **Who can change SSO trust settings in the UI:** in **Settings → OIDC / SSO** (and with **Import from .env**), turning SSO on or off, or changing the issuer URL, client ID, client secret, redirect URI, **Disable local authentication**, **Superadmin password login if SSO is down**, **Auto-create users**, **Trust unverified email**, **Sync roles**, the default role or any role mapping row, needs the `can_manage_superusers` permission, which by default only `superadmin` holds. Whoever controls these settings controls who can sign in as whom, so `can_manage_settings` alone is not enough. On top of that, a role mapping or default role can only be set to a role the editor is allowed to grant: only a `superadmin` can choose `admin` or `superadmin`. The button text, scopes and **Enforce HTTPS** stay editable with `can_manage_settings`, and the environment variables themselves are not affected. The role rule also applies to **Default Role for New Users** under **Settings → Users**.
+> **Who can change SSO trust settings in the UI:** in **Settings → OIDC / SSO** (and with **Load from .env**), turning SSO on or off, or changing the issuer URL, client ID, client secret, redirect URI, the scopes, **Disable local authentication**, **Superadmin password login if SSO is down**, **Auto-create users**, **Trust unverified email**, **Sync roles**, the default role or any role mapping row, needs the `can_manage_superusers` permission, which by default only `superadmin` holds. Whoever controls these settings controls who can sign in as whom, so `can_manage_settings` alone is not enough. On top of that, a role mapping or default role can only be set to a role the editor is allowed to grant: only a `superadmin` can choose `admin` or `superadmin`. The button text and **Enforce HTTPS** stay editable with `can_manage_settings`, and the environment variables themselves are not affected. The role rule also applies to **Default role for new users** in **Settings → Users**.
+
+**Clearing a role mapping row.** Empty the field in the Role Mapping table and click **Apply**. It needs the same permission as setting it. With **Sync roles** on, this is what happens at the next SSO sign-in:
+
+- **Superadmin group:** people who are `superadmin` now keep that role, even if they leave the group at your identity provider, because SSO no longer manages it. Change their role in **Settings → Users** if they should not keep it: the change applies at once, and their next SSO sign-in then sets their role from their groups, or to the default role if no group matches. Group members who are not `superadmin` yet no longer become one: they get the role of their next matching group, or the default role.
+- **Any other group:** its members get the role of their next matching group, or the default role. The last active administrator keeps their role.
 
 **Example: Authentik**
 
@@ -2589,6 +2983,16 @@ OIDC_DEFAULT_ROLE=user
 OIDC_BUTTON_TEXT=Login with Keycloak
 ```
 
+#### Client Portal Sign-in (PatchMon Cloud)
+
+These three variables let PatchMon Cloud instances accept **Continue with your PatchMon account** sign-ins from the PatchMon client portal. They have no effect on a self-hosted server: leave them unset. If any one of them is set, all three must be set and valid, or the server will not start. They exclude `OIDC_DISABLE_LOCAL_AUTH=true`: with both, the server does not start either. They are read from the environment only, at startup. See [Signing in with your PatchMon account](#signing-in-with-your-patchmon-account).
+
+| Variable | Default | Required | Description |
+|----------|---------|----------|-------------|
+| `PORTAL_HANDOFF_PUBLIC_KEYS` | _(none)_ | No | The client portal's public signing keys, as `keyid=key`, comma-separated. Each key is the base64 encoding of a 32-byte Ed25519 public key. List two while a key is being replaced. |
+| `PORTAL_HANDOFF_ISSUER` | _(none)_ | No | The issuer name the client portal puts in every sign-in it signs. Must match exactly. |
+| `PORTAL_HANDOFF_URL` | _(none)_ | No | The client portal address PatchMon sends the browser to. Must be an `https` URL with no user name, password or `#` fragment, and must not already contain `ctx` or `state` query parameters, which PatchMon adds. Its address also sets where the portal buttons on **Settings > Licence**, **Billing** and **Support** point; without it, they open https://portal.patchmon.net. |
+
 ---
 
 ### 10. Compliance / SSG
@@ -2597,19 +3001,25 @@ Settings for SCAP Security Guide content used by the compliance scanning feature
 
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
-| `SSG_CONTENT_DIR` | `./ssg-content` | No | Path to the directory holding SCAP Security Guide datastream files (`ssg-*-ds.xml`), which agents download from. The official image already contains this content at `/app/ssg-content` and sets this variable for you, so leave it alone unless you are deliberately supplying your own content. If you do supply your own, put the `ssg-*-ds.xml` datastreams in the directory and the server works out which SCAP Security Guide release they belong to by reading them, so no separate version file is needed. This relies on the datastreams declaring a release in the form `0.1.81`, which official ComplianceAsCode releases do. If you build your own content, or use a vendor build whose release is labelled some other way, add a `.ssg-version` file to the directory containing just that version string. Compliance Settings tells you if the release could not be determined, and until it is resolved, hosts cannot update their content. **Do not mount an empty volume at this path.** Doing so hides the bundled content and leaves every host in your fleet unable to update its compliance content. |
+| `SSG_CONTENT_DIR` | `./ssg-content` | No | Path to the directory holding SCAP Security Guide datastream files (`ssg-*-ds.xml`), which agents download from. The official image already contains this content at `/app/ssg-content` and sets this variable for you, so leave it alone unless you are deliberately supplying your own content. If you do supply your own, put the `ssg-*-ds.xml` datastreams in the directory and the server works out which SCAP Security Guide release they belong to by reading them, so no separate version file is needed. This relies on the datastreams declaring a release in the form `0.1.81`, which official ComplianceAsCode releases do. If you build your own content, or use a vendor build whose release is labelled some other way, add a `.ssg-version` file to the directory containing just that version string. The **OpenSCAP content** line on the Compliance page tells you if the release could not be determined, and until it is resolved, hosts cannot update their content. Hosts fetch content by release: the server sends content only to hosts that report an older release than its own, and a host skips the download when it already has that release, so replacing a datastream in this directory without changing the release does not reach hosts that already synced that release. **Do not mount an empty volume at this path.** Doing so hides the bundled content and leaves every host in your fleet unable to update its compliance content. |
 
 ---
 
-### 11. RDP / Remote Access
-
-Configuration for the Guacamole daemon (`guacd`) that powers in-browser RDP sessions.
+### Outbound Connections
 
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
-| `GUACD_PATH` | _(none)_ | No | Absolute path to the `guacd` binary. When empty, the server locates `guacd` using the system `PATH`. Set this if `guacd` is installed in a non-standard location. |
-| `GUACD_ADDRESS` | `127.0.0.1:4822` | No | Address the server uses to connect to `guacd`. It must be a loopback address: `guacd` has to run on the same host as the server, or in the same network namespace (the Docker Compose `guacd` service uses `network_mode: "service:server"`; on Kubernetes it is a container in the server pod), because the server hands `guacd` a per-session port on `127.0.0.1`. Change only the port if `guacd` listens on a non-default one. With any other host, the server logs a warning at startup and RDP sessions fail. When the address is a loopback address and a `guacd` binary is found, the server starts `guacd` itself. |
-| `PATCHMON_SSH_KNOWN_HOSTS` | _(working directory)_ | No | Path to the PatchMon-managed SSH `known_hosts` file used to verify host keys for the Web SSH Terminal in Direct mode. Host keys are pinned on first use and a changed key is then rejected. When empty, the file lives under the server's working directory (or the OS temp directory), which is not on a persistent volume in the stock image, so pinned keys reset on container recreation. Point this at a path on a mounted volume to keep pinned keys across upgrades. |
+| `OUTBOUND_BLOCK_PRIVATE_ADDRESSES` | `false` | No | Set to `true` to refuse connections from the PatchMon server to private, carrier-grade NAT and other non-public addresses when the destination comes from settings or host data: webhooks, ntfy, email, OIDC providers and the Web SSH Terminal in Direct mode. The address is checked when the connection opens, after DNS. Leave it off if your mail server, chat server, identity provider or hosts are on a private network. Proxy mode terminals are not affected. An outbound HTTP proxy (`HTTPS_PROXY`) on a private address is refused too. With a proxy set, PatchMon checks each destination before the request, but the proxy looks the name up again and makes the connection, so block private addresses on the proxy as well. Loopback, link-local and cloud metadata addresses are always refused for webhooks, ntfy and email, except that a mail relay on the PatchMon server itself is allowed on ports 25, 465, 587 and 2525 while this setting is off. OIDC providers and Direct mode SSH may use loopback, but not link-local or cloud metadata addresses. Read from the environment only, at startup. A value that is not true or false counts as `true`. |
+
+---
+
+### 11. Remote Access
+
+Configuration for the in-browser SSH terminal.
+
+| Variable | Default | Required | Description |
+|----------|---------|----------|-------------|
+| `PATCHMON_SSH_KNOWN_HOSTS` | _(working directory)_ | No | Path to the PatchMon-managed SSH `known_hosts` file used to verify host keys for the Web SSH Terminal in Direct mode. Host keys are pinned on first use, by host ID and port, and a changed key is then rejected. Pins saved by address in an earlier release are carried over once after the upgrade; their old lines stay in the file. When empty, the file lives under the server's working directory (or the OS temp directory), which is not on a persistent volume in the stock image, so pinned keys reset on container recreation. Point this at a path on a mounted volume to keep pinned keys across upgrades. |
 
 ---
 
@@ -2617,7 +3027,8 @@ Configuration for the Guacamole daemon (`guacd`) that powers in-browser RDP sess
 
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
-| `PATCH_RUN_STALL_TIMEOUT_MIN` | `30` | No | Minutes a patch run can stay in `running` state before the periodic cleanup (every 10 minutes) marks it as `timed_out`. Minimum `5`; values below 5 are clamped at startup with a warning. Also editable via Settings → Environment in the web UI; the env var still wins if set. Changes made in the UI take effect on the next cleanup sweep without a restart. The same sweep also times out runs that were never dispatched within 24 hours of becoming due; that window is fixed. |
+| `PATCH_RUN_STALL_TIMEOUT_MIN` | `30` | No | Minutes a patch run can stay in `running` state with no progress from the agent before the periodic cleanup (every 10 minutes) marks it as `timed_out`. Agents from 2.2.0 report every two minutes while a run is working, so this only catches runs whose agent has stopped reporting; the agent itself fails a run whose package manager prints nothing for 30 minutes, or that lasts 6 hours. Minimum `5`; values below 5 are clamped at startup with a warning. Also editable via Settings → Environment in the web UI; the env var still wins if set. Changes made in the UI take effect on the next cleanup sweep without a restart. The same sweep also times out runs that were never dispatched within 24 hours of becoming due, or within 72 hours for a run that waits for others in its batch. These windows are fixed. |
+| `REBOOTS_ENABLED` | `true` | No | Set to `false` (or `0`, `no`, `off`) to stop PatchMon sending any reboot: manual and bulk reboots, reboots after a patch run and reboots from host policies. It can only block: `false` here wins over `true` in Settings > Environment, and `false` there wins over `true` here. A reboot already sent to an agent is not recalled. Takes effect without a restart. |
 
 ### Reporting
 
@@ -2666,7 +3077,7 @@ TZ=Asia/Tokyo
 
 ### 14. Encryption Keys
 
-PatchMon encrypts sensitive values at rest: AI provider credentials, bootstrap enrolment tokens, OIDC client secrets, notification destination secrets. The encryption key is resolved from the first non-empty value in this list:
+PatchMon encrypts sensitive values at rest: AI provider credentials, bootstrap enrolment tokens, OIDC and Discord client secrets, notification destination secrets. The encryption key is resolved from the first non-empty value in this list:
 
 1. `AI_ENCRYPTION_KEY`
 2. `SESSION_SECRET`
@@ -2674,9 +3085,11 @@ PatchMon encrypts sensitive values at rest: AI provider credentials, bootstrap e
 
 If you rotate this value, every encrypted secret in the database becomes unreadable. Set it once at install time and treat it with the same care as `JWT_SECRET`.
 
+Secrets are only ever stored encrypted. The server does not start without a key, and if encryption fails, saving a secret setting fails and nothing is written.
+
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
-| `AI_ENCRYPTION_KEY` | _(none)_ | Recommended | 32+ byte random secret used to encrypt AI provider keys, bootstrap tokens, OIDC client secrets, and notification destination credentials. Configure via `.env` only (not editable from the Settings UI). |
+| `AI_ENCRYPTION_KEY` | _(none)_ | Recommended | 32+ byte random secret used to encrypt AI provider keys, bootstrap tokens, OIDC and Discord client secrets, and notification destination credentials. Configure via `.env` only (not editable from the Settings UI). |
 | `SESSION_SECRET` | _(none)_ | No | Fallback encryption key used if `AI_ENCRYPTION_KEY` is not set. Exists for backward compatibility with early 1.x installs; prefer `AI_ENCRYPTION_KEY` for new deployments. |
 
 **Generating a secure value:**
@@ -2687,28 +3100,32 @@ openssl rand -hex 32
 
 > If neither `AI_ENCRYPTION_KEY` nor `SESSION_SECRET` is set, the server derives an encryption key from `DATABASE_URL`. This works but means your encryption key is only as strong as your database connection string. Any change to the DB host, port, or password rotates the encryption key and invalidates every encrypted value. Always set `AI_ENCRYPTION_KEY` explicitly in production.
 
+> The server logs a `weak encryption key` warning at start-up, to standard error as well as the log, when `AI_ENCRYPTION_KEY` is set to only spaces or is shorter than 32 characters, when the key comes from a `SESSION_SECRET` shorter than 32 characters, or when it is derived from `DATABASE_URL`. An empty `AI_ENCRYPTION_KEY=` counts as unset. The server keeps using the key, so secrets already stored with it stay readable. Changing the key makes those secrets unreadable, so re-enter them after you replace it.
+
+> If the key changes, stored SSO client secrets can no longer be read, so PatchMon treats SSO as not configured and password sign-in works again, even with **Disable local auth** on. See [SSO stops working after the encryption key changes](#sso-after-encryption-key-change) to restore it.
+
 ---
 
 ### 15. Agent Binary Overrides
 
-Advanced deployments that want to replace the bundled agent binaries (for example, to ship a custom build or host binaries on a different volume) can override the directory the install script serves from. Normally you should leave these unset. The server embeds all supported agent binaries in the image at build time.
+Advanced deployments that want to replace the bundled agent binaries (for example, to ship a custom build or host binaries on a different volume) can override the directory the server takes them from. Normally you should leave these unset. The image already contains all supported agent binaries.
 
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
 | `AGENT_BINARIES_DIR` | _(none)_ | No | Absolute path to a directory containing replacement agent binaries (e.g. `patchmon-agent-linux-amd64`). Takes precedence over `AGENTS_DIR` when both are set. |
-| `AGENTS_DIR` | _(none)_ | No | Alternative name for `AGENT_BINARIES_DIR`. Kept for compatibility with installs that set this variable before 2.0. |
+| `AGENTS_DIR` | `/app/agents` in the image | No | Directory the agent binaries are served from. Install and remove scripts in this directory replace the built-in ones. |
 
-When both are empty, the server serves binaries from the `static/` path embedded in its binary.
+When both are empty, the server uses a folder named `agents` in its working directory. Agents from 2.2.0 install an update only with a valid PatchMon release signature (`<binary>.sig` next to the binary, or the one the published server carries for the agents of its own release), so a custom build cannot be delivered as an automatic update.
 
 ---
 
 ### 16. Telemetry
 
-PatchMon can send anonymous usage heartbeats (version, host count, rough OS distribution) to the upstream metrics endpoint once a day. This is fully opt-in. See Metrics and telemetry for what is sent and the **Settings → Metrics** page to toggle it.
+PatchMon can send usage heartbeats (server version, number of hosts and a random instance ID) to the upstream metrics endpoint once a day. This is on by default; switch it off in **Settings → Metrics**. See Metrics and telemetry for what is sent.
 
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
-| `METRICS_API_URL` | _(none)_ | No | Override the upstream metrics endpoint. Leave empty to send to the default PatchMon telemetry service. Set to an internal URL to collect telemetry privately. |
+| `METRICS_API_URL` | _(none)_ | No | Override the upstream metrics endpoint. Leave empty to send to the default PatchMon telemetry service. Set to an internal URL to collect telemetry privately. This is a base address: the server adds `/metrics/submit` to it. |
 
 ---
 
@@ -2718,6 +3135,236 @@ PatchMon can send anonymous usage heartbeats (version, host count, rough OS dist
 |----------|---------|----------|-------------|
 | `ENV_FILE` | `.env` | No | Path to the `.env` file the server reads at startup. If the file does not exist at the given path, startup continues silently and only actual process environment variables are used. |
 | `FRONTEND_URL` | _(none)_ | No | Optional alias used by OIDC when computing `OIDC_POST_LOGOUT_URI`. If set and `OIDC_POST_LOGOUT_URI` is not set, the post-logout redirect defaults to `<FRONTEND_URL>/login`. Otherwise the server falls back to `<CORS_ORIGIN>/login`. Most deployments can ignore this; set `CORS_ORIGIN` correctly and it's not needed. |
+
+---
+
+### 18. Licensing (PatchMon PRO)
+
+**Applies to: PatchMon PRO 2.2.0+**
+
+Without a licence, PatchMon runs as **Community**: every core feature (monitoring, patching, compliance, Docker, the SSH terminal, alerts, custom roles, branding and the rest) with no host limit. A licence adds the PRO modules it includes: the macOS agent and CVE scanning. You manage the licence in **Settings → Licence**; see the Admin Guide, *Settings in the Web UI*, *Licence*.
+
+These variables are read from the environment only. They are not shown or editable in **Settings → Environment**, and a change takes effect after `docker compose up -d server`.
+
+| Variable | Default | Required | Description |
+|----------|---------|----------|-------------|
+| `PATCHMON_LICENSE_SERVER_URL` | `https://license.verify.patchmon.cloud` | No | Base URL of the PatchMon licence service, used for online activation, renewal, release and trials. It must be an `https://` URL; any other value turns online licensing off, and the Licence page then says that the address can't be used. |
+| `PATCHMON_LICENSE_ONLINE` | _(on)_ | No | Set to `off` (any other value leaves it on) to stop the server contacting the licence service. Online activation, renewal and trials are then unavailable. An offline licence file keeps working. |
+| `PATCHMON_LICENSE_FILE` | _(none)_ | No | Path to an offline licence file (`.pmlic`) inside the container. The server loads it at startup and checks it every 15 minutes, loading it again when the file's modification time changes. The file must be at most 16 KiB. While this is set, the licence cannot be changed from **Settings → Licence**. A file that does not hold a licence this server accepts is ignored with a warning in the server log. |
+| `PATCHMON_LICENSE_UPGRADE_URL` | _(none)_ | No | Link returned as `upgrade_url` in the HTTP 402 response when a request needs a module the licence does not include, or when a PatchMon Cloud plan does not include connecting your own identity provider. The read-only hosts banner links to it when set. |
+| `PATCHMON_LICENSE_READ_ONLY_REMOVAL` | _(off)_ | No | Set to `on` (any other value leaves it off) to delete hosts that have stayed read-only for the removal period. This deletes the host and all its data and cannot be undone. Each removal is logged at warning level and written to the audit log as `license.read_only_host_removed`. |
+| `PATCHMON_LICENSE_READ_ONLY_REMOVAL_DAYS` | `30` | No | Days a host stays read-only before it is removed, 1 to 3650. Used only while removal is on. |
+| `PATCHMON_LICENSE_READ_ONLY_WARNING_DAYS` | `7` | No | Days before removal at which the warning date reported to the licence service falls, 0 up to the removal period. PatchMon itself sends no warning email. |
+| `PATCHMON_FLEET_JOIN` | _(none)_ | No | One-time join code (`pmjoin1_...`) from your IT provider. The server uses it once, after it starts, to join the provider's fleet. It does nothing on a server that is in a fleet already or has used the code, and is ignored when `REGISTRY_DATABASE_URL` is set. See [Joining your IT provider's fleet](#fleet-join-code). |
+
+#### Hosts over the limit
+
+A self-hosted install has no host limit: a licence, trial or paid, never refuses hosts or makes them read-only, whatever host number it carries. Only PRO module limits can refuse anything: the shared allowance of hosts including Macs (a host counts once if it is a Mac, CVE-scanned, or both) refuses new Macs and skips CVE scanning for extra hosts once used, and never touches other hosts. Read-only hosts apply to PatchMon Cloud only: when a Cloud plan's host limit is lower than the number of working hosts, the most recently enrolled hosts above the limit become read-only. They stay visible with their last data, but the server accepts nothing from their agents and runs nothing on them, and they return to service when the limit is raised or working hosts are deleted. See the Admin Guide, *Licence*, *Read-only hosts*. Hosts left read-only on a self-hosted install by an earlier version return to service at the next check.
+
+A refused agent is answered with HTTP 402, a `Retry-After` header and `retry_after_seconds` in the body (6 hours), and from this release the agent waits that long before it contacts the server again. Repeat calls inside an hour are answered from Redis without reading the database.
+
+Removal runs with the licence check every 15 minutes. Each online licence renewal reports the number of read-only hosts to the licence service and, while removal is on, the dates of the first warning and the first removal.
+
+#### Online or offline
+
+- **Online.** In **Settings → Licence**, click **Apply licence**, enter your licence key (`PMK1-...`) on the **Licence key** tab and click **Activate**. The server needs outbound HTTPS to the licence service (`license.verify.patchmon.cloud`, port 443, unless you changed `PATCHMON_LICENSE_SERVER_URL`), and renews the licence in the background. If the server can't reach it, PatchMon says so before it sends you to the portal; see *Getting a licence from the portal* in the Admin Guide, under *Licence*. Removing the licence from the page releases it so you can activate the same key on another server.
+- **Offline.** In **Settings → Licence → Apply licence → Offline file**, click **Download licence request**, upload that file in the PatchMon portal or send it to us, and upload the signed licence file (`.pmlic`) you get back. The server checks the file itself and never contacts the licence service to renew it. The file lasts up to 12 months; to renew, send a new request and upload the new file, before or after the old one ends. The steps are in the Admin Guide, *Licence*, *Offline licence files*. Set `PATCHMON_LICENSE_ONLINE=off` as well if the server must never try to reach the licence service. An offline file covers the licence only: CVE scanning also needs outbound HTTPS to the CVE service (`api.cve.ms`, port 443, unless you changed `CVEAPI_URL`) and an API key.
+
+A licence is either online or offline. Moving a licence to offline files ends its online activation, and its licence key stops working; moving it back to online gives it a new key.
+
+The request file names this server's **install ID** and includes the PatchMon version and usage counts (hosts active in the last 30 days, total hosts, active users, active hosts per platform, and macOS agents). The install ID is created once, when the database is first migrated to 2.2.0, and cannot be changed. An offline licence file is issued for that install ID and refused by any other server, so a restored backup of the same database keeps its licence, while a fresh database needs a new licence file. The install fingerprint sent with each activation and renewal also includes the Postgres cluster identifier, so restoring the database into a new Postgres cluster changes the fingerprint while the install ID stays the same.
+
+Licence dates are checked against this server's clock. A licence is accepted from 5 minutes before its start time, so a clock that is a little slow does not get in the way. When the clock is slower than that, activating a licence and **Refresh licence now** fail with a message that the server's clock is wrong: correct the clock, then try again. A claim code works only once, so after such a failure correct the clock, go back to the PatchMon portal and choose **Connect my server** again. Renewals in the background try again by themselves; the Licence page gives the reason once the licence has not renewed for more than 7 days.
+
+PatchMon also remembers the latest time it has seen. When the clock is more than 48 hours behind that, PRO modules turn read-only. If the clock is wrong, correct it. If it is right, because it ran too far ahead earlier, a newly issued licence sets this right: with an online licence, choose **Refresh licence now**; with an offline licence, send us a new licence request and install the new file.
+
+#### Supplying the licence file from the environment
+
+You can manage the licence as configuration instead of through the UI. Mount the licence file into the container and point `PATCHMON_LICENSE_FILE` at it:
+
+```yaml
+services:
+  server:
+    environment:
+      PATCHMON_LICENSE_FILE: /run/patchmon/licence.pmlic
+    volumes:
+      - ./licence.pmlic:/run/patchmon/licence.pmlic:ro
+```
+
+The file must be an offline licence. To replace the licence, replace the file; the server picks it up within 15 minutes. If the new file has expired or this server does not accept it, the server keeps the licence it has and writes the reason to its log: check there when **Settings → Licence** still shows the old end date.
+
+#### Joining your IT provider's fleet {#fleet-join-code}
+
+If an IT provider looks after your PatchMon server, they can give you a join code. Each code works once, for one server, and runs out after 7 days (24 hours if your provider set it to confirm by itself). If a code is refused, the server never tries it again: ask your provider for a new one. Your server must be able to reach the provider's PatchMon over HTTPS. You do not need a licence to join. A workspace on PatchMon Cloud cannot join a fleet.
+
+**Whoever controls `.env` agrees to the join.** With a code in `.env` the server does not ask again.
+
+**What is shared**
+
+Your server sends a summary to the provider about every 5 minutes. The provider cannot sign in to your server through the fleet or change anything on it.
+
+| The provider gets | The provider does not get |
+|---|---|
+| The server's address and IP address | Host names |
+| Its installation ID and PatchMon version | Package names |
+| The state of its licence, and whose licence it is | User accounts |
+| How many hosts it has, in total and in the last 30 days | |
+| How many hosts have updates waiting | |
+| How many hosts have security updates waiting, and how many different packages these are | |
+| If the provider gives you a licence: why it could not be installed | |
+| Totals per client with their names, only if you switch on **Share totals per client**. The switch is there only if your server has clients of its own | |
+
+**Settings → Licence** lists what this server shares, under **What is shared**. You need the **Manage licence** permission to see it, and to join or leave.
+
+**One server**
+
+- **New server:** the setup script asks for the code and saves it in `.env`. If you set up by hand, add `PATCHMON_FLEET_JOIN=pmjoin1_...` to `.env` before the first start.
+- **Running server, in the web interface:**
+  1. Go to **Settings → Licence** and click **Join a fleet**.
+  2. Paste the code and click **Look up**.
+  3. Check the address. It must be your provider's. Anyone can use any name.
+  4. Read what is shared, then click **Join this fleet**.
+- **Running server, with `.env`:** add the line to `.env` and run `docker compose up -d`; `docker compose restart` does not read `.env` again.
+
+A used code can stay in `.env`. It does nothing. Remove a code that was never used: if the server leaves its fleet, it tries that code.
+
+**Many servers, with Ansible or a similar tool**
+
+Ask your provider for one code per server. Before you install, create the folder `/opt/patchmon` on each server and write `/opt/patchmon/.env`, owned by root with mode `600`:
+
+```env
+CORS_ORIGIN=https://patchmon.client.example
+PATCHMON_FLEET_JOIN=pmjoin1_...
+```
+
+Write it only if it does not exist yet: the setup script adds the secrets to this file, and a second run of your tool must not remove them. Then run `setup-docker.sh` as root and without a terminal, or it waits for answers. Ansible opens a terminal unless pipelining is on, so switch it on for that task:
+
+```yaml
+- name: Write .env once
+  ansible.builtin.template:
+    src: patchmon.env.j2
+    dest: /opt/patchmon/.env
+    owner: root
+    mode: "600"
+    force: false
+
+- name: Install PatchMon
+  ansible.builtin.command:
+    cmd: bash /root/setup-docker.sh
+    creates: /opt/patchmon/docker-compose.yml
+  vars:
+    ansible_pipelining: true
+```
+
+The script keeps the two lines, adds the other settings and generates the secrets. Do not put the code in a command or in Ansible's `environment:`, because other users on the server can see it there in the process list.
+
+If the install stops half-way, for example because an image could not be downloaded, `docker-compose.yml` is already there. Ansible then skips the task the next time and reports success although PatchMon is not running. To finish such an install, run `docker compose up -d` in `/opt/patchmon`. It is a good idea to end your playbook with a check that PatchMon answers.
+
+**Compose files from before 2.2.0**
+
+An older `docker-compose.yml` also passes the code to the database and Redis containers. `setup-docker.sh --update` does not change that file. To stop it, add this to both the `database` and the `redis` service before you put a code in `.env`:
+
+```yaml
+    environment:
+      PATCHMON_FLEET_JOIN: ""
+```
+
+> **Moving the server to a new machine:** stop the old server first (`docker compose stop server`), then copy the database and `.env`, and do not start the old one again. The server cannot read its fleet membership without the keys in `.env`. If two servers report as one, or the new one starts from a backup older than the last report, the provider's server pauses it until the provider resumes it.
+
+> **Never use Leave fleet on a copy of your server,** for example one you started from a backup for a test. PatchMon does not always notice a copy, and what you do there can end the membership of the real server. Keep such a copy away from the network.
+
+**What changes on a server that has joined**
+
+While the server has no working licence of its own, PatchMon sends people to the provider instead of offering plans:
+
+| Place | What it shows |
+|---|---|
+| **Settings → Licence** | **Managed by** and the provider's name, and that people should ask the provider about PRO features. No plans, no **Register free**, no **Buy PRO** |
+| **Billing** and **Support** | The same badge, and that people should ask the provider |
+| The menu | **Managed** next to **Licence** |
+| A page that needs a PRO module | That people should ask the provider |
+
+Everybody who signs in on the server sees the provider's name, except external users (people of a client who see only their own hosts). If the provider's server sends no name, its address is shown.
+
+**Apply licence** stays. With a working licence of your own, also the free Community Registered one or a trial, you see the normal pages again. The same goes for a paid licence of your own that has ended, because you can still renew it.
+
+**Leaving the fleet**
+
+Go to **Settings → Licence** and click **Leave fleet**. This works also when the provider's server cannot be reached. Your hosts and data stay, and the normal pages come back at once. To join again you need a new code.
+
+**If your licence comes from the provider,** PRO features stop straight away when you leave, unless you apply your own licence first.
+
+If you leave within about a day after you moved the server or restored it from a backup, the provider may not be told. Ask them to remove your server from their fleet. A licence from the provider then stays until you choose **Remove licence**.
+
+#### CVE scanning
+
+The CVE scanning module (`pmvas`) sends each host's package and software inventory to the PatchMon CVE service to find known vulnerabilities. Results are stored in your database and reused: a package version is looked up again after 24 hours at the earliest, and CVE details after 7 days. With an online licence that includes CVE scanning the server authenticates with the licence itself and needs no extra configuration. A server with an offline licence needs an API key. Either way the server must be able to reach the CVE service: on an air-gapped network, scans are collected but cannot be matched.
+
+| Variable | Default | Required | Description |
+|----------|---------|----------|-------------|
+| `CVEAPI_URL` | `https://api.cve.ms` | No | Base URL of the CVE service. Leave the default unless PatchMon support gave you another address. |
+| `CVEAPI_API_KEY` | _(none)_ | Only without an online licence | API key for the CVE service, used when the licence is an offline licence. Without a key or an online licence, scans are collected but cannot be matched, and the scan history says so. |
+
+CVE live updates are coming soon: our CVE service does not offer them yet, and the Licence page shows **Coming soon** until it answers this server. With a licence that includes them, the server also polls `CVEAPI_URL` for changes to the CVEs it has seen: every 15 minutes plus up to 5 minutes of random delay, never more than once a minute, following the service's `Retry-After`. It stops polling when the service says the licence has no live updates, until the licence changes, and backs off for a day when the service has no change feed. Live updates use the licence document, so they need an online licence and an `https://` `CVEAPI_URL`; an API key does not enable them. There is nothing to configure.
+
+The server needs outbound HTTPS to `CVEAPI_URL` (by default `api.cve.ms`, port 443). This is a second address, next to the licence service. Agents send their inventory to the PatchMon server only, never to the CVE service. The inventory contains package names and versions, running unmanaged programs, listening ports, firewall state, local account names with derived states (for example "empty password" or "never logged in") and web server virtual hosts with certificate expiry dates. It never contains password hashes, keys or file contents.
+
+### 19. AI Assistant Access (MCP)
+
+PatchMon can let AI assistants that speak the Model Context Protocol (MCP), such as Claude and Claude Code, read host and package inventory, patch runs and how hosts are patched on behalf of a signed-in user and, if you allow it, install selected updates. The server provides the MCP endpoint at `/mcp` and its own OAuth sign-in for it; no AI model runs inside PatchMon. Connecting clients and the list of tools are covered in the API & Integrations Guide, *Connecting AI Assistants (MCP)*; the settings page and connection management are in the Admin Guide, *AI Assistant Access (MCP)*.
+
+AI assistant access is included in every edition of PatchMon, with no licence needed. It is off by default: set the variables below, then turn it on for the instance in **Settings → AI assistants (MCP)**.
+
+These variables are read from the environment only. They are not shown or editable in **Settings → Environment**, and a change takes effect after `docker compose up -d server`.
+
+| Variable | Default | Required | Description |
+|----------|---------|----------|-------------|
+| `MCP_ENABLED` | _(off)_ | No | Set to `true` (exactly) to serve the MCP and OAuth endpoints. With any other value the MCP routes are not registered at all, and those paths are answered by the web app as normal. Turning this on does not let anyone connect yet: an administrator must also switch access on in **Settings → AI assistants (MCP)**. |
+| `MCP_ISSUER_URL` | _(none)_ | When `MCP_ENABLED=true` | The public origin users reach PatchMon on, for example `https://patchmon.example.com`. It must be `https://`, with no path and no trailing slash. `http://` is accepted only for `localhost`, `127.0.0.1` and `::1`, for local testing. It must match the address in the browser exactly, because the consent page checks the `Origin` of its form against it. |
+| `MCP_SECRET` | _(none)_ | When `MCP_ENABLED=true` | Secret used to sign MCP access and refresh tokens. At least 32 bytes. Use a new random value, separate from `JWT_SECRET`, for example `openssl rand -hex 32`. Changing it invalidates every MCP token, so every connected assistant must be approved again. |
+| `MCP_CLIENTS` | `[]` | No | JSON array of clients you register in the environment, for clients that cannot identify themselves with a client metadata document. Each entry needs `client_id`, `client_name` and at least one `redirect_uris` value. IDs must be unique and must not start with `https://`. Redirect URIs must be `https://`, or `http://` on a loopback address, with no query string, fragment or credentials. Clients set here do not raise the **MCP client added** alert. Clients can also be registered in the web UI, so most installs leave this unset. |
+| `MCP_CIMD_TRUSTED_PREFIXES` | `https://claude.ai/oauth/claude-code-client-metadata,https://claude.ai/oauth/mcp-oauth-client-metadata` | No | Comma-separated `https://` client metadata document URLs that PatchMon trusts, so a client identified by one registers itself the first time it connects. An entry ending in `/` is a prefix and covers every URL that starts with it; any other entry must equal the client ID exactly. The default trusts only Claude's two client documents, so another URL such as `https://claude.ai/oauth/anything-else` is not fetched. Each entry needs a lower-case host name with no port, user name, query or fragment. Prefix matching is plain text, so `https://claude.ai/oauth/` would not cover `https://evil.claude.ai/` or `https://claude.ai/other/`. Set it to an empty value (`MCP_CIMD_TRUSTED_PREFIXES=`) to accept no metadata documents; then only clients registered in the environment or the web UI can connect. |
+| `MCP_OAUTH_RATE_LIMIT_WINDOW_MS` | `600000` | No | Time window for the rate limit on `/oauth/authorize`, `/oauth/token` and `/oauth/revoke` (default: 10 minutes). The `/.well-known/oauth-*` discovery documents use the general API limit (`RATE_LIMIT_*`) instead. This bucket is separate from the login limit (`AUTH_RATE_LIMIT_*`), so AI assistant sign-ins and token refreshes do not use up users' login allowance. |
+| `MCP_OAUTH_RATE_LIMIT_MAX` | `3000` | No | Maximum requests per client IP address per window on those endpoints, counted for the three endpoints together, per instance. Users who reach PatchMon from one address (for example behind a shared NAT or proxy) share one allowance, so raise it if many of them connect assistants. `0` turns the limit off. If Redis is unavailable these endpoints answer 503 rather than run unlimited. |
+
+If any MCP value is invalid, the server still starts, logs `MCP configuration invalid; endpoints disabled` with the reason, and does not register the MCP routes, so the web app answers those paths. Secrets are not written to the log.
+
+Generate the secret first with `openssl rand -hex 32`, then paste the value it prints into `.env`. Commands are not run inside `.env`.
+
+```bash
+MCP_ENABLED=true
+MCP_ISSUER_URL=https://patchmon.example.com
+MCP_SECRET=<paste the generated value>
+```
+
+#### Enabling AI assistant access (MCP) {#enabling-ai-assistant-access-mcp}
+
+1. **Set the environment variables** above and run `docker compose up -d server`. Check the server log for `MCP configuration invalid`. Until step 2 is done, the MCP endpoints answer with a JSON 404.
+2. **Turn it on in the web UI.** Sign in as a user with `can_manage_settings` and open **Settings → AI assistants (MCP)**. The page appears in the Integrations section of the Settings menu only when `MCP_ENABLED=true` and the configuration is valid. It has two switches, both off on a new install:
+   - **Allow AI assistants**: lets users connect assistants. While it is off, every MCP and OAuth endpoint returns 404 and existing connections stop working; they are not deleted, and they work again when you switch it back on.
+   - **Allow patching from AI assistants**: lets connected assistants install selected updates for users whose role already allows patching. While it is off, assistants can only read.
+3. **Copy the MCP URL** shown on the same page (`https://patchmon.example.com/mcp`) and give it to your users. The Admin Guide covers the rest of the page.
+
+**Turning it off.** Switching **Allow AI assistants** off is immediate and keeps connections for later. Setting `MCP_ENABLED` to anything but `true` and running `docker compose up -d server` removes the routes altogether, also without deleting connections; with the same `MCP_SECRET`, connections that have not expired work again when you turn it back on. To make sure no existing token can ever work again, revoke the connections first or change `MCP_SECRET`.
+
+**Reverse proxy.** The endpoints live on the same hostname as the web UI, outside `/api/v1`. A proxy that forwards every path to PatchMon, as in the [Reverse Proxy Examples](#reverse-proxy-examples), needs no change. If your proxy forwards only selected paths, also forward:
+
+- `/mcp`
+- `/oauth/authorize`, `/oauth/token` and `/oauth/revoke`
+- `/.well-known/oauth-authorization-server`, `/.well-known/oauth-protected-resource` and `/.well-known/oauth-protected-resource/mcp`
+
+None of these are WebSockets. Pass the `Authorization` and `Origin` headers through unchanged, and serve the paths on the same origin as `MCP_ISSUER_URL`.
+
+**Trusted metadata documents.** When a client identifies itself with an `https://` client ID, PatchMon fetches that URL to read the client's name and redirect URIs, but only if it equals one of the exact URLs in `MCP_CIMD_TRUSTED_PREFIXES` or starts with one of its prefixes. The approval page shows users that URL. The fetch uses HTTPS, refuses private and loopback addresses, gives up after 5 seconds and reads at most 32 KiB. The document must describe a public client (no client secret). PatchMon caches it for between 5 minutes and 24 hours, following the response's `Cache-Control`. When the cached copy expires PatchMon fetches it again:
+
+- **The document now describes a confidential client** (its `client_secret` is a non-empty string, or its `token_endpoint_auth_method` is `client_secret_basic`, `client_secret_post` or `client_secret_jwt`): PatchMon revokes every connection to that client and records **Client metadata became invalid** in the audit log.
+- **The document breaks another rule** (a redirect URI PatchMon refuses, such as a custom scheme or one with a query string; a missing or invalid name; no `authorization_code` grant; any other `token_endpoint_auth_method` than `none`, such as `private_key_jwt` or an empty value; an empty or `null` `client_secret`): new connections for that client are refused and existing ones are kept. The audit log records **Client metadata rejected** with the reason, at most once a day per client.
+- **The URL answers 404 or 410:** new connections for that client are refused until the document is back. Existing connections are not revoked.
+- **Any other failure** (a 403, a redirect, an HTML page, a JSON response that is not this client's document because its `client_id` is different or missing, a 5xx, a timeout or a network error): PatchMon keeps using the cached copy, for at most 7 days past its expiry. After that, new connections for that client are refused until a fetch succeeds; existing connections are kept.
+
+When a document cannot be fetched, the server log has `MCP client metadata fetch failed` with the full error, and the audit log records **Client metadata could not be fetched** with the kind of failure (for example `DNS lookup failed`). Each of these audit entries, this one, **Client metadata rejected** and, when there was no connection to revoke, **Client metadata became invalid**, is written at most once a day per client and 20 times a day in total for one instance; the server log has every failure. The browser page, the web UI and the audit log never hold the full error.
+
+A document fetched successfully is reused by the server for its cache lifetime. A failed fetch is remembered for 5 minutes before PatchMon tries again. The server makes at most 30 metadata fetches a minute in total, and at most 10 a minute for one instance. The server needs direct outbound HTTPS (port 443) to the hosts in your prefixes; it does not use an outbound proxy for this. Without it, for example on a server with no internet access, register each client in the web UI or in `MCP_CLIENTS` instead: PatchMon fetches nothing for a registered client. The web UI form fills in the values for common applications and then shows the command or settings users need. Prefer exact URLs. Add a prefix only if you trust whoever controls every URL under it to name the applications your users approve.
 
 ---
 
@@ -2755,7 +3402,7 @@ TZ=UTC
 
 Everything else defaults to a sensible production value and does not need to be set unless you want to change the behaviour described in this document.
 
-> The `setup-env.sh` script shipped with the Docker compose generates a valid `.env` with all three secrets (`JWT_SECRET`, `REDIS_PASSWORD`, and `POSTGRES_PASSWORD`) pre-populated. See [Installing PatchMon Server on Docker](#installing-patchmon-server-on-docker). For day-to-day changes to rate limits, logging, password policy, timezone, and similar runtime-tunable values, prefer the Settings UI. See Settings in the web UI.
+> The `setup-env.sh` script shipped with the Docker compose generates a valid `.env` with all five secrets (`POSTGRES_PASSWORD`, `REDIS_PASSWORD`, `JWT_SECRET`, `SESSION_SECRET` and `AI_ENCRYPTION_KEY`). See [Installing PatchMon Server on Docker](#installing-patchmon-server-on-docker). For day-to-day changes to rate limits, logging, password policy, timezone, and similar runtime-tunable values, prefer the Settings UI. See Settings in the web UI.
 
 ---
 
@@ -2770,8 +3417,8 @@ These two variables have no default. Verify they are present in your `.env` file
 **Rate limit errors (HTTP 429)**
 Increase the relevant `*_RATE_LIMIT_MAX` value for the endpoint category hitting the limit. For large agent fleets, `AGENT_RATE_LIMIT_MAX` is the most common one to raise.
 
-**Database connection pool exhausted**
-Increase `DB_CONNECTION_LIMIT`. Check your PostgreSQL `max_connections` setting to ensure the total across all PatchMon instances does not exceed it.
+**The server log says the database connection pool may be undersized**
+Increase `DB_CONNECTION_LIMIT` to the recommended value in that line. Check your PostgreSQL `max_connections` setting to ensure the total across all PatchMon instances does not exceed it.
 
 **OIDC login fails immediately after enabling**
 Verify that `OIDC_ISSUER_URL`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, and `OIDC_REDIRECT_URI` are all set. The server validates these on startup and will not start if any are missing when `OIDC_ENABLED=true`. Also confirm that `OIDC_REDIRECT_URI` is registered as an allowed callback URL in your identity provider.
@@ -2815,6 +3462,8 @@ Any OIDC-compliant provider works, including:
 - PatchMon already installed and running
 - An OIDC-compatible Identity Provider with an OAuth2/OIDC application configured
 - HTTPS in production (OIDC routes enforce HTTPS when `OIDC_ENFORCE_HTTPS=true`, which is the default)
+
+> **PatchMon Cloud:** connecting your own identity provider depends on your plan. See [SSO on PatchMon Cloud](#sso-on-patchmon-cloud). On a self-hosted server SSO is always available.
 
 ---
 
@@ -2903,7 +3552,7 @@ OIDC_SYNC_ROLES=false
 | `OIDC_BUTTON_TEXT` | `Login with SSO` | Label shown on the SSO login button |
 | `OIDC_SESSION_TTL` | `600` | Seconds the OIDC login state is valid. If the user takes longer than this at the IdP, the session expires and they must try again |
 | `OIDC_POST_LOGOUT_URI` | `<CORS_ORIGIN>/login` | Where to redirect after a logout. Defaults to the PatchMon login page |
-| `OIDC_ENFORCE_HTTPS` | `true` | When `true`, enforces HTTPS on OIDC login and callback routes. Set to `false` only for local development |
+| `OIDC_ENFORCE_HTTPS` | `true` | When `true` and `APP_ENV` is `production`, SSO sign-in is refused unless the browser reached PatchMon over HTTPS. Set to `false` only for local development |
 | `OIDC_TRUST_UNVERIFIED_EMAIL` | `false` | When `true`, waives the verified-email requirement for account linking and auto-creation. Reduces account-takeover protection |
 | `OIDC_SYNC_ROLES` | `false` | When `true`, the user's role is updated on every login based on current group membership. When `false`, roles are managed locally in PatchMon and OIDC login does not change them |
 
@@ -2924,8 +3573,8 @@ PatchMon checks group membership in this order (highest priority first):
 | **Super Admin** | Member of `OIDC_SUPERADMIN_GROUP` | Full access including managing other superadmins |
 | **Admin** | Member of `OIDC_ADMIN_GROUP` | Full access |
 | **Host Manager** | Member of `OIDC_HOST_MANAGER_GROUP` | Manage hosts and groups |
-| **User** | Member of `OIDC_USER_GROUP` | Standard access with data export |
 | **Readonly** | Member of `OIDC_READONLY_GROUP` | View-only access |
+| **User** | Member of `OIDC_USER_GROUP` | Standard access with data export |
 | *Default* | None of the above | Gets `OIDC_DEFAULT_ROLE` (defaults to `user`) |
 
 > **Priority:** If a user is in multiple groups, the highest-priority role wins. The priority order from highest to lowest is: Super Admin > Admin > Host Manager > Readonly > User.
@@ -2954,29 +3603,26 @@ You only need to define the groups you intend to use. Any variables left unset a
 
 ---
 
-### Step 4 - Restart PatchMon
+### Step 4 - Apply the Configuration
 
-After updating your `.env` file, restart the server so it picks up your OIDC configuration:
+After updating your `.env` file, apply it so the server picks up your OIDC configuration. With Docker, use `up -d`: `docker compose restart` keeps the old values.
 
 ```bash
 # Docker
-docker compose restart patchmon-server
+docker compose up -d server
 
-# Or if rebuilding
-docker compose up -d --force-recreate patchmon-server
-
-# Native systemd installation
-sudo systemctl restart <your-domain>
+# Proxmox community script (LXC)
+sudo systemctl restart patchmon-server
 ```
 
 This check needs `ENABLE_LOGGING=true`, which is the default from 2.0.3. If you have set `ENABLE_LOGGING=false`, or you are on 2.0.2 or earlier where `false` was the default, the server writes no logs at all and the commands below return nothing regardless of whether OIDC loaded. Keep `LOG_LEVEL` at `info` or lower too, since the confirmation line is logged at info level.
 
 ```bash
 # Docker
-docker compose logs patchmon-server | grep -i oidc
+docker compose logs server | grep -i oidc
 
-# Native systemd
-journalctl -u <your-domain> | grep -i oidc
+# Proxmox community script (LXC)
+sudo journalctl -u patchmon-server | grep -i oidc
 ```
 
 You should see a line confirming SSO is enabled, containing the message `OIDC SSO enabled; provider discovery is deferred to the first login attempt` along with the issuer and client ID that were loaded.
@@ -3028,9 +3674,10 @@ Complete the setup wizard to create your first admin account. This account is cr
 If you've pre-configured OIDC via environment variables before first boot:
 
 1. Set `OIDC_AUTO_CREATE_USERS=true`
-2. The setup wizard is automatically bypassed when OIDC with auto-create is enabled
+2. The setup wizard still appears. Do not fill it in. Open `https://patchmon.example.com/api/v1/auth/oidc/login` with your own address: it takes you to your IdP
 3. The **first user** to log in via OIDC on an install with no accounts at all is automatically promoted to **Super Admin**, regardless of group mapping
 4. Subsequent OIDC users get roles based on group mapping or the default role as normal
+5. Check **Settings → Server URL** before you add hosts, because the wizard did not set it
 
 > **Note:** You do not need to configure group mapping for the first user. The auto-promotion happens only while PatchMon has no user accounts of any kind; once one exists, every later OIDC user gets their role from group mapping or the default role.
 
@@ -3047,10 +3694,22 @@ On every OIDC login, PatchMon automatically syncs the following from your Identi
 The following is **only synced when `OIDC_SYNC_ROLES=true`:**
 
 - **Role:** based on group membership. When sync is off, roles are managed locally in PatchMon and OIDC login does not change them. You can use OIDC for authentication while still managing roles manually.
+- When a sign-in changes the user's role, any web SSH terminal they already have open is closed.
 
-#### Account Linking
+#### Account Linking {#account-linking}
 
-If a local PatchMon user already exists with the same email as the OIDC user, PatchMon will automatically link the accounts, but only if the IdP marks that email as verified. See [The verified email requirement](#the-verified-email-requirement) below, which applies to new accounts too, not only to linking.
+If a local PatchMon user already exists with the same email as the OIDC user, and the IdP marks that email as verified, PatchMon links the accounts. See [The verified email requirement](#the-verified-email-requirement) below, which applies to new accounts too, not only to linking.
+
+How the link is made depends on whether the account can already sign in on its own:
+
+- **The account has no password and no two-factor authentication** (for example one that was created by SSO and later unlinked): PatchMon links it straight away and signs the user in.
+- **The account has a PatchMon password or two-factor authentication**: the first SSO sign-in does not link it automatically. PatchMon shows a **Connect your SSO sign-in** page that names the account and its email address and asks for the account's PatchMon password once, plus the authenticator code if the account uses two-factor authentication. When they are correct, PatchMon links the SSO identity, applies role sync if it is on, and signs the user in. From then on SSO signs them straight in.
+- **The account signs in with Discord and has no password and no two-factor authentication**, or **is connected to a client portal sign-in** (see [Signing in with Your PatchMon Account](#signing-in-with-your-patchmon-account)): the SSO sign-in is refused with "Unable to sign in with this account". Such an account belongs to that sign-in and is never linked by email. To move a Discord-only user to SSO, set a PatchMon password for them first; they then confirm it once on the **Connect your SSO sign-in** page.
+- **A superadmin unlinked the account's client portal sign-in less than 24 hours ago**, and the account has no password and no two-factor authentication: the SSO sign-in is refused until those 24 hours have passed, because that window is kept for the user's next client portal sign-in.
+
+The confirmation page works when **Disable local auth** is on, because the password only proves the account is theirs alongside the SSO sign-in; it does not allow password sign-in. Wrong passwords count towards the normal sign-in lockout (`MAX_LOGIN_ATTEMPTS`, `LOCKOUT_DURATION_MINUTES`) and wrong codes towards the two-factor lockout. The page expires 10 minutes after the SSO sign-in; after that the user signs in with SSO again. Until the link is made, PatchMon does not change the account's role, name or avatar, and it does not create a second account with the same email. The audit log records each parked sign-in (`oidc_link_pending`), each wrong password or code (`oidc_link_refused`) and each confirmed link (`oidc_link_confirmed`), and wrong passwords and lockouts raise the same failed-login and account-locked notifications as the sign-in page. Repeated `oidc_link_pending` entries for an account whose owner never confirms can mean someone else has set that account's email to the SSO user's address: check the account before resetting its password.
+
+When you move existing local users to SSO, tell them to expect this page once and to have their PatchMon password ready. A user who no longer knows it needs an admin to reset it first (**Settings > Users > Reset password**).
 
 #### The Verified Email Requirement {#the-verified-email-requirement}
 
@@ -3107,7 +3766,7 @@ Instead, **from PatchMon 2.1.2, add the `xms_edov` optional claim.** This is Mic
 3. Select token type **ID**, then add `xms_edov`. If the portal marks it unrecognised, add it by editing the manifest instead: find the `optionalClaims` object and add `xms_edov` to the `idToken` array.
 4. Sign in to PatchMon again.
 
-On older PatchMon versions, or if you would rather not configure the claim, leave `OIDC_AUTO_CREATE_USERS` off and link accounts by having each user sign in once while a matching local account exists, or use the opt-in below.
+If you cannot add the claim, use the opt-in below.
 
 ##### If your provider cannot assert verification at all
 
@@ -3115,7 +3774,7 @@ On older PatchMon versions, or if you would rather not configure the claim, leav
 
 Some directories genuinely have no notion of a verified email address. For those, set **Trust unverified email** in **Settings > OIDC**, or `OIDC_TRUST_UNVERIFIED_EMAIL=true` in the environment. It is off by default.
 
-> **Set it in the same place you configured OIDC itself.** PatchMon takes its whole OIDC configuration from one source or the other, never a mix: if any of `OIDC_ISSUER_URL`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, `OIDC_REDIRECT_URI`, `OIDC_SCOPES` or `OIDC_ENABLED` is set in the environment, every OIDC setting comes from the environment and the values in **Settings > OIDC** are ignored. So if you configured OIDC through environment variables, the toggle in the UI will appear to save but have no effect, and you must set `OIDC_TRUST_UNVERIFIED_EMAIL=true` instead. If you configured OIDC in the UI, setting only `OIDC_TRUST_UNVERIFIED_EMAIL` in the environment does nothing, and you must use the toggle. This applies to every OIDC setting, not just this one.
+> **Set it in the same place you configured OIDC itself.** PatchMon takes its whole OIDC configuration from one source or the other, never a mix: if any of `OIDC_ISSUER_URL`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, `OIDC_REDIRECT_URI` or `OIDC_SCOPES` is set in the environment, or `OIDC_ENABLED=true`, every OIDC setting comes from the environment and the values in **Settings > OIDC** are ignored. So if you configured OIDC through environment variables, the toggle in the UI will appear to save but have no effect, and you must set `OIDC_TRUST_UNVERIFIED_EMAIL=true` instead. If you configured OIDC in the UI, setting only `OIDC_TRUST_UNVERIFIED_EMAIL` in the environment does nothing, and you must use the toggle. This applies to every OIDC setting, not just this one.
 
 Be clear about what this does. With it on, anyone who can set their own email address at your identity provider can sign in as an existing PatchMon user with that address. It is only reasonable when you control who can change addresses in your directory. Every login it permits is recorded in the server log at warn level, so a relaxed deployment stays visible:
 
@@ -3129,7 +3788,7 @@ Prefer a real fix where one exists: the Authentik scope mapping above, or `xms_e
 
 Keycloak, Okta and Google Workspace all send `email_verified` correctly with their default configuration and need no change.
 
-To check what your IdP actually sends, decode the ID token at [jwt.io](https://jwt.io) after a login attempt, or read the rejection in the server log (see [Troubleshooting](#troubleshooting)).
+To check what your IdP actually sends, decode the ID token at [jwt.io](https://jwt.io) after a login attempt, or read the rejection in the server log (see [Troubleshooting](#oidc-troubleshooting)).
 
 ---
 
@@ -3156,6 +3815,8 @@ With local authentication disabled, an outage at your identity provider means no
 - Only **superadmin** accounts can use it, and only with **two-factor authentication**. A superadmin who has not set up two-factor authentication is refused with a message saying so; the attempt counts towards the account lockout and raises a `sso_fallback_refused` notification event. Every other account is refused with the usual `Invalid credentials` message, and the attempt counts towards the account lockout.
 - The second factor is always asked for on this path, even on a device that was remembered earlier, and "Remember me" is ignored.
 - Self-service signup and Discord sign-in stay closed.
+
+**Prepare before an outage.** An `admin` or `superadmin` who signs in only with SSO can set a PatchMon password in **My Profile > Set a Password**, within 15 minutes of signing in. Removing them at your identity provider does not end that password, so also deactivate them in **Settings > Users**. With **Disable local auth** off, that password signs in whether or not the provider is up. With it on, the account also needs two-factor authentication in PatchMon, which an account linked to SSO cannot turn on. In that case keep a second `superadmin` that is not linked to SSO, with a password and two-factor authentication of its own, and test it before you need it.
 
 **What counts as unreachable.** PatchMon fetches your provider's discovery document (`<issuer>/.well-known/openid-configuration`) with a 3 second timeout. The provider is treated as unreachable only if that request fails at the network level (DNS failure, connection refused, timeout, TLS error) or the provider answers with an HTTP 5xx error. Any other answer, including a 404 from a mistyped issuer URL, means the provider is up, and password login stays disabled. A provider that rejects a user, wrong credentials and a misconfigured client never count.
 
@@ -3222,7 +3883,7 @@ OIDC_SYNC_ROLES=true
 
 ---
 
-### Troubleshooting
+### Troubleshooting {#oidc-troubleshooting}
 
 #### OIDC Not Initialising
 
@@ -3298,7 +3959,7 @@ The `sub` changes, and this refusal appears, when:
 
 - The user was deleted and re-created at the IdP. PocketID, for example, uses its internal user ID as the `sub`, so a re-created user gets a new one
 - The IdP was reinstalled or restored without its user database
-- The account was first linked through a different IdP, and you have since switched provider. Releases before 2.1.0 let these logins through without checking, so the mismatch may predate your upgrade
+- The account was first linked through a different IdP, and you have since switched provider
 - You pointed PatchMon at a different IdP, or a different realm or application on the same IdP. From 2.1.4 every user already linked through the old issuer is refused until you unlink them, even if the new IdP sends the same `sub`. This is deliberate: otherwise whoever controls the new IdP could sign in as any linked user, including a superadmin
 
 Accounts linked before 2.1.4 recorded only the IdP's hostname. On each user's next successful login PatchMon checks the hostname against the current issuer and, if it matches, records the full issuer from then on.
@@ -3317,7 +3978,7 @@ If the new identity is a different IdP, or the user was re-created, and you are 
 
 1. Sign in as an admin, go to **Settings > Users** and click **Edit** on the user
 2. Under **SSO identity**, click **Unlink SSO identity** and confirm
-3. Ask the user to sign in with SSO again. PatchMon links the account to the new identity, keeping its role and settings
+3. Ask the user to sign in with SSO again within 24 hours. The unlink grants a one-time allowance: the first verified SSO sign-in with the account's email in that time links the account to the new identity without asking for its PatchMon password, keeping its role and settings (audited as `oidc_relink_allowance_used`). The allowance needs an email the IdP has verified (even with `OIDC_TRUST_UNVERIFIED_EMAIL` on), applies only while the account's email is the one it had at the unlink, and only if PatchMon has recorded, at an SSO sign-in on 2.2.0 or later, that the IdP verified that email, and is removed if the account is deactivated. After 24 hours, or without a matching verified email, an account with a PatchMon password or two-factor authentication goes through the **Connect your SSO sign-in** page instead (see [Account Linking](#account-linking)). The unlink itself signs the user out of every session, revokes their MCP connections and closes their SSH terminals
 
 You can only unlink users whose role is strictly below yours (your role holds every permission theirs grants, and at least one more), and never your own account. A superadmin can unlink anyone except themselves. The rule is stricter than for other user changes because, where SSO is the only way to sign in, unlinking an account and changing its email address hands it to whoever owns the new address.
 
@@ -3331,6 +3992,25 @@ docker compose exec database psql -U patchmon_user -d patchmon_db \
 ```
 
 Replace the address with the account's email, check that it reports `UPDATE 1`, then sign in with SSO again straight away. If `OIDC_TRUST_UNVERIFIED_EMAIL` is on, turn it off before running this, for the reason above.
+
+#### SSO stops working after the encryption key changes {#sso-after-encryption-key-change}
+
+PatchMon stores the OIDC client secret encrypted with the server's encryption key (see [Encryption Keys](#14-encryption-keys)). If that key changes, the stored secret can no longer be read. This happens, for example, when `AI_ENCRYPTION_KEY` is replaced, or when the key is derived from `DATABASE_URL` and the database password, host or port changes. PatchMon then treats SSO as not configured:
+
+- the SSO button disappears
+- the server logs `OIDC client secret could not be decrypted, so SSO is treated as unconfigured and password sign-in is allowed even if local auth is disabled`
+- **Settings → OIDC / SSO** shows the client secret as **Not set**
+- password sign-in is allowed again, even with **Disable local auth** on
+
+Restore SSO in one of these ways:
+
+1. **Put the previous key back.** If you still have the old value, set `AI_ENCRYPTION_KEY` back to it (or `SESSION_SECRET`, or `DATABASE_URL` if the key was derived from it) in `.env` and run `docker compose up -d server`. SSO works again straight away.
+2. **Re-enter the client secret.** Sign in with your password as a superadmin, or as a user whose role has both the **Manage Settings** and **Manage Superusers** permissions. In **Settings → OIDC / SSO**, enter the client secret from your identity provider in **Client Secret** and select **Save**. SSO is available again immediately. If **Disable local auth** is on, password sign-in stops at the same moment, so keep that browser session open and check SSO sign-in in a private window before you sign out. If SSO sign-in fails, correct the secret from the session that is still open, or follow [Re-enable Local Login When OIDC is Broken](#workaround-re-enable-local-login-when-oidc-is-broken).
+3. **If no such account has a password**, for example because your superadmins have only ever signed in with SSO, set a password for one of them from the database as described in step 3 of [Recovering administrator access](#recovering-administrator-access). Sign in with that password, then follow step 2. Once SSO works again with **Disable local auth** on, that password no longer signs in on its own.
+
+After a key change, also re-enter the AI provider key, the Discord client secret and any notification destination secrets, because they were encrypted with the old key too.
+
+If the licence was activated online with a licence key, re-enter that key as well: in **Settings → Licence**, select **Apply licence**, open the **Licence key** tab, enter the key and select **Activate**. Until you do, the licence keeps working until its current licence document expires, but it cannot renew online, and **Refresh licence now** reports that the stored licence key cannot be read. An uploaded licence file is not affected.
 
 #### "Failed to reach the OIDC provider" When Clicking the SSO Button
 
@@ -3364,7 +4044,7 @@ services:
       - ./internal-ca.pem:/etc/patchmon/internal-ca.pem:ro
 ```
 
-Then recreate the container with `docker compose up -d`. The server reads the file the first time it opens a TLS connection, so a restart is needed whenever you change it. If you have several CA certificates, either concatenate them into one PEM file or mount them into a directory and set `SSL_CERT_DIR` to that directory instead. The server runs as a non-root user (UID 65532), so the certificate file must be world-readable (`chmod 644 internal-ca.pem`). If it is not, PatchMon ignores it and logs the same `unknown authority` error.
+Then recreate the container with `docker compose up -d`. The server reads the file the first time it opens a TLS connection, so run `docker compose restart server` whenever you replace it. If you have several CA certificates, either concatenate them into one PEM file or mount them into a directory and set `SSL_CERT_DIR` to that directory instead. The server runs as a non-root user (UID 65532), so the certificate file must be world-readable (`chmod 644 internal-ca.pem`). If it is not, PatchMon ignores it and logs the same `unknown authority` error.
 
 On the stock PatchMon image the system CA bundle in `/etc/ssl/certs` is still loaded alongside your file, so public certificates (for example your notification destinations) keep working. Do **not** mount your CA over `/etc/ssl/certs/ca-certificates.crt`: that replaces the public bundle, and every outbound connection to a publicly signed service will then fail with the same `unknown authority` error.
 
@@ -3381,13 +4061,29 @@ The OIDC login state has a configurable window (default 600 seconds via `OIDC_SE
 - If the logs show `oidc no groups in token`, your IdP sent no groups at all. Configure it to include the groups claim. In Authentik this means adding a Scope Mapping that emits `groups`
 - Group matching is case-insensitive, so `patchmon admins` matches `PatchMon Admins`
 
+#### SSO on PatchMon Cloud {#sso-on-patchmon-cloud}
+
+On PatchMon Cloud, connecting your own identity provider depends on your plan. On a self-hosted server it is always available and none of this applies.
+
+When your Cloud plan does not include it, **Settings → OIDC / SSO** shows the notice "Single sign-on with your own identity provider is not included in your plan" and the settings on the page are disabled. The server enforces the rule as well: a request that would leave SSO switched on with a different provider, client ID, client secret, redirect URI, role mapping or sign-in policy is refused with HTTP 402 and the code `custom_sso_not_in_plan`. Loading settings from `.env` follows the same rule.
+
+What still works on such a plan:
+
+- **Signing in.** If SSO was already set up, your users keep signing in with it exactly as before.
+- **Switching SSO off.** You can switch it off at any time. You cannot switch it back on, or point it at a different provider, until your plan includes it.
+- **Discord sign-in** is separate and is not affected.
+
+To change your plan, open **Settings > Billing** and choose **Change plan** (**Add packs** on Cloud Free, **Choose a plan** during a trial), or ask the person who manages billing for your account.
+
+#### Signing in with Your PatchMon Account (PatchMon Cloud) {#signing-in-with-your-patchmon-account}
+
+PatchMon Cloud instances also offer **Continue with your PatchMon account** on the sign-in page, which signs people in with their PatchMon client portal account. It is separate from your own identity provider: it does not use the OIDC settings, is available whatever your plan, and does not stop OIDC sign-in from working. It does follow **Disable local auth**: while that is on, the button is hidden and such sign-ins are refused, so OIDC stays the only way in.
+
+Only people who already have an active user in the instance can use it, matched by email address the first time; it never creates users, apart from making the person who signed up for the instance its first superadmin. Two-factor authentication is still asked for. A superadmin can turn it off for the instance with the **Continue with your PatchMon account** switch in the **PatchMon account sign-in** panel of **Settings → OIDC / SSO**. Full details, including what users see the first time, are in the admin guide under Users, Roles, and RBAC: Signing in with your PatchMon account.
+
 #### OIDC Banners / Restrictions Appearing When They Shouldn't
 
 If you see "OIDC Authentication Enabled" banners on the Users or Roles settings pages, or the "Add User" / "Add Role" buttons are missing, `OIDC_SYNC_ROLES` is enabled. These restrictions only apply when role sync is active. If you want to use OIDC for login but manage roles locally, set `OIDC_SYNC_ROLES=false` (or leave it unset; it defaults to `false`).
-
-#### "User Not Found" Error
-
-`OIDC_AUTO_CREATE_USERS` is `false` (the default) and no matching PatchMon account exists. Either set `OIDC_AUTO_CREATE_USERS=true` or create the user account manually in PatchMon first (the email must match).
 
 #### Debug Logging
 
@@ -3397,21 +4093,21 @@ For detailed OIDC troubleshooting, enable debug logging:
 LOG_LEVEL=debug
 ```
 
-Then check the server logs:
+Run `docker compose up -d server` to apply it, then check the server logs:
 
 ```bash
 # Docker
-docker compose logs -f patchmon-server | grep -i oidc
+docker compose logs -f server | grep -i oidc
 
-# Native systemd
-journalctl -u <your-domain> -f | grep -i oidc
+# Proxmox community script (LXC)
+sudo journalctl -u patchmon-server -f | grep -i oidc
 ```
 
 ---
 
 ### Security Notes
 
-- **HTTPS is enforced** for OIDC login and callback routes when `OIDC_ENFORCE_HTTPS=true` (the default). Set `APP_ENV` to `production` in your environment. `NODE_ENV` is also accepted as a backward-compatibility alias
+- **HTTPS is enforced** for OIDC login and callback routes when `OIDC_ENFORCE_HTTPS=true` and `APP_ENV=production` (both are the defaults). `NODE_ENV` is also accepted as a backward-compatibility alias
 - **PKCE (S256)** is used for all authorization code exchanges
 - **Tokens are stored in httpOnly cookies**, not localStorage, to prevent XSS attacks
 - **Client secrets** should never be committed to version control
@@ -3447,6 +4143,7 @@ You'll need:
 | A running PatchMon instance | Reachable at a fixed URL, e.g. `https://patchmon.example.com` |
 | HTTPS on your PatchMon URL | Entra ID **will not** accept plain `http://` redirect URIs (except `http://localhost`) |
 | An existing admin account in PatchMon | So you can sign in and open Settings. If you don't have one, complete the normal setup wizard first |
+| On PatchMon Cloud, a plan that includes your own identity provider | See [SSO on PatchMon Cloud](#sso-on-patchmon-cloud). Does not apply to self-hosted servers |
 | Access to the Microsoft Entra admin center | `https://entra.microsoft.com`. You need **Application Administrator** or **Global Administrator** role on the tenant |
 
 Open two browser tabs side-by-side:
@@ -3479,7 +4176,7 @@ Before you start in Entra, grab the callback URL PatchMon will use. You'll paste
    ```
 4. Copy it. You'll need this in the next step.
 
-> **Note:** This field is read-only and is derived from the PatchMon server URL setting. If it looks wrong (e.g. `http://localhost:3000` when you're running in production), fix your **Server URL** in Settings → General first.
+> **Note:** This field is read-only and is derived from the PatchMon server URL setting. If it looks wrong (e.g. `http://localhost:3000` when you're running in production), fix it in **Settings → Server URL** first.
 
 ---
 
@@ -3528,14 +4225,14 @@ PatchMon maps Entra ID groups to PatchMon roles, so Entra must include group inf
 
 > **What PatchMon receives:** With this configuration, Entra ID sends groups as an array of GUIDs (the group Object IDs) in the `groups` claim of the ID token. You will paste those GUIDs (not group names) into PatchMon's Role Mapping table.
 
-##### Optional but recommended: add standard user claims
-
-Entra doesn't always include every OIDC-standard claim by default.
+##### Required: add the verified email claim
 
 1. Still on **Token configuration**, click **+ Add optional claim**.
 2. Token type: **ID**.
-3. Tick `email`, `family_name`, `given_name`, `preferred_username`.
+3. Tick `email`, `family_name`, `given_name`, `preferred_username` and `xms_edov`. If `xms_edov` is not offered, add it in the app manifest: find the `optionalClaims` object and add `xms_edov` to its `idToken` array.
 4. Click **Add**. If prompted to enable the Microsoft Graph `email` permission, accept.
+
+Without `xms_edov`, PatchMon refuses the first sign-in of every user with "Unable to sign in with this account". See [The Verified Email Requirement](#the-verified-email-requirement).
 
 ---
 
@@ -3591,7 +4288,7 @@ Scroll to the **OAuth2 Configuration** panel and fill in the fields using the va
 |-------------------|-------------------|
 | **Issuer URL** | `https://login.microsoftonline.com/<TENANT_ID>/v2.0`. Replace `<TENANT_ID>` with the Directory (tenant) ID from Step 2. The `/v2.0` suffix is required. |
 | **Client ID** | The Application (client) ID from Step 2 |
-| **Client Secret** | Paste the client secret Value from Step 3, then click the **Save** button next to the field. The badge will change from "Not set" to "Set" |
+| **Client Secret** | Paste the client secret Value from Step 3. Do not click **Save** next to it: that reloads the form and clears the fields you have not applied yet. **Apply** saves the secret with the rest, and the badge then changes from "Not set" to "Set" |
 | **Callback URL** | Read-only, already populated. This is the URL you registered in Entra in Step 2 |
 | **Redirect URI (optional override)** | Leave empty. Only use this if your PatchMon is behind a reverse proxy that presents a different public URL |
 | **Scopes** | Change the default `openid email profile groups` to **`openid email profile User.Read`**: remove the trailing `groups` and add `User.Read`. Entra rejects `groups` as an unknown scope. `User.Read` is required if you want PatchMon to fetch the user's Entra profile photo |
@@ -3607,7 +4304,7 @@ Click **Apply** at the bottom of the panel. You should see a toast saying **"OID
 
 #### Step 8: Configure the Toggles
 
-At the top of the OIDC / SSO page there's a **Configuration** panel with five toggles. Recommended settings for Entra ID:
+At the top of the OIDC / SSO page there's a **Configuration** panel with seven toggles. Recommended settings for Entra ID:
 
 | Toggle | Recommended | Why |
 |--------|-------------|-----|
@@ -3615,9 +4312,11 @@ At the top of the OIDC / SSO page there's a **Configuration** panel with five to
 | **Enforce HTTPS** | **ON** | Entra will not work over plain HTTP anyway |
 | **Sync roles from IdP** | **ON** | Required if you want Entra security groups to drive PatchMon roles |
 | **Disable local auth** | **OFF** (for now) | Leave this off until you've confirmed SSO works. You can enable it later |
+| **Superadmin password login if SSO is down** | **OFF** | Has no effect until **Disable local auth** is on. See [Password Login When the SSO Provider Is Unreachable](#sso-provider-unreachable-password-login) |
 | **Auto-create users** | **ON** | Creates PatchMon accounts automatically on first login so you don't have to pre-provision users |
+| **Trust unverified email** | **OFF** | Not needed once Entra sends `xms_edov` (Step 4) |
 
-No Save button is needed for the toggles at the top (except **Enable OIDC / SSO**, which saves immediately). The other four are applied when you click **Apply** in the OAuth2 Configuration panel.
+No Save button is needed for the toggles at the top (except **Enable OIDC / SSO**, which saves immediately). The other six are applied when you click **Apply** in the OAuth2 Configuration panel.
 
 ---
 
@@ -3679,9 +4378,13 @@ The server enforces this too: password sign-in, the two-factor step and self-ser
 
 ### Troubleshooting
 
+#### "Unable to sign in with this account"
+
+Entra signed the user in, and PatchMon refused them. The most common cause is that the ID token carries no `xms_edov` claim: the server log then shows `oidc login rejected: unverified email claim`. Add the claim as described in [Step 4](#step-4-configure-token-claims-add-groups), then sign in again. For the other causes, see ["Unable to sign in with this account" After a Successful IdP Login](#unable-to-sign-in-with-this-account-after-a-successful-idp-login).
+
 #### "OIDC is configured via .env" amber banner at the top
 
-You'll see this if OIDC environment variables were set in `.env` before the UI was used. Click **Load from .env** to import those values into the database, then remove the `OIDC_*` lines from `.env` and restart the server. From then on, everything is managed from the UI.
+You'll see this if OIDC environment variables were set in `.env` before the UI was used. Click **Load from .env** to import those values into the database, then remove the `OIDC_*` lines from `.env` and run `docker compose up -d server`. From then on, everything is managed from the UI.
 
 #### The "Sign in with Microsoft" button doesn't appear on the login page
 
@@ -3696,10 +4399,10 @@ Check the server logs; search for `oidc`. This needs `ENABLE_LOGGING=true`, whic
 
 ```bash
 # Docker
-docker compose logs patchmon-server | grep -i oidc
+docker compose logs server | grep -i oidc
 
-# Native systemd
-journalctl -u <your-service-name> | grep -i oidc
+# Proxmox community script (LXC)
+sudo journalctl -u patchmon-server | grep -i oidc
 ```
 
 #### `AADSTS50011: Reply URL does not match`
@@ -3711,7 +4414,7 @@ The redirect URI in Entra does not match the callback URL PatchMon is sending. G
 - Path is `/api/v1/auth/oidc/callback` with **no** trailing slash
 - There are no hidden whitespace characters (paste into a plain editor to check)
 
-If you're behind a reverse proxy and PatchMon is generating the wrong callback URL, fix the **Server URL** in **Settings → General** first. Do not use the "Redirect URI (optional override)" field unless you really know the proxy is presenting a different public URL.
+If you're behind a reverse proxy and PatchMon is generating the wrong callback URL, fix it in **Settings → Server URL** first. Do not use the "Redirect URI (optional override)" field unless you really know the proxy is presenting a different public URL.
 
 #### `AADSTS70011: The provided value for scope ... is not valid`
 
@@ -3735,13 +4438,13 @@ The secret is wrong, was rotated, or has expired. Create a new one in Entra (**C
 
 1. Make sure **Sync roles from IdP** toggle is ON.
 2. Confirm you pasted the Entra group **Object ID (GUID)**, not the display name, into the Role Mapping table.
-3. Check the server logs. PatchMon logs which groups it received:
+3. Check whether Entra sent any groups:
 
    ```bash
-   docker compose logs patchmon-server | grep -i "oidc groups"
+   docker compose logs server | grep -i "no groups in token"
    ```
 
-4. If logs show `oidc no groups in token`, revisit Step 4 and make sure the groups claim was added under Token configuration with **Security groups** → **Group ID**.
+4. If that prints `oidc no groups in token`, revisit Step 4 and make sure the groups claim was added under Token configuration with **Security groups** → **Group ID**.
 
 #### Logged in but no profile photo appears
 
@@ -3749,6 +4452,7 @@ The secret is wrong, was rotated, or has expired. Create a new one in Entra (**C
 2. Confirm the Entra app has **Microsoft Graph → Delegated permission → User.Read** and that **admin consent** was granted.
 3. Check whether the user actually has a profile photo set in Microsoft 365 / Entra.
 4. Sign out and sign back in after changing scopes or permissions so PatchMon gets a fresh access token.
+5. PatchMon waits up to 3 seconds for Microsoft Graph to return the photo. If Graph is slower, sign-in carries on without it and the user keeps the photo PatchMon already has; the next sign-in tries again.
 
 #### "Too many groups": user belongs to more than 200 groups
 
@@ -3758,7 +4462,7 @@ If a user is a member of 200+ groups in Entra, the token switches to a `_claim_n
 
 #### "Session Expired" after clicking the SSO button
 
-The state cookie has a 10-minute TTL by default. If users take too long on the Microsoft login page (MFA, password reset), it expires. They just need to click the SSO button again and complete the login faster. If this happens often, the TTL is configurable via `OIDC_SESSION_TTL` in `.env` (this one is not yet in the UI).
+The state cookie has a 10-minute TTL by default. If users take too long on the Microsoft login page (MFA, password reset), it expires. They just need to click the SSO button again and complete the login faster. If this happens often, the TTL is configurable via `OIDC_SESSION_TTL` in `.env` (it is not in the UI).
 
 ---
 
@@ -3779,15 +4483,15 @@ The state cookie has a 10-minute TTL by default. If users take too long on the M
 
 ### Overview
 
-The PatchMon agent is enrolled through the web UI's **Add Host** wizard. The wizard provisions a host record in the database, issues a one-time bootstrap token, and builds a ready-to-paste one-liner. Running that command on the target host downloads the platform-specific agent binary over an authenticated HTTPS channel, writes config and credentials, registers a system service, and opens a persistent WebSocket connection back to the server.
+The PatchMon agent is enrolled through the web UI's **Add Host** wizard. The wizard provisions a host record in the database and builds a ready-to-paste one-liner. Running that command on the target host downloads the platform-specific agent binary over an authenticated HTTPS channel, writes config and credentials, registers a system service, and opens a persistent WebSocket connection back to the server.
 
-This page covers the UI-driven install flow end to end. For everything that happens after the first check-in (CLI commands, service management, logs, updates), see [Managing the PatchMon Agent](#managing-the-patchmon-agent). For bulk enrolment on container hosts, see Proxmox LXC Auto-Enrollment Guide. To deploy the Windows agent to devices managed by Microsoft Intune, see the Intune chapter of the **API & Integrations Guide**.
+This page covers the UI-driven install flow end to end. For everything that happens after the first check-in (CLI commands, service management, logs, updates), see [Managing the PatchMon Agent](#managing-the-patchmon-agent). For bulk enrolment on container hosts, see Proxmox LXC Auto-Enrolment Guide. To deploy the Windows agent to devices managed by Microsoft Intune, see the Intune chapter of the **API & Integrations Guide**.
 
 #### How it Works
 
 1. The web UI calls `POST /api/v1/hosts` (admin-authenticated) to create a host row and returns a plaintext `api_id` / `api_key` pair. This is the only time the plaintext key is ever exposed.
-2. The wizard builds an install URL (`GET /api/v1/hosts/install?os=<linux|freebsd|windows>`) and pre-shares the credentials via `X-API-ID` / `X-API-KEY` headers.
-3. The server responds with an OS-specific install script. A short-lived **bootstrap token** (5-minute TTL, single-use) is embedded at the top of the script so the host can exchange it for its permanent `api_id` / `api_key` via `POST /api/v1/hosts/bootstrap/exchange`.
+2. The wizard builds an install URL (`GET /api/v1/hosts/install?os=<linux|freebsd|windows|darwin>`) and pre-shares the credentials via `X-API-ID` / `X-API-KEY` headers.
+3. The server responds with an OS-specific install script. A short-lived **bootstrap token** (5-minute TTL, single-use) is embedded at the top of the script so the host can exchange it for its permanent `api_id` / `api_key` via `POST /api/v1/hosts/bootstrap/exchange`. The Windows command hands the credentials to the script itself, so its script carries no token.
 4. The installer auto-detects architecture (via `uname -m` or `PROCESSOR_ARCHITECTURE`), downloads the matching agent binary from `GET /api/v1/hosts/agent/download`, writes `/etc/patchmon/config.yml` and `/etc/patchmon/credentials.yml` (or the Windows equivalents), and starts the service.
 5. On first `serve`, the agent opens a WebSocket to `/api/v1/agents/ws` and sends an initial report. The wizard polls `/api/v1/ws/status/{apiId}` every 2 seconds and moves through four states: **Waiting for connection → Connected → Receiving initial report → Done**. It then redirects you to the host detail page.
 
@@ -3797,20 +4501,22 @@ Before you enrol a host, make sure:
 
 - You can log into PatchMon as a user with the `can_manage_hosts` permission (admin, superadmin, or a custom role with that permission).
 - The target host can reach the PatchMon server over HTTPS (TCP/443 or whatever port your reverse proxy exposes).
-- The target host's clock is correct. The installer checks this and will warn (or abort interactively) if the system time looks wrong. TLS and signed tokens will both fail silently if the clock drifts more than a few minutes.
-- On Linux / FreeBSD you have `root` access (or `sudo`). On Windows you have an elevated PowerShell (Run as Administrator).
+- The target host's clock is correct. The Linux and FreeBSD installer shows the date and time, and asks you to confirm them only when it runs in an interactive terminal. On Windows and macOS, check the clock yourself. TLS and signed tokens will both fail silently if the clock drifts more than a few minutes.
+- On Linux / FreeBSD you have `root` access (or `sudo`). On Windows you have an elevated PowerShell (Run as Administrator). On macOS you have an administrator account.
+
+macOS has its own install methods. See [Installing on macOS](#installing-on-macos).
 
 ### Step-by-Step Walkthrough
 
 #### Step 1: Open the Add Host Wizard
 
-Navigate to **Hosts → Add Host** in the web UI. A four-step wizard appears:
+Navigate to **Inventory → Hosts** in the web UI and click **Add Host**. A four-step wizard appears:
 
 | Step | Label | What you do |
 |------|-------|-------------|
-| 1 | Choose OS | Pick Linux, FreeBSD, or Windows |
+| 1 | Choose OS | Pick Linux, Proxmox, FreeBSD, Windows or macOS |
 | 2 | Host details | Friendly name, host groups, optional integrations |
-| 3 | Copy command | Copy the generated install one-liner |
+| 3 | Copy command | Copy the generated install one-liner (on macOS, choose one of three install methods) |
 | 4 | Connection | Wait for the agent to check in |
 
 #### Step 2: Choose the Operating System
@@ -3820,8 +4526,10 @@ Pick the OS of the target host. This determines which installer the server serve
 | OS | Installer | Binary format |
 |----|-----------|----------------|
 | **Linux** | POSIX shell script (`patchmon_install.sh`) | `patchmon-agent-linux-<arch>` |
+| **Proxmox** | The Linux script, run as root without `sudo` | `patchmon-agent-linux-<arch>` |
 | **FreeBSD** | POSIX shell script (same as Linux, with `os=freebsd` query parameter) | `patchmon-agent-freebsd-<arch>` |
 | **Windows** | PowerShell script (`patchmon_install_windows.ps1`) | `patchmon-agent-windows-<arch>.exe` |
+| **macOS** | POSIX shell script (same as Linux, with `os=darwin`), or the `PatchMonAgent.pkg` installer package | `patchmon-agent-darwin-<arch>` (the package carries a universal binary) |
 
 The **architecture is auto-detected at install time**: you do not pick it in the UI. The installer maps `uname -m` (or `PROCESSOR_ARCHITECTURE` on Windows) onto one of `amd64`, `arm64`, `arm`, or `386` and downloads the matching binary.
 
@@ -3849,7 +4557,7 @@ The wizard now shows a one-liner tailored to the OS you picked. Examples:
 ```bash
 curl -s "https://patchmon.example.com/api/v1/hosts/install" \
   -H "X-API-ID: patchmon_a1b2c3d4" \
-  -H "X-API-KEY: <64-char-key>" | sudo sh
+  -H "X-API-KEY: <64-char-key>" | sudo env PATCHMON_ALLOW_REBOOT=1 sh
 ```
 
 **FreeBSD one-liner** (note: no `sudo`; FreeBSD installs run as root directly; use `su -` first if you are not root):
@@ -3857,16 +4565,33 @@ curl -s "https://patchmon.example.com/api/v1/hosts/install" \
 ```sh
 curl -s "https://patchmon.example.com/api/v1/hosts/install?os=freebsd" \
   -H "X-API-ID: patchmon_a1b2c3d4" \
-  -H "X-API-KEY: <64-char-key>" | sh
+  -H "X-API-KEY: <64-char-key>" | env PATCHMON_ALLOW_REBOOT=1 sh
 ```
+
+`PATCHMON_ALLOW_REBOOT=1` lets PatchMon reboot the host. Turn **Allow reboot** off in the wizard and the command has `0` instead. **Allow Docker socket** adds `PATCHMON_ALLOW_DOCKER=1`.
 
 **Windows one-liner** (elevated PowerShell, single line):
 
 ```powershell
-Invoke-WebRequest -Uri "https://patchmon.example.com/api/v1/hosts/install?os=windows" -Headers @{"X-API-ID"="patchmon_a1b2c3d4"; "X-API-KEY"="<64-char-key>"} -UseBasicParsing -OutFile "$env:TEMP\patchmon-install.ps1"; Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force; & "$env:TEMP\patchmon-install.ps1"
+$ok = $false; $d = "$env:ProgramFiles\PatchMon-setup-$([guid]::NewGuid())"; try { New-Item -ItemType Directory -Path $d -ErrorAction Stop | Out-Null; $global:LASTEXITCODE = 1; & "$env:SystemRoot\System32\icacls.exe" $d /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" | Out-Null; if ($LASTEXITCODE -ne 0) { throw "Could not restrict access to $d" }; $env:PATCHMON_API_ID = "patchmon_a1b2c3d4"; $env:PATCHMON_API_KEY = "<64-char-key>"; Invoke-WebRequest -Uri "https://patchmon.example.com/api/v1/hosts/install?os=windows" -Headers @{"X-API-ID"=$env:PATCHMON_API_ID; "X-API-KEY"=$env:PATCHMON_API_KEY; "X-PatchMon-Credentials"="env"} -UseBasicParsing -OutFile "$d\patchmon-install.ps1" -ErrorAction Stop; Unblock-File -LiteralPath "$d\patchmon-install.ps1"; try { Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned -Force } catch { }; & "$d\patchmon-install.ps1"; $ok = $? } finally { $env:PATCHMON_API_KEY = $null; if (Test-Path -LiteralPath $d) { Remove-Item -LiteralPath $d -Recurse -Force } }; if (-not $ok) { throw "The PatchMon install did not finish." }
 ```
 
-Click **Copy command**. The wizard advances to **Step 5: Connection** automatically.
+The command keeps the script in a new folder under `C:\Program Files` that only SYSTEM and Administrators can open, and deletes the folder afterwards. It works the same from an administrator's PowerShell and from an RMM tool that runs commands as SYSTEM. If the install does not finish, or the PatchMon service does not start within about 30 seconds, the command ends with an error: a window you pasted it into stays open, and `powershell.exe` returns a non-zero exit code, both with `-Command` and with `-File` for a command saved as a script. The removal commands under **Settings → Agent Updates** do the same.
+
+**Keys in PowerShell's logs.** PowerShell can write the text of commands to the event log `Microsoft-Windows-PowerShell/Operational` (event 4104), and every user who can sign in to the machine can read that log. By itself it records only commands that hold certain words, such as names of programming functions. The command that PatchMon shows you holds none of the words on PowerShell's published list, and splits one that occurs in your server's address. So copy the command from PatchMon rather than filling in your address and key on this page. These settings and tools can still put the key in a log, and nothing in the command can prevent it:
+
+- **Script block logging**, switched on by policy, records the text of every command.
+- **Module logging**, switched on by policy, can record the whole command with each step, also when it runs from a file.
+- **Transcription**, switched on by policy, records what is pasted into a window. Transcripts can go to a shared folder.
+- **`powershell.exe -Command "..."`**, as some RMM tools run it: PowerShell notes its own command line in its logs. The same goes for **`-EncodedCommand`**, whose text anyone can decode.
+
+So with an RMM tool, save the command as a script and run it with `powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "<path>\patchmon.ps1"`. The script holds the key too: keep it in a folder that only administrators can open, and delete it after the install.
+
+If one of the points above applies and other people use the machine, treat the key as known to them and [renew it](#renewing-the-key-of-a-windows-host) after the install.
+
+To enrol many machines, use an auto-enrolment token with an **Expiration Date** on the last day of the rollout and a **Max Hosts Per Day** no higher than you need, and delete the token when you are done. Until then, whoever has its key and secret can add hosts. See *Auto-Enrolment API Documentation* and *Deploying the Windows Agent with Microsoft Intune* in the API & Integrations Guide.
+
+Click **Copy command**. The wizard then moves on to **Connection**, its last step.
 
 ##### Windows Options
 
@@ -3879,14 +4604,32 @@ On the Windows step, two optional tick-boxes are shown:
 
 If your server is using a commercially signed TLS certificate (Let's Encrypt, commercial CA), leave both unticked.
 
+##### Renewing the Key of a Windows Host {#renewing-the-key-of-a-windows-host}
+
+These steps give a host that already reports a new API ID and key. The old ones are refused as soon as you have done step 1, so do all four in one go.
+
+1. On the host's page, choose **Actions > API keys**, then **Regenerate** on the **Quick Install** tab. Copy the new values from the **API Credentials** tab before you close the window: the key is not shown again.
+2. On the machine, open a **Command Prompt** as administrator. Do not use PowerShell, because it can write the command to a log.
+3. Set the new values and restart the agent:
+
+   ```
+   "C:\Program Files\PatchMon\patchmon-agent.exe" config set-api <API_ID> <API_KEY> <SERVER_URL>
+   net stop PatchMonAgent
+   net start PatchMonAgent
+   ```
+
+4. Check in PatchMon that the host is connected again.
+
 ##### The `--force` Flag (Linux only)
 
 The Linux installer supports a `--force` flag that bypasses broken `apt` packages during dependency installation. The wizard does not surface this by default. If `apt-get update` or `apt-get install curl` fails on the target host, re-run the install command with `--force` appended after `sh`:
 
 ```bash
 curl -s "https://patchmon.example.com/api/v1/hosts/install?force=true" \
-  -H "X-API-ID: ..." -H "X-API-KEY: ..." | sudo sh -s -- --force
+  -H "X-API-ID: ..." -H "X-API-KEY: ..." | sudo env PATCHMON_ALLOW_REBOOT=1 sh -s -- --force
 ```
+
+Keep the `PATCHMON_ALLOW_...` values from your own command. If it has `PATCHMON_ALLOW_REBOOT=0` and you leave that out, PatchMon may reboot the host.
 
 #### Step 5: Run the Command on the Target Host
 
@@ -3898,9 +4641,9 @@ Paste the command into a terminal on the target host.
 
 The installer will:
 
-1. Verify the system date/time (interactive confirmation when run on a TTY; silent continue when piped).
-2. Detect the package manager (`apt`, `dnf`, `yum`, `zypper`, `pacman`, `apk`, or `pkg`) and install `curl` if missing.
-3. Exchange the bootstrap token for the real `api_id` / `api_key` via `POST /api/v1/hosts/bootstrap/exchange`. On Windows the script checks for Administrator first, so a non-elevated run does not use up the token.
+1. On Linux and FreeBSD, show the system date and time (it asks you to confirm them in an interactive terminal, and carries on when piped).
+2. On Linux and FreeBSD, detect the package manager (`apt`, `dnf`, `yum`, `zypper`, `pacman`, `apk`, or `pkg`) and install `curl` if missing.
+3. Exchange the bootstrap token for the real `api_id` / `api_key` via `POST /api/v1/hosts/bootstrap/exchange`. On Windows the command passes them to the script directly, without a token.
 4. Create `/etc/patchmon/` (Linux/FreeBSD) or `C:\ProgramData\PatchMon\` (Windows) with `config.yml` and `credentials.yml`, both with `0600` / Administrator-only permissions.
 5. Download the matching agent binary from `GET /api/v1/hosts/agent/download?arch=<arch>&os=<os>`. If the download fails, the installer restores the previous binary and exits with an error.
 6. Run `patchmon-agent ping` to confirm credentials work.
@@ -3913,6 +4656,8 @@ The installer will:
 8. Start the service, which opens the WebSocket and sends the initial system report.
 
 On a clean host with a working network, the whole process takes 10–30 seconds.
+
+> **Proxmox VE, Backup Server and Mail Gateway:** choose **Proxmox** in the Add Host wizard and run the command as root. See "Proxmox patching" in the Admin Guide.
 
 > **Univention Corporate Server:** choose **Linux** in the Add Host wizard. The Linux install command works on UCS 5.0 and 5.2. See "Univention Corporate Server patching" in the Admin Guide.
 
@@ -3931,6 +4676,281 @@ The wizard now shows the connection progress. It polls `/api/v1/ws/status/{apiId
 
 If you close the wizard before reaching **Done**, the enrolment still completes in the background. The host appears in the **Hosts** list with status "Pending" until the first report lands, then flips to "Active".
 
+### Installing on macOS {#installing-on-macos}
+
+The macOS agent is a PatchMon PRO module. Without a licence that includes it, the server refuses macOS enrolment, the macOS agent and installer package downloads, and patch runs on Macs with HTTP 402. See [Licensing (PatchMon PRO)](#18-licensing-patchmon-pro).
+
+#### Requirements
+
+| Requirement | Detail |
+|---|---|
+| macOS version | macOS 13 Ventura or later |
+| Hardware | Apple silicon (tested). Intel Macs are built for but untested |
+| Account | An administrator account on the Mac (the install asks for its password) |
+| Homebrew | Optional. Without it the agent reports Apple software updates only |
+
+When you pick **macOS** in the Add Host wizard, step 3 shows three install methods side by side instead of a single command. The wizard starts watching for the agent straight away, so it moves on by itself once the agent connects, whichever method you use.
+
+#### Method 1: Installer package and enrolment code
+
+Best for a single Mac where someone is sitting at it.
+
+1. In the wizard's **Installer package** section, click **Download installer (PatchMonAgent.pkg)**. The same package is available from **Settings → Agent Version** when the server has macOS binaries.
+2. Open `PatchMonAgent.pkg` on the Mac and follow the Installer. It installs the agent and the **PatchMon Agent** menu bar app, starts the agent service, and opens the app. Until the Mac is enrolled, the service waits and retries in the background.
+3. Back in PatchMon, click **Get enrolment code**. The code is valid for **5 minutes** and the wizard shows a countdown. Click **Regenerate** for a fresh one.
+4. Enrol the Mac:
+   - If the PatchMon page is open on the Mac itself, click **Open in PatchMon Agent**. The app opens with the code filled in.
+   - Otherwise click **Copy code**, then click the PatchMon icon in the Mac's menu bar, choose **Enrol this Mac…**, and paste it.
+
+   Check the server address the enrolment window shows before you continue. A code opened from a link never replaces a code you have already pasted. The window warns that the code came from a link and names its server, **Enrol** is not the default button (pressing Return does not enrol), and if the code turns off certificate checking you must tick a box acknowledging that first.
+5. The app asks for an administrator password, enrols the Mac, and restarts the agent. The wizard moves on when the agent connects.
+
+If **Install Homebrew** was ticked when you generated the code, the enrolment window says "Homebrew will be installed if it is missing." The agent starts the installation within 30 minutes of enrolling. An administrator must be logged in at the Mac; if not, the agent tries again every 6 hours. After a failed installation it waits at least 24 hours, or at least an hour when GitHub's rate limit was the reason.
+
+An enrolment code can only be generated while the host's plaintext API key is on screen: straight after the host is created, or after **Regenerate** on the host's page (**Actions > API keys**, then **Quick Install**). Each code carries the server URL, a single-use bootstrap token, your **Ignore SSL self-signed** setting, and whether to install Homebrew. It does not contain the API key.
+
+If the server has no installer package, the download fails with "The macOS installer package is not available on this server yet". Use the Terminal method instead.
+
+#### Method 2: Terminal one-liner
+
+Run the command from the wizard's **Terminal** section on the Mac. It asks for your administrator password:
+
+```bash
+curl -s "https://patchmon.example.com/api/v1/hosts/install?os=darwin" \
+  -H "X-API-ID: patchmon_a1b2c3d4" \
+  -H "X-API-KEY: <64-char-key>" | sudo env PATCHMON_ALLOW_REBOOT=1 sh
+```
+
+The script:
+
+1. Creates `/usr/local/libexec/patchmon` owned by `root:wheel`. It refuses to install if any directory on that path is a symlink or is writable by group or others.
+2. Exits early if an agent is already configured and `patchmon-agent ping` succeeds.
+3. Downloads the agent binary for the Mac's architecture (`arm64` or `amd64`) and checks that it runs.
+4. Enrols with a bootstrap token embedded in the script. The command is valid for **5 minutes**; if enrolment fails, copy a fresh command from PatchMon and run it again.
+5. Installs and starts the LaunchDaemon (`patchmon-agent service install`).
+6. Creates a convenience symlink at `/usr/local/bin/patchmon-agent`, but only when `/usr/local/bin` is owned by root and not writable by group or others. On Macs where Homebrew owns `/usr/local/bin` (typical on Intel) there is no symlink; use the full path.
+7. Installs the **PatchMon Agent** menu bar app when the server has `PatchMonAgent.pkg`. It downloads the package and installs it only if `pkgutil --check-signature` shows a notarised Developer ID Installer signature from the same Apple team that signed the agent binary, and Gatekeeper (`spctl -a -t install`) accepts it. The package replaces the agent binary with its universal build, restarts the service and opens the app for the logged-in user; the enrolment from step 4 is kept, so the app shows the Mac as enrolled. When there is no package, or any check fails, the script keeps the agent it installed, prints why the app was not installed, and finishes successfully. You can install `PatchMonAgent.pkg` later to add the app.
+
+The `--force` flag does not apply to this method.
+
+The direct host auto-enrolment command from **Settings → API integrations** also works on macOS when run with `sudo`.
+
+#### Method 3: Fleet or MDM deployment
+
+For many Macs, use an auto-enrolment token and a configuration profile:
+
+1. In **Settings → API integrations → Auto-enrolment (direct)**, create a token (or use an existing one) and download its **macOS profile**. See the Admin Guide for where the button is and why the token secret is needed.
+2. Deploy the profile (`.mobileconfig`) to the Macs through your MDM (Jamf, Intune, Kandji and similar).
+3. Deploy `PatchMonAgent.pkg` through the same MDM, or install it silently on each Mac:
+
+   ```bash
+   sudo installer -pkg PatchMonAgent.pkg -target /
+   ```
+
+The profile carries two payloads:
+
+| Payload | Content |
+|---|---|
+| Managed preferences for `net.patchmon.agent` | `ServerURL`, `AutoEnrollKey`, `AutoEnrollSecret`, `SkipSSLVerify`, plus `EnrolmentLocked` when the profile was downloaded with **Lock enrolment** ticked (see [Enrolment lock](#macos-enrolment-lock)) |
+| Managed login items (`com.apple.servicemanagement`) | A rule for the label `net.patchmon.agent`, so macOS approves the agent's background service without asking the user |
+
+The agent service enrols the Mac itself from the managed preferences at `/Library/Managed Preferences/net.patchmon.agent.plist`; the package's install script does not enrol. If the package arrives before the profile, the service enrols as soon as the preferences appear: it checks every 30 seconds at first, backing off to every 5 minutes. Enrolment progress is in `/Library/Logs/PatchMon/agent.log`.
+
+Only **direct host** auto-enrolment tokens can produce a macOS profile.
+
+**The profile contains the auto-enrolment token secret, and any local user on a managed Mac can read it** from the managed preferences. Treat the profile as a credential. The worst case is rogue host enrolments, up to the token's limits, until you disable or delete the token; existing hosts cannot be taken over with it. Use a dedicated token for macOS, and set **max hosts per day**, an **expiry** and **allowed IP ranges** on it.
+
+#### The "Background Items Added" notification
+
+When the LaunchDaemon is installed, macOS shows a **Background Items Added** notification naming PatchMon. This is expected: the agent runs as a system LaunchDaemon. The item appears in **System Settings → General → Login Items** under **Allow in the Background**; the plist associates it with the PatchMon Agent app (`AssociatedBundleIdentifiers`). If a user switches it off, macOS stops running the agent.
+
+A profile deployed through MDM pre-approves the item through its managed login items payload, so users are not prompted and cannot switch it off.
+
+#### The PatchMon Agent menu bar app
+
+The app installed by the package shows the agent's state in the menu bar (**Connected**, **Connecting…**, **Can't connect to the server**, **Agent not responding**, **Not enrolled**, **Agent not running** or **Agent not installed**), with the server, hostname, agent version, time of the last report, outdated and security update counts, whether a reboot is required, and the last error. It reads this from `/Library/Application Support/PatchMon/status.json`, which the agent writes and which never contains credentials.
+
+When the server stops answering, the app says **Can't connect to the server** within about a minute, with the time the connection was lost and the reason, for example that the server is not accepting connections, or that it rejected the agent's credentials. The agent keeps trying and reconnects by itself. **Agent not responding** means that the agent service has stopped updating its status for more than a minute; choose **Restart Agent**.
+
+From the menu you can enrol the Mac, open PatchMon in the browser, open the agent log in Console, restart the agent (administrator password required), and turn **Launch at Login** on or off. Quitting the app does not stop the agent.
+
+**Enrol this Mac…** is greyed out, with "Install PatchMonAgent.pkg first", when the agent is not installed. On an enrolled Mac the item reads **Re-enrol…**: the window names the server the Mac is enrolled with, and you must tick **Replace the current enrolment with** the new server before you can continue. Re-enrolling replaces the Mac's credentials (it runs `enroll --force`).
+
+The menu also shows a line each for Docker (container count, image updates and the runtime, for example OrbStack), App Store apps (app count, updates, and "auto-update off" when App Store automatic updates are off) and compliance (the last mSCP baseline scanned, its score and warning count, and when it ran), once the agent has something to report for them. **Open App Store Updates…** appears when App Store updates are waiting. While PatchMon installs Homebrew the menu shows **Setting up Homebrew…**. If that fails it shows **Homebrew install failed**, and **Details…** gives the reason. When the Mac's enrolment is locked by a profile, the menu shows **Enrolment managed by your organisation**.
+
+#### Enrolment lock {#macos-enrolment-lock}
+
+A configuration profile can lock the Mac's enrolment so that a local administrator cannot move the Mac to another PatchMon server or remove the agent with PatchMon's own tools. Tick **Lock enrolment** when you download the profile (see the Admin Guide, *macOS configuration profiles*). The profile then carries `EnrolmentLocked` set to `true` in the `net.patchmon.agent` managed preferences.
+
+While the lock is in place:
+
+| Action | Result |
+|---|---|
+| `patchmon-agent enroll` on an enrolled Mac | Allowed only with `--force` and with the server named in the profile's `ServerURL`; any other server is refused. If the profile names no server, always refused |
+| `patchmon-agent enroll` on a Mac that is not enrolled yet | Allowed only with the server named in the profile's `ServerURL`; any other server is refused |
+| **Re-enrol…** / **Enrol this Mac…** in the menu bar app | Allowed only with the server named in the profile's `ServerURL`; any other server is refused |
+| `patchmon-agent service uninstall` | Refused |
+| The Terminal install command from the PatchMon UI | Refused, unless it comes from the server named in the profile's `ServerURL` |
+| The PatchMon remove script on macOS | Refused |
+
+Each refusal prints: "Enrolment is locked by your organisation's device management profile. Remove the PatchMon profile via MDM to change it." `patchmon-agent service status` reports the lock as `"enrolment_locked": true`.
+
+The agent only honours the lock when `/Library/Managed Preferences/net.patchmon.agent.plist` is a regular file owned by root and not writable by group or others, which is how macOS installs MDM-managed preferences. A file that fails those checks is ignored, with a warning in the agent log, rather than obeyed.
+
+**To lift the lock**, remove the PatchMon profile from the Mac through your MDM, or redeploy a profile downloaded with **Lock enrolment** unticked. The managed preferences go with the profile, and the commands above work again.
+
+**What the lock does not do.** It stops PatchMon's supported tools, not a determined administrator. Anyone with root on the Mac can still stop the LaunchDaemon with `launchctl` or delete the agent's files by hand. Treat the lock as protection against casual or accidental changes, and rely on the [re-enrolment alert](#macos-reenrolment-alert) and the **Host agent down** alert to tell you when a managed Mac drops off.
+
+#### Re-enrolment alert {#macos-reenrolment-alert}
+
+When an enrolled Mac is re-enrolled (`enroll --force`, or **Re-enrol…** in the menu bar app), the agent tells the server it is leaving before it writes the new credentials. It sends the notice with its current credentials to `POST /api/v1/hosts/reenrolment-notice` on the current server, and the server raises a **Host re-enrolled** alert for the host. The alert says which server the Mac was re-enrolled to (scheme and host name only) and by whom: the user who ran `sudo`, otherwise the user logged in at the Mac's screen. It is **Warning** severity when the Mac moved to a different server and **Informational** when it re-enrolled with the same server.
+
+The notice is best effort. If the current server cannot be reached within 10 seconds, re-enrolment still goes ahead, and `enroll` prints "notice: could not notify the current PatchMon server of this re-enrolment" with the reason. First enrolments send no notice.
+
+The alert type is `host_reenrolled`. It is on by default and routed to Internal Alerts; add a rule in **Reporting → Event Rules** to send it to other channels (see the Admin Guide, *Alerts Overview*).
+
+#### macOS file locations
+
+| Path | Purpose |
+|---|---|
+| `/usr/local/libexec/patchmon/patchmon-agent` | Agent binary, `root:wheel` `0755` |
+| `/usr/local/bin/patchmon-agent` | Optional symlink to the binary (Terminal method only, see above) |
+| `/etc/patchmon/config.yml` | Agent configuration (root only, `0600`) |
+| `/etc/patchmon/credentials.yml` | API credentials (root only, `0600`) |
+| `/Library/LaunchDaemons/net.patchmon.agent.plist` | LaunchDaemon, label `net.patchmon.agent` |
+| `/Library/Logs/PatchMon/agent.log` | Agent log, rotated by the agent |
+| `/Library/Logs/PatchMon/launchd.log` | Standard output and error captured by launchd |
+| `/Library/Logs/PatchMon/install.log` | Installer package log (root only) |
+| `/Library/Application Support/PatchMon/status.json` | Agent status for the menu bar app, world-readable, no secrets |
+| `/etc/patchmon/mscp_last_scan.json` | Summary of the last mSCP compliance scan, for the menu bar app (root only, `0600`) |
+| `/etc/patchmon/appstore_lookup.json` | 24-hour cache of App Store version lookups |
+| `/Applications/PatchMon Agent.app` | Menu bar app (installer package only) |
+
+#### macOS limitations {#macos-limitations}
+
+- **Homebrew formulae and casks** are reported and patchable. Homebrew must be at `/opt/homebrew` or `/usr/local`. The agent runs `brew` as the user who owns the Homebrew prefix, never as root, with Homebrew's auto-update turned off, and refuses a prefix owned by root. It runs `brew update` itself at most every 6 hours. Homebrew taps are reported as repositories.
+- **Casks that install through a macOS installer package** (a `pkg` or `installer` step) are report-only, because the prefix owner cannot give them the administrator rights they ask for. Pinned formulae and casks are skipped.
+- **Apple software updates** come from `softwareupdate`. Updates that install without a reboot (for example Safari or Command Line Tools) are patchable. **macOS updates that need a reboot are report-only**: install them from System Settings or your MDM. An Apple update is flagged as a security update when its title or label contains "security"; Homebrew packages are never flagged as security updates.
+- **Mac App Store apps** are collected and checked for updates. Updating them needs the PatchMon Agent package, which includes `mas`, and an administrator logged in at the Mac and signed in to the App Store. See [Mac App Store apps](#macos-app-store).
+- **Compliance scanning** uses NIST mSCP, not OpenSCAP, and is report-only. Docker Bench is not available on macOS. See [Compliance on macOS](#macos-compliance).
+- **Docker** is supported with Docker Desktop, OrbStack, Colima and Rancher Desktop. See [Docker on macOS](#macos-docker).
+- **Remote terminal** needs Remote Login turned on and the SSH proxy enabled by hand. See [Remote terminal on macOS](#macos-terminal).
+- **Formula and cask with the same name.** When a cask's token matches an installed formula, the cask is reported as `<token> (cask)` so the two stay separate.
+- **Reboot required** is set when a macOS or security release was installed after the Mac last started (read from `/Library/Receipts/InstallHistory.plist`), or when a downloaded update in `/Library/Updates` is waiting for a reboot. An update that is only available, not yet downloaded, does not set it, and neither do the routine XProtect, MRT and Gatekeeper data updates.
+
+#### Compliance on macOS {#macos-compliance}
+
+On a Mac the compliance integration runs the **NIST macOS Security Compliance Project (mSCP)** benchmarks instead of OpenSCAP. Turn it on the same way as on Linux: the **Compliance** toggle in the Add Host wizard, or **Host Detail → Integrations → Compliance**, where the scanner is listed as **macOS benchmark (NIST mSCP)**. On a Mac that toggle is the host's OS benchmark scanner (the same `compliance_openscap_enabled` flag that selects OpenSCAP on Linux).
+
+**Content.** The mSCP rules are built into the macOS agent, one bundle per macOS version, so nothing is installed or downloaded and the host needs no **Install Scanner** step. The server refuses scanner installs and SSG content upgrades for macOS hosts. Each Mac shows the mSCP release it uses as **mSCP content** on its Compliance details. New mSCP content arrives with agent updates.
+
+| macOS | mSCP release in the agent |
+|---|---|
+| 13 Ventura | `ventura_rev6` |
+| 14 Sonoma | `sonoma_rev5` |
+| 15 Sequoia | `sequoia_rev4` |
+| 26 Tahoe | `tahoe_rev3` |
+| 27 | `release_27.0` |
+
+On a macOS version without a bundle the scanner reports itself unavailable ("macOS *x* is not supported by the bundled mSCP content").
+
+The content is adapted from mSCP (https://github.com/usnistgov/macos_security) under the Creative Commons Attribution 4.0 licence. Only the fields the agent needs are kept; mSCP's discussion text is removed.
+
+**Baselines.** Each mSCP baseline appears as a scan profile:
+
+| Profile ID | Shown as |
+|---|---|
+| `cis_lvl1` | CIS Level 1 (via NIST mSCP mapping) |
+| `cis_lvl2` | CIS Level 2 (via NIST mSCP mapping) |
+| `800-53r5_low` | NIST 800-53r5 Low |
+| `800-53r5_moderate` | NIST 800-53r5 Moderate |
+| `800-53r5_high` | NIST 800-53r5 High |
+| `800-171` | NIST 800-171 |
+| `cmmc_lvl1` | CMMC Level 1 |
+| `cmmc_lvl2` | CMMC Level 2 |
+| `disa_stig` | DISA STIG |
+
+A scan with no profile chosen, including a scheduled scan, runs `cis_lvl1`. **The CIS profiles are derived from mSCP's mapping of its rules to the CIS Benchmarks. They are not a CIS-certified assessment**, and PatchMon is not a CIS-certified product. Each rule's CIS, NIST 800-53r5 and DISA STIG references are shown in its description.
+
+**How a scan runs.** The agent runs each rule's mSCP check itself, as root, with `/bin/zsh --no-rcs`, four rules at a time, and compares the output with the expected result. A check that takes longer than 30 seconds is stopped and reported as an error. The whole scan has the same 25-minute limit as other scans.
+
+| Status | Meaning |
+|---|---|
+| Pass | The check returned the expected result |
+| Fail | The check did not return the expected result |
+| Warn | "On, but not enforced by a configuration profile". The strict mSCP check expects the setting to be enforced by a configuration profile and failed, but the setting is on (for example the firewall, Gatekeeper, FileVault, automatic updates or the screen saver password). The Mac is configured correctly today, but a user could turn the setting off |
+| Not applicable | The rule is for the other CPU architecture (Apple silicon or Intel), or it is a per-user rule and nobody is logged in at the Mac's screen ("Per-user rule: no user is logged in at the console") |
+| Skip | mSCP has no automated check for the rule (supplemental, manual, permanent, inherent or not-applicable rules) |
+| Error | The check could not run, or timed out |
+
+The score is passes divided by the rules that were evaluated (everything except Not applicable and Skip), so Warn and Error results lower it. Per-user rules are evaluated for whoever is logged in at the screen when the scan runs, so a scan of an unattended Mac at the login window marks them Not applicable; scan while a user is logged in for full coverage.
+
+**Report-only.** mSCP results cannot be remediated from PatchMon in this release. Per-rule remediation is refused with "Remediation is not supported for macOS in this release", and **Enable Remediation** on a scan is ignored for Macs: the scan runs without it. Apply fixes with a configuration profile from your MDM, or on the Mac itself; each failed rule carries mSCP's fix text.
+
+**Full Disk Access.** Running as root does not get past macOS privacy protection. A check that reads a file macOS protects may fail or error even though the setting is correct. If you see that, grant the agent binary (`/usr/local/libexec/patchmon/patchmon-agent`) Full Disk Access, in **System Settings → Privacy & Security → Full Disk Access** or with a Privacy Preferences Policy Control payload from your MDM. PatchMon's own profile does not include one.
+
+Docker Bench does not run on macOS. On a Mac the Docker Bench toggle is hidden and a Docker Bench scan is refused with "docker-bench scanner is not supported on macOS", even when Docker is running.
+
+#### Docker on macOS {#macos-docker}
+
+The Docker integration works on a Mac with Docker Desktop, OrbStack, Colima or Rancher Desktop. The agent runs as root and these runtimes put their socket in a user's home folder, so it looks for the Docker API in this order and uses the first one that answers:
+
+1. `DOCKER_HOST`, if it is set in the agent's environment.
+2. `/var/run/docker.sock`. Docker Desktop and OrbStack can create it as a link to their own socket.
+3. In the home folder of the user logged in at the screen, then every other user's home folder under `/Users`:
+   - `~/.docker/run/docker.sock` (Docker Desktop)
+   - `~/.orbstack/run/docker.sock` (OrbStack)
+   - `~/.colima/default/docker.sock`, then other Colima profiles (`~/.colima/<profile>/docker.sock`)
+   - `~/.rd/docker.sock` (Rancher Desktop)
+
+Most of these runtimes only run while their user is logged in, so Docker data stops when they quit. The menu bar app shows which runtime the agent found.
+
+**Registry credentials.** For the image update check the agent reads `~/.docker/config.json` of the user logged in at the screen (or the first home folder found, when nobody is), unless `DOCKER_CONFIG` is set in the agent's environment. Logins stored in that file are used. Credential helpers (`credsStore` and `credHelpers`, which Docker Desktop sets to the macOS keychain) **cannot be used by the root agent**, because root cannot read the user's keychain. Registries that rely on them are checked anonymously, so private images may show **Unknown**. Nothing fails because of it.
+
+Docker Bench is not available on macOS (see above).
+
+#### Mac App Store apps {#macos-app-store}
+
+The agent lists installed Mac App Store apps (found through Spotlight, or by looking for App Store receipts in `/Applications` when Spotlight is off) and reports them as packages with the source `app-store`. PatchMon marks them with an **App Store** badge. If an App Store app has the same name as a Homebrew package or Apple update, it is listed as `<name> (App Store)`.
+
+**Update lookup.** To find updates the agent asks Apple's public App Store lookup service (`itunes.apple.com`) for the current version of each app, at most once every 24 hours, caching the answers in `/etc/patchmon/appstore_lookup.json`. The request contains only the apps' numeric App Store IDs and a two-letter storefront country (taken from the logged-in user's region setting, falling back to `gb` and then `us`). No Apple Account, host name or other device detail is sent. An app is marked as needing an update only when Apple lists a newer Mac version; if the newer version needs a later macOS than the host runs, or Apple's answer may describe the iOS version, the app is listed with the newer version and a note instead, and is not counted as outdated. The host needs outbound HTTPS to `itunes.apple.com`.
+
+The lookup is on by default. To turn it off, add this to `/etc/patchmon/config.yml` and restart the agent with `sudo launchctl kickstart -k system/net.patchmon.agent`:
+
+```yaml
+app_store:
+  lookup_enabled: false
+```
+
+With the lookup off, nothing is sent to Apple, and App Store apps are still listed with their installed version but never shown as outdated. See [`app_store`](#macos-app-store-lookup-app_store) in the configuration reference.
+
+**Automatic updates.** The agent reads the Mac's App Store automatic update setting and shows "auto-update off" in the menu bar app when it is off. It is not sent to PatchMon.
+
+**Updating App Store apps.** `PatchMonAgent.pkg` installs its own copy of `mas` (the open-source command-line App Store client, MIT licence) at `/usr/local/libexec/patchmon/mas`, built from a pinned upstream release and signed with PatchMon's Developer ID; its licence is at `/usr/local/libexec/patchmon/mas-LICENSE` and PatchMon's changes to it are in `/usr/local/libexec/patchmon/mas-patchmon.patch`. `mas` only installs or updates apps when it runs as root, so before every update the agent checks that this file and every directory above it are owned by root, are not symlinks and cannot be written by anyone else (including through an access control list), and that the code signature is PatchMon's. It never runs a `mas` installed by Homebrew. PatchMon's build leaves out the `mas` fallback to Apple's `installer`; when the App Store needs that fallback, the update fails and you update that app in the App Store. The agent runs `mas update <app ID>` in the session of the user logged in at the screen, without root's group memberships, only when that user is an administrator signed in to the App Store, and checks the installed version afterwards. `mas` keeps a real user ID of root while it works, so App Store updates are not run for standard users.
+
+When App Store updates cannot run (an install without the package, nobody or a standard user logged in, or a `mas` that fails the checks), the run prints one line saying why and reports each App Store app as skipped, not failed. Update those apps in the App Store app or through your MDM. A dry run lists the App Store apps it would update only when App Store updates can run on that Mac; otherwise it prints the same skip lines.
+
+**App Store updates without root.** Setting `macos_mas_drop_root: true` in `/etc/patchmon/policy.yaml` (owned by root, not writable by group or others) makes the agent run `mas` entirely as the logged-in administrator, with no root privileges at all. With it on, `macos_appstore_install: true` in the same file lets the agent install, as root, App Store updates that macOS will not let `mas` install, after checking that Apple signed the package and the app for the Mac App Store. When the agent's service is installed on a Mac with no `policy.yaml` (by `PatchMonAgent.pkg`, the install script, or `sudo patchmon-agent service install`), a file with both set to `true` is written; an existing `policy.yaml` is never changed, and Macs whose agent only updates itself keep both off until an administrator adds them. The Admin Guide section *App Store apps* describes the checks, the prompt shown when the app is open, and the messages.
+
+**Install path check.** `patchmon-agent service install` (which the package runs) refuses to install the service when `/usr/local/libexec/patchmon/patchmon-agent`, or any directory above it, is not owned by root, is a symlink, can be written by a group or others, or has an access control list that grants access, and names the path. A running agent checks the same path with every check-in, logs a warning when it starts, and the host page shows "Agent installation is not secure" until the path is fixed. The installer never changes ownership under `/usr/local`; fix the named path and run the install again.
+
+Agent self-updates replace only the agent binary, so the bundled `mas` changes only when you install a newer `PatchMonAgent.pkg`.
+
+The **Install Homebrew** option (`InstallMacTools`, `patchmon-agent config set-mac-tools`) installs Homebrew only. Agents before this release also installed `mas` with Homebrew; that copy is no longer used and can be removed with `brew uninstall mas`.
+
+#### Remote terminal on macOS {#macos-terminal}
+
+The web SSH terminal works on a Mac in both modes. The Mac needs SSH turned on, and proxy mode also needs the agent's SSH proxy:
+
+1. Turn on **Remote Login** in **System Settings → General → Sharing**.
+2. For proxy mode, set `ssh-proxy-enabled: true` under `integrations:` in `/etc/patchmon/config.yml` (see [SSH Proxy](#ssh-proxy-ssh-proxy-enabled)), then restart the agent:
+
+   ```bash
+   sudo launchctl kickstart -k system/net.patchmon.agent
+   ```
+
+3. Sign in with your macOS user name. The root account is disabled on macOS, so the terminal does not suggest `root` as the user name for a Mac.
+
 ### What Gets Installed
 
 | Path (Linux / FreeBSD) | Path (Windows) | Purpose |
@@ -3939,10 +4959,15 @@ If you close the wizard before reaching **Done**, the enrolment still completes 
 | `/etc/patchmon/config.yml` | `C:\ProgramData\PatchMon\config.yml` | Agent configuration |
 | `/etc/patchmon/credentials.yml` | `C:\ProgramData\PatchMon\credentials.yml` | API credentials (`api_id`, `api_key`) |
 | `/etc/patchmon/logs/patchmon-agent.log` | `C:\ProgramData\PatchMon\patchmon-agent.log` | Rolling log file |
+| `/etc/patchmon/policy.yaml` *(Linux)* | | Host policy for the privileged helper |
 | `/etc/systemd/system/patchmon-agent.service` *(systemd)* | | systemd unit |
+| `/etc/systemd/system/patchmon-helper.socket`, `patchmon-helper.service` *(systemd)* | | Privileged helper units |
 | `/etc/init.d/patchmon-agent` *(OpenRC)* | | OpenRC init script |
+| `/etc/init.d/patchmon-helper` *(OpenRC)* | | Privileged helper init script |
 | `/usr/local/etc/rc.d/patchmon_agent` *(FreeBSD)* | | FreeBSD rc.d script |
 | | Windows Service `PatchMonAgent` | Service Control Manager entry |
+
+For macOS paths, see [macOS file locations](#installing-on-macos).
 
 From PatchMon 2.1.4 the generated `config.yml` also records the host's identity. The install command carries the ID of the host record you created, and the installer writes it as `host_id`. The installer's connectivity check (`patchmon-agent ping`) then stamps `config_version` before the service is started, so a fresh install has both keys from the start. See [`host_id`](#host_id) and [`config_version`](#config_version).
 
@@ -3965,7 +4990,7 @@ If this fails:
 
 - **DNS**: `nslookup patchmon.example.com` or `dig patchmon.example.com`. Fix `/etc/resolv.conf` or update your internal DNS.
 - **Routing / firewall**: `traceroute patchmon.example.com` and check outbound TCP/443 is allowed. Corporate firewalls frequently block egress to new hostnames.
-- **Proxy**: if the host is behind an outbound HTTP proxy, set `HTTPS_PROXY` and `HTTP_PROXY` in the environment before pasting the install command.
+- **Proxy**: if the host is behind an outbound HTTP proxy, set `HTTPS_PROXY` and `HTTP_PROXY` in the environment before pasting the install command. That covers the installer only: the systemd unit it writes does not pass the shell's environment on to the agent, so also give the service the same variables with a drop-in, as shown under [Cannot reach server: firewall](#cannot-reach-server-firewall).
 
 #### 2. Certificate validation fails
 
@@ -3976,7 +5001,7 @@ Symptoms: `curl: (60) SSL certificate problem` on Linux, or `Could not establish
   - RHEL/Rocky/Fedora: copy the CA into `/etc/pki/ca-trust/source/anchors/` and run `update-ca-trust`.
   - Alpine: `apk add ca-certificates`, then copy and `update-ca-certificates`.
   - Windows: import the CA into **Local Computer → Trusted Root Certification Authorities** via `certlm.msc`.
-- **Quick bypass (lab only)**: in the PatchMon web UI, go to **Settings → Server → Ignore SSL self-signed** and toggle it on. The server will then serve install scripts with `curl -sk` and inject `skip_ssl_verify: true` into the generated `config.yml`. On Windows, tick **Self-signed certificate (SSL bypass)** on Step 3 of the wizard before copying the command.
+- **Quick bypass (lab only)**: in the PatchMon web UI, go to **Settings → Server URL**, turn on **Ignore SSL Self-Signed Certificates** and save. The server will then serve install scripts with `curl -sk` and inject `skip_ssl_verify: true` into the generated `config.yml`. On Windows, tick **Self-signed certificate (SSL bypass)** on Step 3 of the wizard before copying the command.
 
 > Do not use `skip_ssl_verify` in production. It disables TLS verification entirely and exposes the agent to man-in-the-middle attacks. See the [Agent Configuration Reference](#agent-config-yml-reference) for more on `skip_ssl_verify`.
 
@@ -4005,7 +5030,7 @@ If users reach PatchMon from more than one URL (e.g. an external domain and an i
 CORS_ORIGIN=https://patchmon.example.com,https://patchmon.internal.lan
 ```
 
-Then restart the server container (`docker compose restart server`). See [Server Troubleshooting](#server-troubleshooting) for the full CORS section.
+Then run `docker compose up -d server`; `docker compose restart` keeps the old value. See [Server Troubleshooting](#server-troubleshooting) for the full CORS section.
 
 #### 4. Outbound port 443 blocked
 
@@ -4022,14 +5047,14 @@ If blocked, allowlist outbound TCP/443 to your PatchMon server on the egress fir
 
 #### 5. Bootstrap token expired
 
-The bootstrap token in the install command is valid for **5 minutes** and is **single-use**. If you copy the command, wait too long, and then run it, you will see:
+This applies to Linux, FreeBSD and macOS; the Windows command uses no token. Each time the install command runs, it downloads a script that carries a new bootstrap token. The token is valid for **5 minutes** and works **once**. If you save the script and run it later, or run the same copy twice, you will see:
 
 ```
 ERROR: Failed to fetch credentials. Bootstrap token may have expired.
 Please request a new installation script.
 ```
 
-The script prints the server's response between those two lines, which tells an expired token apart from any other rejection. If the script instead says the server rejected the URL this host used, the token is fine: see section 3 above. Go back to **Step 4** of the wizard and click **Copy command** again. This reuses the same host record but mints a fresh token.
+The script prints the server's response between those two lines, which tells an expired token apart from any other rejection. If the script instead says the server rejected the URL this host used, the token is fine: see section 3 above. To get a new token, run the install command again. The command itself does not expire: it works until you regenerate the host's credentials, so treat it as a secret.
 
 #### 6. Installer aborts on clock skew
 
@@ -4057,7 +5082,7 @@ The binary installed and the service started, but the host never flips to "Activ
 sudo patchmon-agent diagnostics
 sudo patchmon-agent ping
 sudo systemctl status patchmon-agent        # or: rc-service patchmon-agent status
-sudo journalctl -u patchmon-agent -n 50     # or: tail -n 50 /etc/patchmon/logs/patchmon-agent.log
+sudo tail -n 50 /etc/patchmon/logs/patchmon-agent.log
 ```
 
 For the detailed checks, see [Managing the PatchMon Agent: Common Troubleshooting](#common-troubleshooting) and [Agent Troubleshooting](#agent-troubleshooting).
@@ -4068,11 +5093,13 @@ If the "Connected" state never appears but HTTP requests work fine, your reverse
 
 ### Re-running the Installer on an Already-Enrolled Host
 
-The Linux installer is idempotent. If you paste the install command on a host that is already enrolled and healthy, it will:
+On Linux, FreeBSD and macOS, if you paste the install command on a host that is already enrolled and healthy, the installer will:
 
 1. Detect existing `config.yml`, `credentials.yml`, and binary.
 2. Run `patchmon-agent ping`.
-3. Exit early with `Agent is already configured and ping successful` and leave everything untouched.
+3. Exit early with `Agent is already configured and ping successful` and leave the agent and its configuration untouched.
+
+On Linux it installs again when the agent's service has not run for 15 seconds, or when you pass `PATCHMON_RUN_AS_ROOT=1` on a host whose agent runs as `patchmon`.
 
 To force a full reinstall:
 
@@ -4081,15 +5108,19 @@ sudo rm -f /etc/patchmon/config.yml /etc/patchmon/credentials.yml
 # then paste the install command again
 ```
 
+`policy.yaml` stays, but the **Add Host** command writes its `PATCHMON_ALLOW_REBOOT` value into it. If you set `allow_reboot: false` by hand, change that value to `0` in the command first, or use the command from the host's own page, which leaves the setting alone.
+
 Or regenerate credentials from the UI first (this rotates the API key, and the next installer run will pick up the new one).
 
 A reinstall with the install command from the host's own page writes that host's `host_id` again, so the host keeps its record in PatchMon. Do not run one host's install command on a different machine: both machines would report as the same host.
+
+**On Windows the installer always installs again**, also on a healthy host. It stops the service, replaces the agent, writes the server URL and credentials from the command, sets `skip_ssl_verify` to the server's setting and creates the service again. Your other settings in `config.yml` and a `policy.yaml` stay only when the installer keeps the data folder. It moves the folder aside when an installer older than 2.2.0 made it or when the PatchMon service is not on the machine, so save a `policy.yaml` first: see [Windows hosts with a `policy.yaml`](#windows-policy-file).
 
 ### Next Steps
 
 - [Managing the PatchMon Agent](#managing-the-patchmon-agent): CLI commands, service control, logs, updates, removal.
 - [Agent Configuration Reference (config.yml)](#agent-config-yml-reference): every config parameter, with defaults.
-- Proxmox LXC Auto-Enrollment Guide: bulk-enrol containers via the auto-enrolment token API.
+- Proxmox LXC Auto-Enrolment Guide: bulk-enrol containers via the auto-enrolment token API.
 - [Uninstalling the PatchMon Agent](#uninstalling-the-patchmon-agent): remove the agent from a host.
 - [Agent Troubleshooting](#agent-troubleshooting): quick decision tree for common symptoms.
 
@@ -4113,7 +5144,7 @@ This guide covers everything you need to manage the agent after installation: CL
 | **Credentials file** | `/etc/patchmon/credentials.yml` |
 | **Log file** | `/etc/patchmon/logs/patchmon-agent.log` |
 | **Service name** | `patchmon-agent` (systemd or OpenRC) |
-| **Runs as** | `root` |
+| **Runs as** | `patchmon` on Linux with systemd or OpenRC, with a root helper for privileged work (see [Agent privilege separation](#agent-privilege-separation)). `root` on FreeBSD, on crontab installs, and when `run_as_root: true` is set |
 | **Primary mode** | `patchmon-agent serve` (long-lived service) |
 
 #### Key Facts: Windows
@@ -4130,12 +5161,233 @@ This guide covers everything you need to manage the agent after installation: CL
 | **Primary mode** | `patchmon-agent serve` (long-lived service) |
 | **Architectures** | amd64, arm64 (Surface Pro X / Copilot+ PCs). 32-bit Windows is not supported. |
 
-> **Data directory permissions (Windows).** The installer locks `C:\ProgramData\PatchMon\` and everything in it to `SYSTEM` and the local `Administrators` group, with inheritance disabled, so `config.yml` and `credentials.yml` cannot be read by other local users. The service re-applies this lock on every start, so an older install that was left world-readable is repaired automatically the next time the service runs.
+> **Data directory permissions (Windows).** The installer locks `C:\ProgramData\PatchMon\` and everything in it to `SYSTEM` and the local `Administrators` group, with inheritance disabled, so `config.yml` and `credentials.yml` cannot be read by other local users. The service re-applies this lock on every start.
 >
-> **Upgrading from a version before this hardening.** Auto-update replaces the binary but cannot undo the fact that a credential on disk may already have been read while the directory was world-readable. After upgrading a Windows host, re-run the install command (it re-applies the directory and file permissions) rather than relying on auto-update, and regenerate that host's API credentials from Settings so any key that could have been read is rotated.
+> **Upgrading an older agent.** The first start of the new agent applies this lock. If other people can sign in to the machine, also run the install command again, which re-applies the directory and file permissions, and [renew the host's key](#renewing-the-key-of-a-windows-host). **If the host has a `policy.yaml`, save it first and follow [Windows hosts with a `policy.yaml`](#windows-policy-file):** the installer can move an older data folder aside without bringing `policy.yaml` or your own changes in `config.yml` back, and without that file the host is patched and may be rebooted.
+
+#### Key Facts: macOS
+
+| Property | Value |
+|----------|-------|
+| **Binary location** | `/usr/local/libexec/patchmon/patchmon-agent` |
+| **Configuration directory** | `/etc/patchmon/` |
+| **Config file** | `/etc/patchmon/config.yml` |
+| **Credentials file** | `/etc/patchmon/credentials.yml` |
+| **Log file** | `/Library/Logs/PatchMon/agent.log` |
+| **Service** | LaunchDaemon `net.patchmon.agent` (`/Library/LaunchDaemons/net.patchmon.agent.plist`) |
+| **Runs as** | `root` (Homebrew commands run as the Homebrew prefix owner) |
+| **Primary mode** | `patchmon-agent serve` (long-lived service) |
+| **Architectures** | arm64 (Apple silicon, tested), amd64 (Intel, untested). macOS 13 or later |
+
+The binary is not on the `PATH` unless the Terminal installer created the `/usr/local/bin/patchmon-agent` symlink, so the macOS examples in this chapter use the full path. See [Installing on macOS](#installing-on-macos).
+
+### Agent Privilege Separation (Linux) {#agent-privilege-separation}
+
+On Linux hosts where the agent is a systemd or OpenRC service, the agent runs as an unprivileged system user, `patchmon`. Everything that needs root goes through a small root helper, `patchmon-helper`, over a local socket. FreeBSD, macOS, Windows and crontab installs keep running the agent as root.
+
+**What runs where**
+
+| Runs as `patchmon` (the agent) | Runs as `root` (the helper) |
+|---|---|
+| WebSocket and HTTP connection to the server | Patch runs and dry runs (`apt-get`, `dnf`, `yum`, `zypper`, `apk`, `pacman`) |
+| Package, repository, hardware, network and system inventory | Package cache refreshes before an inventory report |
+| Docker monitoring (through the `docker` group, when allowed) | OpenSCAP install, scans, remediation and content updates; Docker Bench |
+| SSH terminal | Installing a signed agent update and restarting the agent service |
+| Reading and writing `config.yml`, `credentials.yml` and logs | Reading the hardware machine ID (`product_uuid`) |
+
+The helper never accepts a command line. The agent sends a typed request (for example "patch these named packages with apt"), and the helper checks it against the host policy and builds the command itself. Every request and its result is logged.
+
+**How a host is converted**
+
+- **Fresh install:** the install script runs `patchmon-agent harden` before it starts the service.
+- **Upgrade:** when an agent that runs as root updates itself to a version with privilege separation, the new agent converts the host on its first start and restarts as `patchmon`. Nothing needs to be done by hand. It only converts when its own service manager started it: systemd, or OpenRC's `supervise-daemon`. On systemd older than 232, such as Amazon Linux 2 and CentOS 7, the agent recognises its service from the `patchmon-agent.service` control group. Running `patchmon-agent serve` by hand from a shell never converts the host. On those older systemd versions the agent's service gets a weaker sandbox: systemd cannot make the whole file system read-only, so `/usr`, `/boot` and `/etc` (apart from `/etc/patchmon`) are read-only but the rest, including `/var`, stays writable by the `patchmon` user's normal permissions, and several of the kernel and namespace restrictions are not available.
+- **Re-running:** `sudo patchmon-agent harden` is safe to run again. If any step fails, the agent service is left running as root and the reason is printed and written to the agent log.
+- **Check before the switch:** before it changes the agent's service, `harden` starts a short check service, `patchmon-agent-check`, with the same user, sandbox and drop-in files (`patchmon-agent.service.d/`). A drop-in that replaces `ExecStart`, for example with a wrapper, must end in `patchmon-agent serve`; `harden` refuses any other command because it cannot check it. If the check service cannot start, for example because a drop-in runs a command that needs root, nothing changes: the agent keeps running as it did before, the reason is in the agent log, and the check is repeated when the agent next starts.
+- **Hosts that cannot set up the sandbox:** some hosts do not let a service set up its own mounts, for example a privileged LXC container with nesting turned off. The agent then still runs as `patchmon` with the helper, without extra capabilities, but without the eight systemd options that need such mounts: the read-only file system with its list of writable folders (`ProtectSystem`, `ReadWritePaths`), read-only home folders (`ProtectHome`), a `/tmp` of its own (`PrivateTmp`), and the protection of kernel settings, kernel modules, the kernel log and control groups (`ProtectKernelTunables`, `ProtectKernelModules`, `ProtectKernelLogs`, `ProtectControlGroups`). The agent log says so at the conversion, and `sudo patchmon-agent harden --status` and `patchmon-agent diagnostics` show which sandbox the service has. Once the host allows it, for example after you turn nesting on and restart the container, run `sudo patchmon-agent harden` to get the full sandbox. If you turn nesting off later, or move the container to a host without it, the agent's service no longer starts (`status=226/NAMESPACE`). It cannot repair that itself: see **The agent's service does not start in a container** under Troubleshooting below.
+- **Re-installing:** on a host that is already converted, the install script keeps the `patchmon` service. If `harden` fails there, the script stops with an error instead of switching the agent back to root.
+
+**Root commands on a converted host**
+
+Once a host is converted, `patchmon-agent serve`, `update-agent` and `check-version` refuse to run as root, so a root copy of the agent cannot run beside the service or replace its binary. Manage the agent with `systemctl restart patchmon-agent` or `rc-service patchmon-agent restart`. `harden`, `ping`, `report` and `diagnostics` still work as root and log to the terminal.
+
+**File layout**
+
+| Path | Owner | Mode | Purpose |
+|---|---|---|---|
+| `/usr/local/bin/patchmon-agent` | `root:root` | `0755` | Agent binary. The agent cannot change it |
+| `/etc/patchmon/` | `root:patchmon` | `1770` | Configuration directory. The sticky bit stops the agent deleting or replacing root's files |
+| `/etc/patchmon/config.yml`, `credentials.yml` | `patchmon:patchmon` | `0600` | Agent configuration and API credentials |
+| `/etc/patchmon/logs/` | `patchmon:patchmon` | `0750` | Agent log files |
+| `/etc/patchmon/policy.yaml` | `root:root` | `0644` | Host policy (below) |
+| `/etc/patchmon/machine-id` | `root:patchmon` | `0640` | Machine ID recorded at conversion, used if the helper cannot be reached |
+| `/etc/patchmon/.privsep` | `root:root` | `0644` | Marks a converted host, with the agent version that converted it |
+| `/var/lib/patchmon/` | `patchmon:patchmon` | `0700` | Agent state, including `update/` where updates are staged |
+| `/var/cache/patchmon/apk-secdb/` | `patchmon:patchmon` | `0755` | Alpine security database cache |
+| `/usr/local/share/patchmon/ssg/` | `root:root` | `0755` | SCAP content the PatchMon server supplied, kept apart from the distribution's content |
+| `/run/patchmon/helper.sock` | `root:patchmon` | `0660` | Helper socket |
+| `/etc/systemd/system/patchmon-helper.socket`, `patchmon-helper.service` | `root:root` | `0644` | Helper units (systemd starts the helper on demand) |
+| `/etc/init.d/patchmon-helper` | `root:root` | `0755` | Helper init script (OpenRC) |
+
+**Host policy: `/etc/patchmon/policy.yaml`**
+
+Only root can change this file. The helper reads it on every request, so changes apply straight away, except `allow_docker_socket`: see its row below.
+
+```yaml
+mode: full                  # full | security-only | report-only
+run_as_root: false          # true keeps the agent running as root
+allow_compliance: true      # OpenSCAP install, scans and content updates; Docker Bench
+allow_remediation: true     # OpenSCAP remediation
+allow_vuln_inventory: true  # CVE scanning inventory (PatchMon PRO)
+allow_docker_socket: false  # add patchmon to the docker group
+allow_remote_scap_fetch: false  # let OpenSCAP fetch remote resources during a scan
+allow_reboot: true          # let PatchMon reboot this host
+allow_package_cleanup: true # let policy runs remove unused packages and clean the package cache
+allow_package_purge: false  # let that removal also delete configuration files
+allow_hooks: false          # reserved, not used
+hooks_remote_managed: false # reserved, not used
+allow_guest_inventory: true # Proxmox VE nodes: send PatchMon the list of guests
+allow_guest_snapshots: false # Proxmox VE nodes: let PatchMon take and delete its own guest snapshots
+guest_snapshot_max_used_percent: 85 # no snapshot when the storage is this full
+revocation_url: ""              # optional HTTPS URL for signing key revocations
+```
+
+| Key | Default | Effect |
+|---|---|---|
+| `mode` | `full` | `full` allows everything the `allow_*` keys permit. `security-only` limits patch runs to security updates on `dnf` and `yum` and refuses real patch runs on other package managers; remediation, OpenSCAP installs and Docker socket access are refused unless their `allow_*` key is written in the file as `true`. `report-only` refuses every request that would change the host, including patch runs, cache refreshes, remediation and installs; inventory, dry runs and scans without remediation still work, and so do signed agent updates and agent restarts. Where the agent runs as root, the inventory itself refreshes the package lists on `dnf`, `yum`, `zypper` and FreeBSD, in this mode too; nothing is installed. The mode applies to every agent when this file exists, including agents that run as root and Windows, macOS and FreeBSD agents |
+| `run_as_root` | `false` | `true` skips conversion, so the agent keeps running as root |
+| `allow_compliance` | `true` | Allows OpenSCAP and Docker Bench work, and security baseline scans on Windows. It applies to every agent when this file exists, including agents that run as root and Windows, macOS and FreeBSD agents; with no file those agents carry on as before. In `security-only` mode, OpenSCAP installs, content updates and Docker Bench need it written explicitly. Docker Bench runs a third-party image, `jauderho/docker-bench-security`, in a container with the Docker socket, which is equivalent to root. This key alone decides about it: the container gets the socket even when `allow_docker_socket` is `false` |
+| `allow_vuln_inventory` | `true` | Allows the helper to collect the CVE scanning inventory as root (installed packages, running programs, listening ports, firewall state, local account states, web server virtual hosts). It changes nothing on the host. In `security-only` and `report-only` mode it must be written as `true` to collect; set it to `false` to stop collection on this host. An agent that runs as root applies the same rule |
+| `allow_remediation` | `true` | Allows OpenSCAP remediation with trusted content (see [Signed SCAP content](#agent-privilege-separation)). Like `allow_compliance`, it applies to every agent when this file exists |
+| `allow_docker_socket` | `false` | Lets the privileged helper add `patchmon` to the `docker` group so the Docker integration can read the Docker socket. Membership of that group is equivalent to root. PatchMon never writes `true` itself: use the command below, or install with `PATCHMON_ALLOW_DOCKER=1`. A host converted to run as `patchmon` by an earlier release with the Docker integration on already has `true` in this file and keeps Docker. A host converted from now on has `false` written, so its Docker status shows that it is blocked until you set it. It does not cover Docker Bench, whose container gets the socket whenever `allow_compliance` allows it. It only matters where the agent runs as `patchmon`: an agent that runs as root (`run_as_root`, macOS, FreeBSD, Windows) reads the socket itself. When the Docker integration is on and this key refuses access, the host's Docker status in PatchMon says it is blocked by `policy.yaml`, with the fix. The agent checks again within a minute of `policy.yaml` changing, so there is no need to restart it. Setting it back to `false` removes `patchmon` from the `docker` group within a minute; the agent then restarts itself to drop the group, waiting for any patch run, reboot or agent update in progress to finish first |
+| `allow_remote_scap_fetch` | `false` | Lets OpenSCAP fetch remote resources that the content references during a scan. Off by default, so a scan uses only local content. It applies to every agent when this file exists, including agents that run as root |
+| `macos_mas_drop_root` | `false` | macOS only. Runs App Store updates through `mas` entirely as the logged-in user, with no root |
+| `macos_appstore_install` | `false` | macOS only, and only with `macos_mas_drop_root: true`. Lets the agent install App Store updates that macOS refuses to let `mas` install; see the Admin Guide's App Store apps section |
+| `allow_reboot` | `true` | Lets PatchMon reboot the host, from the Reboot action or after a patch run whose reboot setting asks for it. It is `true` in `full` mode even when the key is not in the file, which includes every host installed before this key existed: set `allow_reboot: false` to stop PatchMon rebooting a host. In `security-only` mode it must be written in the file as `true`; `report-only` always refuses it. When it is `false`, the host's Reboot action is disabled and explains why |
+| `allow_package_cleanup` | `true` | Lets a host policy's run options tidy up after a successful patch run: `autoremove` removes packages that were installed only as dependencies and that nothing needs any more, and `clean_cache` empties the downloaded package cache. It is `true` in `full` mode even when the key is not in the file; in `security-only` mode it must be written as `true`; `report-only` always refuses it. A refused option is skipped with a line in the run output and the patch run goes ahead. It applies to agents that run as root when this file exists |
+| `allow_package_purge` | `false` | Lets the `purge` run option also delete the configuration files of the packages `autoremove` removes (apt, and pacman's `-Rns`). Because it deletes configuration, it is off unless written as `true` in this file, in every mode, and it also needs `allow_package_cleanup`. Without it, `autoremove` still runs and keeps the files |
+| `allow_hooks` | `false` | Reserved. Nothing uses it |
+| `hooks_remote_managed` | `false` | Reserved. Nothing uses it |
+| `allow_guest_inventory` | `true` | Proxmox VE nodes only. Lets the agent send PatchMon the list of virtual machines and containers on the node. It is `true` in `full` mode even when the key is not in the file, which includes every node whose agent was installed before this key existed. In `security-only` and `report-only` mode it must be written as `true`. See [Guest list of a Proxmox VE node](#agent-privilege-separation) |
+| `allow_guest_snapshots` | `false` | Proxmox VE nodes only. Lets PatchMon check guests on this node, read the one-time value that verifies a link, and take and delete its own snapshots. It never rolls a guest back. It must be written as `true` in every mode, and `report-only` refuses it even then. When it is off, PatchMon cannot delete the snapshots it already took either. See "Snapshot before Patching" in the Admin Guide |
+| `guest_snapshot_max_used_percent` | `85` | Proxmox VE nodes only. No snapshot is taken when the storage is this full or fuller. A whole number from 50 to 95; with any other value the whole file is treated as `report-only`. For LVM-thin it applies to data and metadata |
+| `revocation_url` | empty | An `https://` URL the helper checks, at most once every 6 hours, for a signed list of key revocations and endorsements (see [Signing key revocation](#agent-privilege-separation)). Empty turns this off; there is no default URL |
+
+If the file is missing, these defaults apply, and a file written by an older installer that lacks the newer keys gets their defaults. On macOS, installing the agent's service (by `PatchMonAgent.pkg`, the install script, or `sudo patchmon-agent service install`) on a Mac with no `policy.yaml` writes one containing only `macos_mas_drop_root: true` and `macos_appstore_install: true` (root:wheel, `0644`), so a new Mac install has both on and every other key at the default above; an existing file is never changed. The agent reports the effective values to PatchMon on every check-in, so the host page shows what the host allows. PatchMon cannot change any of these keys; you change them by editing the file on the host. These keys, except `allow_docker_socket`, also apply to hosts whose agent runs as root (FreeBSD, macOS, `run_as_root`), where the agent checks the same file itself. On Windows the file is `%ProgramData%\PatchMon\policy.yaml`, and PatchMon reboots the host with `shutdown /r /t <delay>`. Cancelling a pending reboot from PatchMon on Windows runs `shutdown /a`, which cancels any shutdown pending on the host, including one started outside PatchMon.
+
+To set these keys at install time, pass `PATCHMON_ALLOW_REBOOT`, `PATCHMON_ALLOW_PACKAGE_CLEANUP`, `PATCHMON_ALLOW_PACKAGE_PURGE`, `PATCHMON_ALLOW_HOOKS`, `PATCHMON_HOOKS_REMOTE_MANAGED` or `PATCHMON_ALLOW_DOCKER` as `0` or `1` to the install script, for example `curl -s <install URL> | sudo PATCHMON_ALLOW_REBOOT=0 sh`. The script writes the value into `policy.yaml`, creating it when needed, and leaves keys you did not pass alone. Any other value stops the install. The script reads them on Linux, FreeBSD and macOS. The **Add Host** wizard's install command always passes `PATCHMON_ALLOW_REBOOT` (`1` or `0`). On a host whose agent is running and connecting, running the command again changes nothing, not even with `--force`: to allow or block reboots there, edit `policy.yaml` as root. Only when the installer installs again, for example because the agent's service had stopped, does this command overwrite an `allow_reboot` set by hand. The command on the host's own page does not pass the flag. If a key you pass is written in a form the script cannot change safely, such as a one-line flow mapping (`{allow_reboot: true}`), the install stops and names the line; edit it by hand and run the script again. It also stops, before it has changed anything, when `policy.yaml` is a symlink, does not belong to root, can be written to by group or others, or has a second hard link in a folder others can write to: check its settings, replace it with the command in step 9 of [Before you upgrade to 2.2.0](#before-you-upgrade-to-2-2-0), and run the script again.
+
+On a host where the agent runs as root (FreeBSD, macOS, and Linux with `run_as_root`), passing any of these flags creates `policy.yaml` if it does not exist yet, and the keys that apply to every agent when the file exists then take effect with their defaults: `allow_compliance` and `allow_remediation` stay allowed, `allow_remote_scap_fetch` is off, and the package cleanup rules apply. Without a file those agents enforce none of them. `allow_docker_socket` only governs the privileged helper, so it changes nothing for an agent that runs as root.
+
+`PATCHMON_ALLOW_DOCKER=1` writes `allow_docker_socket: true`, which permits Docker on the host: where the agent runs as `patchmon`, it adds itself to the `docker` group when it starts. It does not turn the Docker integration on. Do that for the host in PatchMon; the agent starts collecting Docker data without a restart.
+
+To allow Docker on a host that is already installed, run:
+
+```bash
+sudo sh -c 'cd /etc/patchmon && [ -n "$(find . -prune -type d -user 0 \( ! -perm -020 ! -perm -002 -o -perm -1000 \))" ] || { echo "Nothing was changed: other accounts can replace files in /etc/patchmon, or it does not exist." >&2; exit 1; }; if [ -e policy.yaml ] || [ -L policy.yaml ]; then old=policy.yaml; [ -n "$(find policy.yaml -prune -type f -user 0 -links 1 ! -perm -020 ! -perm -002)" ] || { echo "Nothing was changed: /etc/patchmon/policy.yaml is not a plain file that only root can write." >&2; exit 1; }; else old=/dev/null; fi && d=$(mktemp -d .policy.XXXXXX) && sed "/^allow_docker_socket:/d" "$old" > "$d/policy.yaml" && printf "\nallow_docker_socket: true\n" >> "$d/policy.yaml" && chmod 0644 "$d/policy.yaml" && mv "$d/policy.yaml" policy.yaml && rmdir "$d"'
+```
+
+Within a minute the agent sees the change, the helper adds `patchmon` to the `docker` group, and the agent restarts itself to pick up the group. If the Docker integration is not on for the host yet, turn it on in PatchMon.
+
+The command keeps the other settings in the file, and you can run it twice. If the file is not a plain file that only root can write, it changes nothing and says so. Then check the settings in the file, replace it with the command in step 9 of [Before you upgrade to 2.2.0](#before-you-upgrade-to-2-2-0), and run this one again. If it says that other accounts can replace files in the folder, run `sudo chown root /etc/patchmon && sudo chmod o-w,+t /etc/patchmon`. A file or link that somebody put there stays, so replace the file with the command in step 9 of [Before you upgrade to 2.2.0](#before-you-upgrade-to-2-2-0), check its settings, and run this command again. It expects one setting per line, as PatchMon writes them: edit a file in another form, such as `{allow_reboot: true}`, by hand. Do the same if it has `---` below the first setting, or line ends other than the usual Linux ones, for example from Windows. After editing the file by hand, check it with `sudo cat /etc/patchmon/policy.yaml`: no setting may appear twice.
+
+A file that is not owned by root, can be written by anyone else, is a symlink, or does not parse is treated as `report-only`. So is a file with a second hard link, but only when somebody other than root can write to `/etc/patchmon` or a folder above it. `harden` will not convert the host until the file is fixed. On Windows the same goes for a file that anyone other than SYSTEM and Administrators can open, and for a data directory an older installer created. Patch runs on such a host end as failed, with a message that names the file, the reason and the fix.
+
+**Guest list of a Proxmox VE node**
+
+With server and agent 2.2.0 or later, the agent on a Proxmox VE node sends PatchMon the list of guests on that node, when it connects and every 15 minutes. PatchMon uses it to show which hypervisor a host runs on. For each guest it sends the ID, name, type, state, hardware UUID, MAC addresses and the ID Proxmox gives the guest internally. It does not send disks, notes, tags, IP addresses or other settings, and it leaves templates out.
+
+**The list is on by default, and everyone who can view hosts in PatchMon sees the names of all guests on the node**, including guests that have no PatchMon agent. To turn it off, set this as root in `/etc/patchmon/policy.yaml` on the node:
+
+```yaml
+allow_guest_inventory: false
+```
+
+PatchMon deletes the stored list at the agent's next report, within 15 minutes. The node still sends its name, its Proxmox version, whether it is in a cluster, the cluster's name and a fingerprint of the cluster's CA certificate.
+
+If the cluster has no quorum, or any part of the list cannot be read, the agent sends nothing. PatchMon keeps the last list for 7 days and then deletes it. The agent's log then has a warning that starts with `guest inventory: not sent`.
+
+One node can have 10,000 MAC addresses, and all nodes together 20,000 guests with 100,000 MAC addresses. When there is no room, guests that PatchMon already has stay, and new ones wait. The node's **Guests** tab says how many were left out, and the server's log has a warning.
+
+**Keeping the agent running as root**
+
+- Before installing, pass `PATCHMON_RUN_AS_ROOT=1` to the install script, for example `curl -s <install URL> | sudo PATCHMON_RUN_AS_ROOT=1 sh`. The script writes `run_as_root: true` to `policy.yaml`.
+- Before upgrading an existing host, create `/etc/patchmon/policy.yaml` owned by root with `run_as_root: true`.
+
+Setting `run_as_root: true` on a host that is already converted does not change it back. To return a converted host to a root agent, re-run its install command with `PATCHMON_RUN_AS_ROOT=1`, for example `curl -s <install URL> | sudo PATCHMON_RUN_AS_ROOT=1 sh`. This works with the per-host install command and the auto-enrolment command, and also on a host whose agent is working: the script reinstalls the agent with the host's existing credentials, sets `run_as_root: true`, hands `/etc/patchmon` and the agent's state back to root, and stops and disables the `patchmon-helper` service (and on systemd its socket). The signing key state in `/var/lib/patchmon-helper` is kept, so revocations stay in force. The previous `config.yml` and `credentials.yml` are kept as `.backup.<timestamp>` files in `/etc/patchmon`; a fresh `config.yml` is written, so copy across any settings you had changed in it. The Proxmox auto-enrolment script skips containers that are already enrolled, so run the install command inside the container instead.
+
+If the service manager starts the agent as root on a converted host (for example because the unit file was replaced), the agent converts the host back. If that conversion fails, the agent logs the reason and exits with status 78 rather than running as root, and keeps refusing on every later start until the cause is fixed. systemd does not restart it (`RestartPreventExitStatus=78`); on OpenRC, `supervise-daemon` stops after `respawn_max=5` attempts within `respawn_period=60` seconds. Fix the cause shown in the service log (`journalctl -u patchmon-agent` on systemd) and restart the service with `sudo systemctl restart patchmon-agent` or `sudo rc-service patchmon-agent restart`.
+
+Conversion also checks the user systemd actually runs the agent as. A drop-in under `/etc/systemd/system/patchmon-agent.service.d/` that sets `User=root`, or that gives an `ExecStart=` (or any other `Exec` line) a `+`, `!` or `!!` prefix, which runs that command as root, stops the conversion and leaves the previous unit in place. Remove that drop-in, or set `run_as_root: true` if the agent should run as root.
+
+**Signed updates**
+
+The agent only installs updates that carry a valid release signature, on Linux, FreeBSD, Windows and macOS, whether it runs as `patchmon` or as root. A macOS agent also checks Apple's code signature on the download, as before. The PatchMon server serves the signature with each agent binary: `<binary>.sig` next to it, or, when that file is missing or belongs to another binary, the one built into the published server for the agents of its own release. When the server offers no signature, the agent does not download the update at all and logs this once for that version. Otherwise the agent checks the signature against the release keys built into it, and the binary's SHA-256, operating system and architecture, before it writes the download to disk or runs it. The helper then checks all of that again, refuses a version older than the one running, and checks that the new binary reports the signed version before it replaces the old one. An agent running as root makes the same checks itself, against the revocations and endorsements it has stored, and refuses an update whose binary does not report the signed version. An older PatchMon server that sends no signatures cannot update these agents: they keep their current version and log why once per version, so upgrade the server first. Signatures are bound to the PatchMon edition, so a signature made for another edition is never accepted. Builds from `main` and pull request previews are signed with two further keys, one each, that release agents never trust; a `main` build does not trust preview signatures either. A test image therefore cannot update a production agent. An update without a valid signature is refused, and the agent keeps running its current version.
+
+**Signed SCAP content**
+
+On a converted host, the helper only scans or remediates with SCAP content it can trust:
+
+- content the PatchMon server supplied, which must carry a valid signature made with the same release keys. The helper installs it into `/usr/local/share/patchmon/ssg/`, records its SHA-256 in a file only root can read, and checks that hash again before every use; or
+- content a distribution package installed and that the package manager reports as unmodified (`dpkg --verify` or `rpm -V`).
+
+Anything else, such as datastreams an older agent running as root copied into `/usr/share/xml/scap/ssg/content/`, is refused. The agent then fetches signed content from the server and tries again. A server image built without signed content cannot update converted hosts' SCAP content, so their scans report that the content is not trusted.
+
+An agent that runs as root checks new content from the server in the same way before it puts it in place: the signature, the file name, the version, that it is not older than what is installed, and the checksum. It installs the content into `/usr/local/share/patchmon/ssg/` and uses it before the distribution's own. If a check fails, or the server sends no signature, the update is reported as failed and nothing on the host changes. Unlike a converted host, it still scans and remediates with content that was on the host before.
+
+**How releases are signed**
+
+The release signing key is never stored on GitHub or in CI. A release is prepared as a draft GitHub release with its notes, and its tag is pushed. A maintainer then runs the release signing tool on their own machine. The tool is installed from reviewed source and checks itself against a recorded fingerprint before it runs, and it never runs code from the release being signed: it only compiles it. It checks that the tag points at the expected commit on `main`, builds every Linux, FreeBSD, Windows and macOS agent with the Go version the source names, and checks that the release keys built into that commit are exactly the ones the maintainer has recorded. It refuses any agent that contains a development, edge or preview key. It downloads the SCAP content version pinned in the repository, checks it against both ComplianceAsCode's published checksum and the pinned checksum, refuses the download if it contains links, and signs the agents and datastreams.
+
+The image build verifies every signature against the release keys and stops if any is missing or invalid. It pushes the image without version tags, using a registry credential held in a protected GitHub environment. Before the release is published, the tool checks that the release's files are exactly the expected set and that the agents, signatures and checksums match what it built. Only then are the image's version tags added and the release published. Every agent on the release page, macOS included, has its `.sig` file beside it. macOS agents are built and code signed with PatchMon's Apple Developer ID on GitHub; the release tool rebuilds them from the same source and signs them only when, apart from Apple's code signature and the recorded size of the read-only segment that holds it, they are byte for byte its own build, and when that code signature names PatchMon's Apple team, uses the hardened runtime and grants no entitlements.
+
+The release repository restricts who can create or change release tags, and the image push needs a maintainer's approval.
+
+**Signing key revocation**
+
+Agents trust the release keys built into them. An offline root key, kept on an encrypted drive and never on a build machine, can sign a short list that endorses a new release key or revokes one. The PatchMon server ships the latest list in its image and passes it to agents; the privileged helper checks it against the root keys built into the agent and keeps what it accepts in `/var/lib/patchmon-helper/`, which only root can read. An agent that runs as root checks and keeps the list itself: in the same directory on Linux, in `/etc/patchmon/keys/` on FreeBSD and macOS, and in `C:\ProgramData\PatchMon\keys\` on Windows, which only SYSTEM and Administrators can open. On Windows the agent only uses a `keys` folder it created itself; any other is moved aside or deleted, and the agent starts again from the list built into it. The installer treats `C:\ProgramData\PatchMon` the same way: on a first install, or if the folder is a link, is not owned by SYSTEM or Administrators, or was created by an installer older than this release, it moves the existing folder aside to `C:\ProgramData\PatchMon.untrusted-<id>` and creates a new one. Nothing is copied from the old folder: the configuration and the credentials are written from the install command, and the agent picks up its integration and schedule settings from the server when it starts. For that case, run the install command from PatchMon; if the installer has no credentials to write, it stops without changing anything. On an upgrade, anything inside the folder that SYSTEM or Administrators do not own is moved aside rather than taken over. The installer stops the PatchMon Agent service before it does any of this; if it reports that it could not move or create the folder, a process (possibly another local account's) is holding or recreating it: end that process and run the installer again. Uninstalling removes the service, so installing again counts as a first install: the previous configuration and key state are moved aside, the configuration is written again from the install command, and the agent starts from the list built into it until the server sends the next one. The next install deletes that copy if only SYSTEM and Administrators can change it, but keeps it while it holds a `policy.yaml` and the host has none; anything else it lists for you to check and delete. A list older than the one already accepted is refused, and a revoked key stays revoked: anything signed with it, an agent update or SCAP content, is refused at any version. The server only passes the list on and cannot create or alter one.
+
+Each list carries everything in the lists before it, so a host that only ever receives the latest one still gets every revocation. Each agent release also has the list that was current when it was built compiled in, so a newly installed host, or one whose key state was reset, starts with every revocation made before that release, and an older list cannot be replayed to it. Lists for release agents and lists for test builds are signed separately and numbered separately, so one can never replace the other. Agents running a release build never trust a test-build key and refuse every test-build list. If the helper ever receives two different lists with the same number, it refuses the second and logs an error rather than ignoring it. When the installed agent's built-in list is newer than what the helper holds, the helper saves it, so installing an older agent release later keeps those revocations.
+
+If you set `revocation_url` in `policy.yaml`, the helper also fetches the list from that HTTPS address, at most once every 6 hours. On systemd hosts the helper only runs while the agent needs it, so the check happens the next time it runs after 6 hours have passed. An agent that runs as root has no helper and does not fetch this address. A redirect to a non-HTTPS address is refused. If a fetch fails, the helper does not retry early: it tries again once the next 6 hours have passed. A host learns of a revocation only through the server, this address, or a newer agent release. A host that installed an update signed with a key before that key was revoked must be reinstalled with the install script.
+
+If the helper reports that its key state cannot be trusted, it refuses agent updates and SCAP content until that is fixed. As root, either make `/var/lib/patchmon-helper` owned by root with mode `0700` and `keys.state` owned by root with mode `0600`, or delete `keys.state`, then restart the helper (`sudo systemctl restart patchmon-helper.socket`, or `sudo rc-service patchmon-helper restart` on OpenRC). After deleting it, the revocations built into the installed agent apply straight away, and the next list the server sends restores anything newer. If the error says the list built into the agent differs from the one this host already accepted with the same number, either install a newer agent release or delete `keys.state` as above. Where the agent runs as root, the same error refuses its updates: fix the directory for that operating system the same way and restart the agent service. On Windows the agent replaces a `keys` folder it did not create by itself, so this error there means it could not check or replace the folder, or that `keys.state` is not owned by SYSTEM or Administrators or grants access to anyone else. Delete `C:\ProgramData\PatchMon\keys\keys.state` as an administrator and restart the PatchMon Agent service. If the agent service does not start and its log says the data directory is untrusted, `C:\ProgramData\PatchMon` is a link or is owned by another account: run the installer again, which moves it aside and creates a new one. If the log warns that the data directory has no integrity label, the folder was created by an older installer; the agent keeps running, and running the install command again rebuilds it. If the host has a `policy.yaml`, save it first: see [Windows hosts with a `policy.yaml`](#windows-policy-file). Uninstalling with `-RemoveConfig` deletes `C:\ProgramData\PatchMon` only where SYSTEM and Administrators alone can change it, removes links without following them, and lists anything it left for you to check and delete. It keeps any folder inside that another account can change, with everything in it; a file another account owns inside a folder it deletes is deleted with that folder. Anything inside `C:\ProgramData\PatchMon` that an install moved aside because SYSTEM or Administrators do not own it is listed again by every later install until you delete it.
+
+Removing the agent keeps `/var/lib/patchmon-helper`, so a reinstalled agent keeps the revocations it had already accepted. If the host itself was compromised, delete that directory before reinstalling: its contents can no longer be trusted, and the server's list restores them.
+
+**Release key rotation**
+
+The release public keys are built into the agent, and the root key can endorse new ones. To rotate:
+
+1. Generate the new key pair on the signing machine and add its public key to the agent's list of production keys.
+2. Sign a key list with the root key that endorses the new key, and ship it with the release that is signed with the new key. Agents that already run an older release accept the new key once their helper has the list.
+3. Without that list, an agent cannot verify an update signed only with the new key. Update it by re-running the install script.
+
+**Docker registry logins**
+
+The agent running as `patchmon` cannot read `/root/.docker/config.json`. To check private registries, put a login file the `patchmon` user can read in a directory outside `/home` and `/root`, then set `DOCKER_CONFIG` for the agent with `sudo systemctl edit patchmon-agent` (add `Environment=DOCKER_CONFIG=<directory>` under `[Service]`). Otherwise those images report **Unknown**.
+
+**Troubleshooting**
+
+```bash
+sudo patchmon-agent harden --status          # user, policy, marker, and who the agent runs as
+journalctl -u patchmon-helper                # helper requests and results (systemd)
+sudo tail -f /var/log/patchmon-helper.log    # helper requests and results (OpenRC)
+systemctl status patchmon-helper.socket      # the socket systemd listens on
+ls -l /run/patchmon/helper.sock              # should be srw-rw---- root patchmon
+```
+
+- **A patch run fails with "privileged helper unavailable":** on systemd run `sudo systemctl enable --now patchmon-helper.socket`; on OpenRC run `sudo rc-service patchmon-helper restart`.
+- **A request is refused by host policy:** the message names the `policy.yaml` key or mode. Change the file as root; no restart is needed, except for `allow_docker_socket`.
+- **Updates are refused:** the server has no `.sig` file for the binary, or the binary was not signed with a trusted release key. Check the agent log and, on a converted Linux host, the helper log.
+- **A scan reports that the SCAP content is not trusted:** the server has no signed content for this host's datastream. Use a server image built with signed content, then trigger an SSG update from the host's Compliance tab.
+- **The install script ends with "its service does not run":** it checks for up to 60 seconds that the agent's service keeps running, and prints the last log lines when it does not. Fix the cause and run the script again.
+- **The install script starts an agent you had stopped:** a host counts as installed only when its agent service runs, so the install and enrolment scripts reinstall a host whose service has not run for 15 seconds. To keep an agent off, disable its service: `sudo systemctl disable --now patchmon-agent`, or on OpenRC `sudo rc-update del patchmon-agent default` and `sudo rc-service patchmon-agent stop`. Both enrolment scripts then leave the host alone and say so, as long as `patchmon-agent ping` works. If it fails, for example because the host was deleted in PatchMon, they enrol the host again and switch the agent on. The host's own install command switches the agent on again, so do not run it there. An agent that belongs to another PatchMon server is left alone as long as it can reach that server.
+- **The agent's service does not start in a container (`status=226/NAMESPACE`):** the container does not let the service set up its sandbox, and an agent that never starts cannot repair itself. Run `sudo patchmon-agent harden` in the container if it has agent 2.2.0 or later (`patchmon-agent --version` shows it). Otherwise run PatchMon's enrolment script again: it reinstalls the agent with the credentials it already has. Both bring the agent back, with the smaller sandbox described above.
+- **The agent still runs as root after an upgrade:** check the agent log for a `harden` message, fix the cause and run `sudo patchmon-agent harden`.
 
 ### Table of Contents
 
+- [Agent Privilege Separation (Linux)](#agent-privilege-separation)
 - [CLI Command Reference](#cli-command-reference)
 - [Service Management](#service-management)
 - [Viewing Logs](#viewing-logs)
@@ -4151,7 +5403,7 @@ This guide covers everything you need to manage the agent after installation: CL
 
 All commands must be run with elevated privileges:
 
-- **Linux / FreeBSD**: run as `root` or with `sudo`. The agent will refuse to run without root privileges.
+- **Linux / FreeBSD**: run as `root` or with `sudo`. The agent refuses to run as any other user, except the `patchmon` user it runs as on a converted Linux host.
 - **Windows**: run from an elevated PowerShell or `cmd` prompt (Run as Administrator). The agent requires Administrator rights to read installed-package inventory and manage its own service.
 
 #### Quick Reference
@@ -4162,17 +5414,33 @@ patchmon-agent [command] [flags]
 
 | Command | Description | Requires Root |
 |---------|-------------|:---:|
-| `serve` | Run the agent as a long-lived service (primary mode) | Yes |
+| `serve` | Run the agent as a long-lived service (primary mode) | Yes, but refused as root where the agent runs as `patchmon` |
 | `report` | Collect and send a one-off system/package report | Yes |
 | `report --json` | Output the report payload as JSON to stdout (does not send) | Yes |
 | `ping` | Test connectivity and validate API credentials | Yes |
 | `diagnostics` | Show comprehensive system and agent diagnostics | Yes |
-| `config show` | Display current configuration and credential status | No |
+| `config show` | Display current configuration and credential status | Yes |
 | `config set-api` | Configure API credentials and server URL | Yes |
 | `config sync-host-id` | Replace `host_id` in `config.yml` with the server's value (2.1.4+) | Yes |
-| `check-version` | Check if an agent update is available | Yes |
-| `update-agent` | Download and install the latest agent version | Yes |
+| `check-version` | Check if an agent update is available | Yes, but refused as root where the agent runs as `patchmon` |
+| `update-agent` | Download and install the latest agent version | Yes, but refused as root where the agent runs as `patchmon` |
+| `harden` | Run the agent as the `patchmon` user with a root helper (Linux with systemd or OpenRC only). `--no-restart` leaves the agent's service running as it is until you restart it. See [Agent privilege separation](#agent-privilege-separation) | Yes |
+| `harden --status` | Show what is in place and change nothing | Yes |
+| `vuln-scan` | Collect the inventory for CVE scanning and send it to the server (PatchMon PRO, Linux and macOS) | Yes |
+| `vuln-scan --print` | Print that inventory as JSON instead of sending it | Yes |
+| `enroll` | Enrol this Mac and write `config.yml` and `credentials.yml` (macOS only). While [enrolment is locked](#macos-enrolment-lock), only the server named in the profile is accepted | Yes |
+| `service install` / `service uninstall` | Install and start, or stop and remove, the launchd service (macOS only). `service uninstall` is refused while enrolment is locked | Yes |
+| `service status` | Print the launchd service state as JSON, including `enrolment_locked` (macOS only) | No |
+| `licences` | Print the licences of the agent and of the third-party software in it | No |
 | `--version` | Print the agent version. A flag, not a subcommand | No |
+
+On Linux with systemd or OpenRC the agent runs as the user `patchmon` by default. On such a host `serve`, `check-version` and `update-agent` stop with "this host runs the PatchMon agent as the patchmon user, so this command is refused as root". Restart the service instead of running `serve`, and use **Force Agent Version Upgrade** on the host page to update.
+
+`enroll` reads secrets from standard input, never from arguments. It takes exactly one of `--bootstrap-token-stdin` (with `--url`), `--auto-enroll-key <key> --auto-enroll-secret-stdin` (with `--url`), `--enrollment-code-stdin` (a code from the PatchMon UI) or `--from-managed-prefs` (the MDM profile). It refuses to replace existing credentials unless you pass `--force`, and restarts the service afterwards unless you pass `--no-restart`. `--skip-ssl-verify` turns certificate checking off, `--install-mac-tools` lets the agent install Homebrew if it is missing, and `--friendly-name <name>` sets the host's name in PatchMon when you enrol with an auto-enrolment token or the MDM profile (default: the hostname). For example:
+
+```bash
+pbpaste | sudo /usr/local/libexec/patchmon/patchmon-agent enroll --enrollment-code-stdin
+```
 
 #### Global Flags
 
@@ -4189,10 +5457,6 @@ These flags can be used with any command:
 
 #### `serve`: Run as a Service
 
-```bash
-sudo patchmon-agent serve
-```
-
 This is the primary operating mode. It is what the systemd/OpenRC service unit executes. When started, it:
 
 1. Loads configuration and credentials from `/etc/patchmon/`
@@ -4203,19 +5467,13 @@ This is the primary operating mode. It is what the systemd/OpenRC service unit e
 6. Syncs integration status and update interval from the server
 7. Listens for server-initiated commands (report now, update, compliance scan, etc.)
 
-You should **not** normally run `serve` manually. It is managed by the system service. If you need to test it interactively, stop the service first to avoid duplicate instances.
-
-**Example: running interactively for debugging:**
+You do not run `serve` yourself: the system service does. To see what the agent does in detail, raise its log level and watch its log file:
 
 ```bash
-# Stop the service first
-sudo systemctl stop patchmon-agent
-
-# Run with debug logging to see all output
-sudo patchmon-agent serve --log-level debug
-
-# When finished, restart the service
-sudo systemctl start patchmon-agent
+# Set log_level: "debug" in /etc/patchmon/config.yml, then:
+sudo systemctl restart patchmon-agent        # OpenRC: sudo rc-service patchmon-agent restart
+sudo tail -f /etc/patchmon/logs/patchmon-agent.log
+# Set log_level back to "info" and restart when you are done
 ```
 
 ---
@@ -4310,6 +5568,7 @@ Displays a comprehensive diagnostic report covering:
 | **System Information** | OS type/version, architecture, kernel version, hostname, machine ID |
 | **Agent Information** | Agent version, config version, host ID, config file path, credentials file path, log file path, log level |
 | **Configuration Status** | Whether config and credentials files exist (✅/❌) |
+| **Host Policy** | The `policy.yaml` in use, its mode, and whether it allows patch runs. When it does not, or when the agent does not trust the file, the reason and the fix (agent 2.2.0 and later) |
 | **Network Connectivity** | Server URL, TCP reachability test, API credential validation |
 | **Recent Logs** | Last 10 log entries from the agent log file |
 
@@ -4375,10 +5634,16 @@ Docker Update Check:
   Enabled: true (requires integrations.docker)
   Interval: 6 hours
 
+Package Upgrades:
+  Method: Full upgrade (dist-upgrade), because this is a Proxmox VE host
+  Detected on this host, not a setting
+
 Credentials:
   API ID: patchmon_a1b2c3d4
   API Key: Set ✅
 ```
+
+`Package Upgrades` appears on apt hosts other than Univention Corporate Server, from agent 2.2.0. Hosts that are not Proxmox show `Standard upgrade (upgrade --with-new-pkgs). Patch all never removes packages`.
 
 > **Security:** The API key is never shown. The output only confirms whether it is set.
 
@@ -4438,6 +5703,7 @@ The agent never replaces a non-empty `host_id` on its own. Use this command to r
 #### `check-version`: Check for Updates
 
 ```bash
+# Where the agent runs as root (FreeBSD, cron installs, run_as_root: true)
 sudo patchmon-agent check-version
 ```
 
@@ -4464,7 +5730,7 @@ To update, run: patchmon-agent update-agent
 ```
 Current version: 1.4.0
 Latest version: 1.5.0
-Status: Auto-update disabled by server administrator
+Status: Auto-update is disabled in server settings
 
 To update manually, run: patchmon-agent update-agent
 ```
@@ -4474,6 +5740,7 @@ To update manually, run: patchmon-agent update-agent
 #### `update-agent`: Update to Latest Version
 
 ```bash
+# Where the agent runs as root (FreeBSD, cron installs, run_as_root: true)
 sudo patchmon-agent update-agent
 ```
 
@@ -4489,10 +5756,12 @@ Downloads the latest agent binary from the PatchMon server and performs an in-pl
 8. Cleans up old backups (keeps the last 3)
 9. Restarts the service (systemd or OpenRC) via a helper script
 
+When the agent runs as `patchmon`, steps 5 to 9 are done by the privileged helper, and the update must also carry a valid release signature. See [Agent privilege separation](#agent-privilege-separation).
+
 **Security features:**
 - Binary hash verification is **mandatory**: the agent refuses to update if the server does not provide a hash
 - Hash mismatch (possible tampering) blocks the update
-- `skip_ssl_verify` is blocked in production environments for binary downloads
+- `skip_ssl_verify` also applies to update downloads. The update still needs a valid release signature and a matching SHA-256
 - Backup files use `0700` permissions (owner-only)
 
 > **Note:** In normal operation, the agent auto-updates when the server signals a new version. You only need to run `update-agent` manually when auto-update is disabled or if you want to force an immediate update.
@@ -4559,7 +5828,7 @@ The PatchMon agent runs as a system service managed by **systemd** (most Linux d
 
 ##### Service File Contents
 
-The installer creates this unit file automatically:
+The installer creates this unit file automatically. On a converted host, `patchmon-agent harden` replaces it with a unit that runs the agent as `patchmon` with systemd sandboxing; see [Agent privilege separation](#agent-privilege-separation). The unit below is what a host keeps with `run_as_root: true`:
 
 ```ini
 [Unit]
@@ -4573,6 +5842,7 @@ User=root
 ExecStart=/usr/local/bin/patchmon-agent serve
 Restart=always
 RestartSec=10
+RestartPreventExitStatus=78
 WorkingDirectory=/etc/patchmon
 
 # Logging
@@ -4588,7 +5858,7 @@ WantedBy=multi-user.target
 - `Restart=always`: the service automatically restarts if it crashes or is killed
 - `RestartSec=10`: waits 10 seconds before restarting (prevents rapid restart loops)
 - `After=network.target`: ensures the network is up before starting
-- Logs go to the **systemd journal** as well as the agent's own log file
+- The agent writes its messages to its own log file. The systemd journal shows only when the service starts and stops, and why it exited
 
 ##### Common systemd Commands
 
@@ -4621,32 +5891,22 @@ sudo systemctl is-active patchmon-agent
 sudo systemctl daemon-reload
 ```
 
-##### Reading systemd Journal Logs
+Where the agent runs as root, do not stop or restart its service while a patch run is at work on the host: systemd then ends everything the agent has started, and a package can be left half installed. Restarts that PatchMon starts itself wait for the run.
+
+##### Reading the Agent's Log
 
 ```bash
-# Follow logs in real-time (like tail -f)
-sudo journalctl -u patchmon-agent -f
+# Follow the log
+sudo tail -f /etc/patchmon/logs/patchmon-agent.log
 
-# Show last 50 log entries
-sudo journalctl -u patchmon-agent -n 50
+# Show the last 50 lines
+sudo tail -n 50 /etc/patchmon/logs/patchmon-agent.log
 
-# Show logs since last boot
-sudo journalctl -u patchmon-agent -b
+# Show only warnings and errors
+sudo grep -E 'level=(warning|error|fatal)' /etc/patchmon/logs/patchmon-agent.log
 
-# Show logs from the last hour
-sudo journalctl -u patchmon-agent --since "1 hour ago"
-
-# Show logs from a specific date
-sudo journalctl -u patchmon-agent --since "2026-02-12 10:00:00"
-
-# Show only errors
-sudo journalctl -u patchmon-agent -p err
-
-# Show logs without pager (useful for scripts)
-sudo journalctl -u patchmon-agent --no-pager -n 100
-
-# Export logs to a file
-sudo journalctl -u patchmon-agent --no-pager > /tmp/patchmon-logs.txt
+# Service starts, stops and exit errors (systemd journal)
+sudo journalctl -u patchmon-agent -n 50 --no-pager
 ```
 
 ---
@@ -4661,6 +5921,8 @@ sudo journalctl -u patchmon-agent --no-pager > /tmp/patchmon-logs.txt
 
 ##### Service File Contents
 
+On a converted host the script runs the agent as `command_user="patchmon:patchmon"` and needs the `patchmon-helper` service; see [Agent privilege separation](#agent-privilege-separation). A host with `run_as_root: true` keeps:
+
 ```sh
 #!/sbin/openrc-run
 
@@ -4670,8 +5932,11 @@ command="/usr/local/bin/patchmon-agent"
 command_args="serve"
 command_user="root"
 pidfile="/var/run/patchmon-agent.pid"
-command_background="yes"
-working_dir="/etc/patchmon"
+supervisor=supervise-daemon
+supervise_daemon_args="--chdir /etc/patchmon"
+respawn_delay=10
+respawn_max=5
+respawn_period=60
 
 depend() {
     need net
@@ -4731,11 +5996,13 @@ In minimal containers or environments without systemd or OpenRC, the installer s
 
 The agent is also started immediately in the background during installation.
 
+Other entries in root's crontab stay as they are. If the entry cannot be added, for example because cron is not installed, the installer says that the agent will not start after a reboot. Install cron and run the installer again, or start the agent at boot another way.
+
 ##### Managing the Crontab Fallback
 
 ```bash
 # Check for PatchMon crontab entries
-crontab -l | grep patchmon
+sudo crontab -l | grep patchmon
 
 # Stop the agent manually
 sudo pkill -f 'patchmon-agent serve'
@@ -4747,11 +6014,78 @@ sudo /usr/local/bin/patchmon-agent serve &
 sudo pkill -f 'patchmon-agent serve' && sudo /usr/local/bin/patchmon-agent serve &
 ```
 
+##### The Agent Stays Down After the Update to 2.2.0 {#agent-down-without-running-systemd}
+
+This concerns hosts where `systemctl` is installed but systemd is not running, as in some containers. The 2.1.8 agent installs the new version, but cannot restart itself there. After the update the host stays offline in PatchMon until you start the agent once, as root:
+
+```bash
+nohup /usr/local/bin/patchmon-agent serve >/dev/null 2>&1 &
+```
+
+Later updates do not need this: from 2.2.0 on, the agent restarts itself on such hosts.
+
+Then make sure that the agent also starts after a reboot. The 2.1.8 installer did not always add the `@reboot` entry shown above. This command, run as root, adds it if it is missing:
+
+```bash
+crontab -l 2>/dev/null | grep -q '^@reboot.*patchmon-agent serve' || (crontab -l 2>/dev/null; echo '@reboot /usr/local/bin/patchmon-agent serve >/dev/null 2>&1') | crontab -
+```
+
+The entry works only if cron is installed and running on the host. Check it with `crontab -l`.
+
+In a container that keeps `/run` when it restarts, as Docker does by default, cron runs `@reboot` entries only the first time it starts. Start the agent from the container's own start command there.
+
+---
+
+#### macOS launchd {#macos-launchd}
+
+On macOS the agent runs as a system LaunchDaemon with the label `net.patchmon.agent`. The installer writes the plist with `patchmon-agent service install`; do not edit it by hand, because the next `service install` rewrites it.
+
+| Property | Value |
+|---|---|
+| Plist | `/Library/LaunchDaemons/net.patchmon.agent.plist` (`root:wheel`, `0644`) |
+| Program | `/usr/local/libexec/patchmon/patchmon-agent serve` |
+| `RunAtLoad` / `KeepAlive` | Both true: starts at boot and is restarted if it exits |
+| `ThrottleInterval` | 10 seconds between restarts |
+| Standard output and error | `/Library/Logs/PatchMon/launchd.log` |
+| `AssociatedBundleIdentifiers` | `net.patchmon.agent.app`, the bundle **Login Items** associates the service with. An agent upgraded from an older version adds the key to a plist it wrote itself when the service starts; macOS reads it the next time the service is loaded, for example after a restart |
+
+`service install` refuses to run if the binary or any directory above it is a symlink, is not owned by root, or is writable by group or others.
+
+##### Common Commands
+
+```bash
+# Service state as JSON (installed, loaded, running, pid, last exit code, enrolment lock)
+/usr/local/libexec/patchmon/patchmon-agent service status
+
+# launchd's own view of the job
+sudo launchctl print system/net.patchmon.agent
+
+# Restart the agent
+sudo launchctl kickstart -k system/net.patchmon.agent
+
+# Stop and remove the service (the binary and config stay)
+sudo /usr/local/libexec/patchmon/patchmon-agent service uninstall
+
+# Install and start it again
+sudo /usr/local/libexec/patchmon/patchmon-agent service install
+
+# Tail the agent log
+sudo tail -f /Library/Logs/PatchMon/agent.log
+```
+
+An agent that is not enrolled yet does not exit and respawn. It waits for credentials, enrolling from the MDM profile if one is present, and retries every 30 seconds at first, backing off to every 5 minutes.
+
+On self-update the agent checks the new binary's code signature before it replaces the old one, then asks launchd to restart it. When the running agent is signed with an Apple Developer ID, the new binary must be signed by the same Apple team or the update is refused. An ad-hoc signed development build only requires a valid signature.
+
+For the **Background Items Added** notification, see [Installing on macOS](#installing-on-macos).
+
 ---
 
 #### Windows Service Manager
 
 On Windows the agent runs as a native Windows Service managed by Service Control Manager (SCM). The installer registers it as `PatchMonAgent` with `StartupType=Automatic` so it starts with the OS.
+
+A Windows update or app that goes past its own time limit can still be installing after the patch run has ended, and PatchMon then no longer holds back a reboot. Check the host before you restart it.
 
 ##### Service File Location
 
@@ -4816,7 +6150,7 @@ patchmon-agent config show
 
 - **Service won't start.** Check the latest application-log entries: `Get-WinEvent -LogName Application -MaxEvents 20 | Where-Object ProviderName -like '*PatchMon*'`. Common causes: missing `credentials.yml`, stale `skip_ssl_verify` setting after a server cert change, firewall blocking outbound 443/WSS.
 - **ARM64 device showing x64 in `Get-ComputerInfo`.** If you ran an older (pre-2.0.0) installer the amd64 binary may be installed and running under x64 emulation. Re-run the latest install script; it detects `PROCESSOR_ARCHITEW6432=ARM64` and swaps in the native `patchmon-agent-windows-arm64.exe`.
-- **SmartScreen / Defender blocking the `.exe`.** The binary is unsigned as of v2.0.0, so real-time protection can quarantine it or hold it open while it scans. Use `Unblock-File 'C:\Program Files\PatchMon\patchmon-agent.exe'` or authorise it via Windows Security → Virus & threat protection → Allowed threats. Code-signing is planned for a future release.
+- **SmartScreen / Defender blocking the `.exe`.** The binary is unsigned as of v2.0.0, so real-time protection can quarantine it or hold it open while it scans. Use `Unblock-File 'C:\Program Files\PatchMon\patchmon-agent.exe'` or authorise it via Windows Security → Virus & threat protection → Allowed threats.
 - **Install fails with `Program 'patchmon-agent.exe' failed to run: Access is denied`.** Same cause as the bullet above, hit during installation rather than afterwards. Since v2.1.1 the installer clears the download marker itself, waits up to 10 seconds for a scanner to release the freshly written binary, and then prints the recovery steps rather than a bare PowerShell stack. If it still fails, work through them in order:
 
   ```powershell
@@ -4830,26 +6164,27 @@ patchmon-agent config show
   Add-MpPreference -ExclusionPath 'C:\Program Files\PatchMon'
   ```
 
-  Re-running the install script is safe. On a machine managed by AppLocker or WDAC, an unsigned binary in `C:\Program Files\PatchMon` may be blocked by policy instead, which no exclusion will fix; check with `Get-AppLockerPolicy -Effective -Xml`.
-- **`Access is denied` on `config.yml`, `credentials.yml` or `patchmon-agent.log` after re-running the installer.** Installers from 2.1.4 to 2.1.8 left files that already existed in `C:\ProgramData\PatchMon\` with no permissions at all when run over an existing agent, so the agent could not read its config or rotate its log. Re-run the current install command, which resets those files to inherit the directory's permissions, or repair the host by hand from an elevated PowerShell:
+  You can run the install command again. If the host has a `policy.yaml`, save it first, because the installer can move the old data folder aside without bringing that file back: see [Windows hosts with a `policy.yaml`](#windows-policy-file). On a machine managed by AppLocker or WDAC, an unsigned binary in `C:\Program Files\PatchMon` may be blocked by policy instead, which no exclusion will fix; check with `Get-AppLockerPolicy -Effective -Xml`.
+- **`Access is denied` on `config.yml`, `credentials.yml` or `patchmon-agent.log` after re-running the installer.** Installers from 2.1.4 to 2.1.8 left files that already existed in `C:\ProgramData\PatchMon\` with no permissions at all when run over an existing agent, so the agent could not read its config or rotate its log. Re-run the current install command from PatchMon. A folder created by one of those installers has no integrity label, so the current installer moves it aside to `C:\ProgramData\PatchMon.untrusted-<id>` and writes the configuration and credentials again from the install command. It does not put back a `policy.yaml` or settings you changed by hand in `config.yml`. If the old folder holds a `policy.yaml`, the installer names it at the end and keeps that folder: without the file PatchMon may start patch runs and reboots on the host, so read the old file, copy it to `C:\ProgramData\PatchMon\policy.yaml` as administrator if it is right, and check **Host Policy** in `patchmon-agent diagnostics`. The installer stops before changing the data folder if the command carries no API credentials. Only a folder created by the current installer is kept, and then the installer gives those files back to SYSTEM and Administrators with full control. If the agent still cannot read its files after re-running the installer, repair them by hand from an elevated PowerShell:
 
   ```powershell
-  icacls "C:\ProgramData\PatchMon\*" /reset /C
+  "config.yml", "credentials.yml", "patchmon-agent.log" | ForEach-Object { icacls "C:\ProgramData\PatchMon\$_" /reset /C }
   Restart-Service PatchMonAgent
   ```
-- **Install stops after `Installing agent to ...` with `An object at the specified path C:\Users\XXXXX~1.XXX does not exist`.** Windows PowerShell 5.1 cannot delete a file through an 8.3 short `TEMP` path when the profile folder name contains a dot, such as `C:\Users\j.smith`. The current installer uses the long form of `TEMP`. With an older installer, set `$env:TEMP` and `$env:TMP` to the long path (`(Get-Item $env:TEMP).FullName`) in the same session, then re-run it.
-- **TLS errors against the PatchMon server.** Windows 10 pre-1903 defaults to TLS 1.0/1.1; the installer explicitly enables TLS 1.2 at the session level. For older hosts, update the .NET Framework or set the registry keys documented by Microsoft in the `SchUseStrongCrypto` KB article.
+- **Install stops after `Installing agent to ...` with `An object at the specified path C:\Users\XXXXX~1.XXX does not exist`.** Windows PowerShell 5.1 cannot delete a file through an 8.3 short `TEMP` path when the profile folder name contains a dot, such as `C:\Users\j.smith`. The current installer does not use `TEMP`: it downloads the agent to a temporary folder inside `C:\Program Files\PatchMon` and deletes it afterwards. With an older installer, set `$env:TEMP` and `$env:TMP` to the long path (`(Get-Item $env:TEMP).FullName`) in the same session, then re-run it.
+- **TLS errors against the PatchMon server.** Windows 10 pre-1903 defaults to TLS 1.0/1.1. The install command turns TLS 1.2 on only when **Self-signed certificate (SSL bypass)** is ticked. Otherwise, run `[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12` in the same PowerShell window first, then the install command. For older hosts, update the .NET Framework or set the registry keys documented by Microsoft in the `SchUseStrongCrypto` KB article.
 
 ### Viewing Logs
 
-The agent writes logs to two locations depending on the service manager:
+The agent writes its messages to a log file. What the service manager records besides that depends on the platform:
 
-| Service Manager | Journal / Event Log | Log File |
+| Service Manager | Service Manager's Log | Log File |
 |-----------------|:-------------------:|:--------:|
-| **systemd** | ✅ `journalctl -u patchmon-agent` | ✅ `/etc/patchmon/logs/patchmon-agent.log` |
-| **OpenRC** | ❌ | ✅ `/etc/patchmon/logs/patchmon-agent.log` |
-| **Crontab** | ❌ | ✅ `/etc/patchmon/logs/patchmon-agent.log` |
-| **Windows SCM** | ✅ Event Viewer (Application log, source `PatchMonAgent`) for service lifecycle events | ✅ `C:\ProgramData\PatchMon\patchmon-agent.log` |
+| **systemd** | `journalctl -u patchmon-agent`: service start, stop and exit errors only | `/etc/patchmon/logs/patchmon-agent.log` |
+| **OpenRC** | None | `/etc/patchmon/logs/patchmon-agent.log` |
+| **Crontab** | None | `/etc/patchmon/logs/patchmon-agent.log` |
+| **Windows SCM** | Event Viewer (Application log, source `PatchMonAgent`) for service lifecycle events | `C:\ProgramData\PatchMon\patchmon-agent.log` |
+| **macOS launchd** | `/Library/Logs/PatchMon/launchd.log` (standard output and error) | `/Library/Logs/PatchMon/agent.log` |
 
 #### Log File Details: Linux / FreeBSD
 
@@ -4887,7 +6222,7 @@ Set the log level in `/etc/patchmon/config.yml` or via the `--log-level` flag:
 | `warn` | Warnings: non-critical failures, retries, degraded operation | Noise reduction |
 | `error` | Errors only: critical failures that need attention | Minimal logging |
 
-**Change log level temporarily (until service restart):**
+**Get debug output for one report:**
 
 ```bash
 sudo patchmon-agent report --log-level debug
@@ -4948,7 +6283,7 @@ sudo patchmon-agent ping
 sudo patchmon-agent diagnostics
 
 # 4. What data would the agent send?
-sudo patchmon-agent report --json | jq '.hostname, .os_type, .os_version, .packages | length'
+sudo patchmon-agent report --json | jq '.hostname, .osType, .osVersion, (.packages | length)'
 ```
 
 #### Debugging a Problem
@@ -4960,8 +6295,6 @@ If the agent is not reporting data or appears offline:
 sudo systemctl status patchmon-agent
 
 # Step 2: Check recent logs for errors
-sudo journalctl -u patchmon-agent -n 30 --no-pager
-# or
 sudo tail -n 30 /etc/patchmon/logs/patchmon-agent.log
 
 # Step 3: Run diagnostics for full picture
@@ -4970,11 +6303,11 @@ sudo patchmon-agent diagnostics
 # Step 4: Test connectivity explicitly
 sudo patchmon-agent ping
 
-# Step 5: If needed, restart with debug logging temporarily
-sudo systemctl stop patchmon-agent
-sudo patchmon-agent serve --log-level debug
-# (Ctrl+C to stop, then restart the service normally)
-sudo systemctl start patchmon-agent
+# Step 5: If needed, turn on debug logging
+# Set log_level: "debug" in /etc/patchmon/config.yml, then:
+sudo systemctl restart patchmon-agent
+sudo tail -f /etc/patchmon/logs/patchmon-agent.log
+# Set log_level back to "info" and restart when you are done
 ```
 
 ### Manual Reporting
@@ -5062,10 +6395,11 @@ sudo systemctl restart patchmon-agent  # restart to apply changes
 
 #### How Auto-Update Works
 
-The agent checks for updates in two ways:
+The agent checks for updates in three ways:
 
-1. **After each report**: the agent queries the server for the latest version and updates automatically if one is available
-2. **Server-initiated**: the server can push an `update_agent` command via WebSocket
+1. **After a full report**: the agent queries the server for the latest version and updates automatically if one is available. A host whose inventory has not changed sends a full report at startup and then once every 24 check-ins (once a day at the default 60-minute interval); the check-ins in between are lightweight and do not check for updates.
+2. **On reconnect**: when an agent's WebSocket connects, auto-update is on for the server and the host, and the agent is older than every binary the server bundles for its OS, the server sends it an `update_agent` command between 30 seconds and about 10 minutes later (spread per host so a fleet does not download at once). Upgrading the server restarts it, so connected agents are offered the new version within about 10 minutes. A host with a patch run in progress is skipped. Just before sending, the server compares the versions again and drops the offer if the agent has already updated or the server now bundles an older version, so a server downgrade never offers an older agent. An agent that received an update in the last 15 minutes is not offered another when it reconnects.
+3. **Force update**: **Force Agent Version Upgrade** on the host detail page sends the same command immediately, regardless of the auto-update settings.
 
 When an update is detected:
 1. The new binary is downloaded from the PatchMon server
@@ -5076,7 +6410,9 @@ When an update is detected:
 
 #### Manual Update
 
-**Linux / FreeBSD:**
+**Linux where the agent runs as the `patchmon` user** (the default on systemd and OpenRC): use **Force Agent Version Upgrade** on the host page. `check-version` and `update-agent` are refused as root there.
+
+**FreeBSD, and Linux where the agent runs as root** (cron installs, `run_as_root: true`):
 
 ```bash
 # Check what version is available
@@ -5143,11 +6479,22 @@ curl -s https://patchmon.example.com/api/v1/hosts/remove | sudo sh
 
 ```powershell
 $ProgressPreference = 'SilentlyContinue'
-Invoke-WebRequest https://patchmon.example.com/api/v1/hosts/remove?os=windows -UseBasicParsing -OutFile "$env:TEMP\patchmon-remove.ps1"
-powershell.exe -ExecutionPolicy Bypass -File "$env:TEMP\patchmon-remove.ps1"
+$ok = $false
+$d = "$env:ProgramFiles\PatchMon-setup-$([guid]::NewGuid())"
+New-Item -ItemType Directory -Path $d -ErrorAction Stop | Out-Null
+try {
+    Invoke-WebRequest "https://patchmon.example.com/api/v1/hosts/remove?os=windows" -UseBasicParsing -OutFile "$d\patchmon-remove.ps1" -ErrorAction Stop
+    powershell.exe -ExecutionPolicy Bypass -File "$d\patchmon-remove.ps1"
+    $ok = $?
+} finally {
+    Remove-Item -LiteralPath $d -Recurse -Force
+}
+if (-not $ok) { throw "The PatchMon removal did not finish." }
 ```
 
 `-OutFile` writes the script to disk byte for byte. Piping the response through `iex` makes Windows PowerShell 5.1 decode it as text first, which is a common source of parser errors.
+
+**macOS:** run the Linux / FreeBSD command above in Terminal. The script detects macOS and removes the LaunchDaemon, the binary, the menu bar app, the installer package receipts, `/etc/patchmon`, `/Library/Logs/PatchMon` and `/Library/Application Support/PatchMon`. It refuses to run while [enrolment is locked](#macos-enrolment-lock) by a profile. See [Uninstalling the PatchMon Agent](#uninstalling-the-patchmon-agent).
 
 The Linux/FreeBSD script handles everything:
 - Stops the service (systemd, OpenRC, or crontab)
@@ -5162,92 +6509,25 @@ The Windows script handles the equivalent on Windows:
 - Stops the `PatchMonAgent` service
 - Kills any residual `patchmon-agent.exe` processes
 - Deletes the service via `sc.exe delete PatchMonAgent`
-- Removes `C:\Program Files\PatchMon\` and `C:\ProgramData\PatchMon\`
+- Removes the agent from `C:\Program Files\PatchMon\`. It keeps `C:\ProgramData\PatchMon\`, which holds the API credentials and logs, unless you add `-RemoveAll -Force` after `patchmon-remove.ps1"` in the command
 - Removes the install path from the system `PATH`
 
 **Options:**
 
 | Environment Variable | Default | Description |
 |---------------------|---------|-------------|
-| `REMOVE_BACKUPS` | `0` | Set to `1` to also remove backup files |
-| `SILENT` | not set | Set to `1` for silent mode (minimal output) |
+| `SILENT` | not set | Set to `1` for minimal output |
 
-**Examples:**
+The script also deletes the backups of the configuration and the binary. Copy `/etc/patchmon` first if you want to keep it.
 
 ```bash
-# Standard removal (preserves backups)
-curl -s https://patchmon.example.com/api/v1/hosts/remove | sudo sh
-
-# Remove everything including backups
-curl -s https://patchmon.example.com/api/v1/hosts/remove | sudo REMOVE_BACKUPS=1 sh
-
 # Silent removal (for automation)
 curl -s https://patchmon.example.com/api/v1/hosts/remove | sudo SILENT=1 sh
-
-# Silent removal with backup cleanup
-curl -s https://patchmon.example.com/api/v1/hosts/remove | sudo REMOVE_BACKUPS=1 SILENT=1 sh
 ```
 
 #### Method 2: Manual Removal
 
-If the server is unreachable, you can remove the agent manually.
-
-**Linux / FreeBSD:**
-
-```bash
-# 1. Stop and disable the service
-sudo systemctl stop patchmon-agent
-sudo systemctl disable patchmon-agent
-sudo rm -f /etc/systemd/system/patchmon-agent.service
-sudo systemctl daemon-reload
-# or for OpenRC:
-sudo rc-service patchmon-agent stop
-sudo rc-update del patchmon-agent default
-sudo rm -f /etc/init.d/patchmon-agent
-
-# 2. Kill any remaining processes
-sudo pkill -f patchmon-agent
-
-# 3. Remove the binary and backups
-sudo rm -f /usr/local/bin/patchmon-agent
-sudo rm -f /usr/local/bin/patchmon-agent.backup.*
-
-# 4. Remove configuration and logs
-sudo rm -rf /etc/patchmon/
-
-# 5. Remove crontab entries (if any)
-crontab -l 2>/dev/null | grep -v "patchmon-agent" | crontab -
-
-# 6. Verify removal
-which patchmon-agent          # should return nothing
-ls /etc/patchmon/ 2>/dev/null # should show "No such file or directory"
-systemctl status patchmon-agent 2>&1 | head -1  # should show "not found"
-```
-
-**Windows (elevated PowerShell):**
-
-```powershell
-# 1. Stop and delete the service
-Stop-Service  -Name PatchMonAgent -Force -ErrorAction SilentlyContinue
-sc.exe delete PatchMonAgent
-
-# 2. Kill any remaining processes
-Get-Process -Name patchmon-agent -ErrorAction SilentlyContinue | Stop-Process -Force
-
-# 3. Remove the binary and data directories
-Remove-Item -Recurse -Force 'C:\Program Files\PatchMon'
-Remove-Item -Recurse -Force 'C:\ProgramData\PatchMon'
-
-# 4. Remove the install path from the system PATH
-$installPath = 'C:\Program Files\PatchMon'
-$currentPath = [Environment]::GetEnvironmentVariable('Path', [EnvironmentVariableTarget]::Machine)
-$newPath = ($currentPath -split ';' | Where-Object { $_ -and $_ -ne $installPath }) -join ';'
-[Environment]::SetEnvironmentVariable('Path', $newPath, [EnvironmentVariableTarget]::Machine)
-
-# 5. Verify
-Get-Service -Name PatchMonAgent -ErrorAction SilentlyContinue   # should return nothing
-Test-Path 'C:\Program Files\PatchMon'                           # should be False
-```
+If the server is unreachable, remove the agent by hand. The steps for each platform, including the privileged helper and the `patchmon` user on Linux, are under [Method 2: Manual Removal](#manual-removal) in the next chapter.
 
 > **Important:** Removing the agent from the host does **not** remove the host entry from PatchMon. To fully decommission a host, also delete it from the PatchMon web UI (Hosts page).
 
@@ -5273,7 +6553,7 @@ sudo patchmon-agent report
 
 #### Agent's WS Pill is Red in PatchMon
 
-The agent's WebSocket connection is down and has been disconnected for longer than the `host_down` threshold (default 30 seconds). Note: this pill alone does **not** mean the host is offline — check the **Reporting** pill too. If Reporting is green, the host is alive and pushing reports, but the real-time control channel is unavailable.
+The agent's WebSocket connection is down and has been disconnected for longer than the `host_down` threshold: the one in the host's policy or, where no policy sets it, the global one (default 30 seconds). Note: this pill alone does **not** mean the host is offline . Check the **Reporting** pill too. If Reporting is green, the host is alive and pushing reports, but the real-time control channel is unavailable.
 
 ```bash
 # Check if the service is running
@@ -5281,6 +6561,7 @@ sudo systemctl is-active patchmon-agent
 
 # If not running, check why it stopped
 sudo journalctl -u patchmon-agent -n 50 --no-pager
+sudo tail -n 50 /etc/patchmon/logs/patchmon-agent.log
 
 # Restart the service
 sudo systemctl restart patchmon-agent
@@ -5293,8 +6574,9 @@ sudo systemctl restart patchmon-agent
 sudo patchmon-agent <command>
 
 # Verify file permissions
-ls -la /etc/patchmon/config.yml        # should be -rw------- root
-ls -la /etc/patchmon/credentials.yml   # should be -rw------- root
+# config.yml and credentials.yml: -rw-------, owned by patchmon where the agent
+# runs as that user (the default on Linux from 2.2.0), otherwise by root
+ls -la /etc/patchmon/config.yml /etc/patchmon/credentials.yml
 ls -la /usr/local/bin/patchmon-agent   # should be -rwxr-xr-x root
 ```
 
@@ -5349,6 +6631,7 @@ sudo systemctl status patchmon-agent
 
 # Check logs around restart times
 sudo journalctl -u patchmon-agent --since "30 minutes ago" --no-pager
+sudo tail -n 100 /etc/patchmon/logs/patchmon-agent.log
 
 # Common causes:
 # - Invalid config.yml (syntax error)
@@ -5362,18 +6645,11 @@ sudo journalctl -u patchmon-agent --since "30 minutes ago" --no-pager
 # Check current version
 patchmon-agent --version
 
-# Check if update is available
-sudo patchmon-agent check-version
-
-# Check if auto-update was recently performed
-ls -la /etc/patchmon/.last_update_timestamp
-
-# Try manual update
-sudo patchmon-agent update-agent
-
-# Check for update loop prevention (5-minute cooldown)
-# If you see "update was performed X ago", wait 5 minutes
+# See what the agent says about updates
+sudo grep -i update /etc/patchmon/logs/patchmon-agent.log | tail -n 20
 ```
+
+To update straight away, use **Force Agent Version Upgrade** on the host page. After an update the agent waits 5 minutes before it accepts the next one.
 
 ### Architecture and Supported Platforms
 
@@ -5392,8 +6668,6 @@ sudo patchmon-agent update-agent
 |-------------|-------------|----------------|
 | `amd64` | `patchmon-agent-freebsd-amd64` | Standard FreeBSD servers and jails |
 | `arm64` | `patchmon-agent-freebsd-arm64` | ARM FreeBSD servers |
-| `arm` (v6/v7) | `patchmon-agent-freebsd-arm` | Older ARM FreeBSD boards |
-| `386` | `patchmon-agent-freebsd-386` | 32-bit x86 FreeBSD (legacy) |
 
 #### Supported Architectures: Windows
 
@@ -5405,6 +6679,15 @@ sudo patchmon-agent update-agent
 32-bit Windows (x86) is not supported. All Microsoft-supported Windows versions as of 2026 are 64-bit only. Windows 10 32-bit reached EOL on 14 October 2025, and Windows 11 has never had a 32-bit edition. The PowerShell installer aborts with a clear error on 32-bit hosts rather than installing an unusable binary.
 
 The installer detects the OS architecture via `PROCESSOR_ARCHITECTURE` / `PROCESSOR_ARCHITEW6432` and downloads the matching binary automatically. ARM64 devices get a native ARM64 binary rather than the x64 emulation fallback.
+
+#### Supported Architectures: macOS
+
+| Architecture | Binary Name | Common Devices |
+|-------------|-------------|----------------|
+| `arm64` | `patchmon-agent-darwin-arm64` | Apple silicon Macs (M-series). Tested |
+| `amd64` | `patchmon-agent-darwin-amd64` | Intel Macs. Built but untested |
+
+The Terminal installer downloads the binary for the Mac's architecture. `PatchMonAgent.pkg` carries a universal binary covering both.
 
 #### Supported Operating Systems: Linux
 
@@ -5425,25 +6708,33 @@ The installer detects the OS architecture via `PROCESSOR_ARCHITECTURE` / `PROCES
 |---|---|---|---|
 | Windows 10 (64-bit) | Service Control Manager (SCM) | Windows Update / winget | amd64. Windows 10 32-bit reached EOL on 14 October 2025 and is not supported. |
 | Windows 11 | SCM | Windows Update / winget | amd64 and native ARM64 on Copilot+ PCs |
-| Windows Server 2019 | SCM | Windows Update / winget | amd64 |
+| Windows Server 2019 | SCM | Windows Update / winget | amd64. Application patching with winget needs agent 2.2.0 or later. |
 | Windows Server 2022 | SCM | Windows Update / winget | amd64 |
 | Windows Server 2025 | SCM | Windows Update / winget | amd64 and ARM64 |
 
-The Windows agent reports installed applications (read from the Windows registry and enriched with update availability from winget) and Windows Updates (via the Windows Update Agent). From agent 2.1.4 it also installs them: Windows Updates through the Windows Update Agent, and applications through winget by their exact winget Id. Applications that winget does not recognise are reported but shown as not patchable. Chocolatey packages are not collected. Day-to-day use, including what Patch all includes and how restarts are handled, is covered under *Windows patching* in the Patching Overview chapter of the Admin Guide.
+The Windows agent reports installed applications (read from the Windows registry and enriched with update availability from winget) and Windows Updates (via the Windows Update Agent). From agent 2.1.4 it also installs them: Windows Updates through the Windows Update Agent, and applications through winget by their exact winget Id. Applications that winget does not recognise are reported but shown as not patchable. Chocolatey packages are not collected. Day-to-day use, including what Patch all includes and how reboots are handled, is covered under *Windows patching* in the Patching Overview chapter of the Admin Guide.
 
 - **Agent version.** The server refuses Windows patch runs for hosts on an agent older than 2.1.4. Upgrade the agent before patching Windows hosts.
 - **WSUS.** A host configured for WSUS needs no extra configuration. Windows Update only offers WSUS-approved updates, so PatchMon installs only those, and the host must be able to reach its WSUS server.
 - **winget and the Visual C++ runtime.** winget is part of Microsoft's App Installer package, which Windows Server 2025 includes as standard. Hosts without it (often Windows Server 2019 and 2022, Server Core and LTSC) can patch Windows Updates but not applications. `winget.exe` needs the Visual C++ runtime, which Windows does not supply to it when it runs as Local System. The agent points winget at the Microsoft VCLibs framework package that App Installer already installs, so you do not need to install the Visual C++ Redistributable for patching to work.
-- **Restarts.** PatchMon never restarts a Windows host. Runs that need a restart flag the host as needing a reboot.
+- **Reboots.** PatchMon reboots a Windows host only when you ask it to (**Reboot after patching**, or a manual reboot). Otherwise a run that needs a reboot flags the host as needing one.
 
 #### Supported Operating Systems: FreeBSD
 
 | Version | Init System | Package Manager | Notes |
 |---|---|---|---|
-| FreeBSD 13.x | rc.d | pkg | amd64, arm64, arm, 386 |
-| FreeBSD 14.x | rc.d | pkg | amd64, arm64, arm, 386 |
+| FreeBSD 13.x | rc.d | pkg | amd64, arm64 |
+| FreeBSD 14.x | rc.d | pkg | amd64, arm64 |
 
 FreeBSD base-system updates are detected via `freebsd-update fetch`.
+
+#### Supported Operating Systems: macOS
+
+| Version | Service Manager | Package Manager | Notes |
+|---|---|---|---|
+| macOS 13 Ventura and later | launchd (LaunchDaemon) | Homebrew (formulae and casks), Apple `softwareupdate` | arm64 tested, amd64 untested |
+
+macOS updates that need a reboot and installer-package casks are report-only, updating Mac App Store apps needs an administrator logged in at the Mac, and compliance scanning (NIST mSCP) is report-only. See [macOS limitations](#macos-limitations).
 
 #### Resource Usage
 
@@ -5461,7 +6752,7 @@ The agent is lightweight:
 **See Also:**
 
 - [Agent Configuration Reference (config.yml)](#agent-config-yml-reference): detailed documentation on every config parameter
-- Proxmox LXC Auto-Enrollment Guide: bulk agent deployment on Proxmox
+- Proxmox LXC Auto-Enrolment Guide: bulk agent deployment on Proxmox
 - Integration API Documentation: API endpoints used by the agent
 
 ---
@@ -5481,7 +6772,7 @@ The agent binary does **not** have a built-in `uninstall` subcommand. Removal is
 
 #### What Gets Removed
 
-The server-provided removal scripts delete everything the installer wrote:
+The server-provided removal scripts delete what the installer wrote. On macOS that is everything. On Linux and FreeBSD the agent's state stays where it exists: `/var/lib/patchmon/` and `/var/cache/patchmon/`, which then belong to root, and on Linux `/var/lib/patchmon-helper/`, which holds the signing key revocations the host has accepted. Delete these folders by hand if you will not install the agent again. On Windows the configuration, credentials and logs stay unless you ask for them to be removed:
 
 | Artefact (Linux / FreeBSD) | Artefact (Windows) |
 |---|---|
@@ -5491,10 +6782,14 @@ The server-provided removal scripts delete everything the installer wrote:
 | FreeBSD rc.d script at `/usr/local/etc/rc.d/patchmon_agent`, the `patchmon_agent_enable` line in `/etc/rc.conf` and `/etc/rc.conf.local`, and `/var/run/patchmon_agent.pid` | - |
 | Crontab entries containing `patchmon-agent` | - |
 | Agent binary `/usr/local/bin/patchmon-agent` | `C:\Program Files\PatchMon\` |
-| Configuration directory `/etc/patchmon/` (config, credentials, logs) | `C:\ProgramData\PatchMon\` |
+| Privileged helper: systemd `patchmon-helper.socket` and `.service`, or OpenRC `/etc/init.d/patchmon-helper`, plus `/run/patchmon/` and `/var/log/patchmon-helper.log` | - |
+| The `patchmon` user and group, when the installer created them | - |
+| Configuration directory `/etc/patchmon/` (config, credentials, logs) | `C:\ProgramData\PatchMon\`, only with `-RemoveAll` or `-RemoveConfig` |
 | Log file `/var/log/patchmon-agent.log` (legacy path, if present) | - |
-| Backup files (`*.backup.*`), only when `REMOVE_BACKUPS=1` is set | Backup `.exe.backup.*` files |
+| Backup files (`*.backup.*`) | Backup `.exe.backup.*` files |
 | | Install path removed from system `PATH` |
+
+On **macOS** the same shell script removes the `net.patchmon.agent` LaunchDaemon and its plist, running `patchmon-agent` processes, `/usr/local/libexec/patchmon/`, the `/usr/local/bin/patchmon-agent` symlink if it points at the agent, `/Applications/PatchMon Agent.app`, the `net.patchmon.agent.pkg` and `net.patchmon.agent.app.pkg` installer receipts, `/etc/patchmon/`, `/Library/Logs/PatchMon/` and `/Library/Application Support/PatchMon/`. A configuration profile deployed through MDM is not touched; remove it from your MDM.
 
 The host record on the server is **not** removed by these scripts. Use the **Delete Host** button in the web UI (covered below).
 
@@ -5502,7 +6797,7 @@ The host record on the server is **not** removed by these scripts. Use the **Del
 
 The server exposes a public, unauthenticated endpoint that returns the removal script: `GET /api/v1/hosts/remove`. Pass `?os=windows` to get the PowerShell version.
 
-#### Linux / FreeBSD
+#### Linux / FreeBSD / macOS
 
 ```bash
 curl -s https://patchmon.example.com/api/v1/hosts/remove | sudo sh
@@ -5514,39 +6809,40 @@ The script is idempotent, running it twice is harmless. It prints a progress log
 
 | Variable | Default | Effect |
 |----------|---------|--------|
-| `REMOVE_BACKUPS` | `0` | Set to `1` to also delete `*.backup.*` files (config backups, binary backups, log rotations). |
 | `SILENT` | unset | Set to `1` for minimal output (useful in automation / Ansible). |
 
-**Examples:**
+The script also deletes the backups of the configuration and the binary. Copy `/etc/patchmon` first if you want to keep it.
 
 ```bash
-# Standard removal, keep backups (safest)
-curl -s https://patchmon.example.com/api/v1/hosts/remove | sudo sh
-
-# Nuke everything including backups
-curl -s https://patchmon.example.com/api/v1/hosts/remove | sudo REMOVE_BACKUPS=1 sh
-
 # Silent removal (for Ansible / cron)
 curl -s https://patchmon.example.com/api/v1/hosts/remove | sudo SILENT=1 sh
-
-# Silent + full cleanup
-curl -s https://patchmon.example.com/api/v1/hosts/remove | sudo REMOVE_BACKUPS=1 SILENT=1 sh
 ```
 
-> If your PatchMon server uses a self-signed certificate and the target host does not trust it, the server automatically serves the script with `-sk` (insecure) baked in when `Settings → Server → Ignore SSL self-signed` is enabled. If it is not, add `-k` to the initial `curl` yourself: `curl -sk https://patchmon.example.com/api/v1/hosts/remove | sudo sh`.
+> If your PatchMon server uses a self-signed certificate and the target host does not trust it, add `-k` to the `curl` command: `curl -sk https://patchmon.example.com/api/v1/hosts/remove | sudo sh`. The commands under **Settings → Agent Updates** already have it when **Ignore SSL Self-Signed Certificates** is on in **Settings → Server URL**.
 
 #### Windows (elevated PowerShell)
 
 ```powershell
 $ProgressPreference = 'SilentlyContinue'
-Invoke-WebRequest https://patchmon.example.com/api/v1/hosts/remove?os=windows -UseBasicParsing -OutFile "$env:TEMP\patchmon-remove.ps1"
-powershell.exe -ExecutionPolicy Bypass -File "$env:TEMP\patchmon-remove.ps1"
+$ok = $false
+$d = "$env:ProgramFiles\PatchMon-setup-$([guid]::NewGuid())"
+New-Item -ItemType Directory -Path $d -ErrorAction Stop | Out-Null
+try {
+    Invoke-WebRequest "https://patchmon.example.com/api/v1/hosts/remove?os=windows" -UseBasicParsing -OutFile "$d\patchmon-remove.ps1" -ErrorAction Stop
+    powershell.exe -ExecutionPolicy Bypass -File "$d\patchmon-remove.ps1"
+    $ok = $?
+} finally {
+    Remove-Item -LiteralPath $d -Recurse -Force
+}
+if (-not $ok) { throw "The PatchMon removal did not finish." }
 ```
+
+This command keeps `C:\ProgramData\PatchMon\`, which holds the host's API credentials and the logs. If you install the agent again later, the installer moves that folder aside and does not bring its `policy.yaml` back. Without that file the host is patched and may be rebooted, so save it before you install and put it back straight afterwards. To remove the folder as well, add `-RemoveAll -Force` after `patchmon-remove.ps1"`.
 
 Or download first, inspect, then run:
 
 ```powershell
-irm https://patchmon.example.com/api/v1/hosts/remove?os=windows -OutFile patchmon_remove.ps1
+irm "https://patchmon.example.com/api/v1/hosts/remove?os=windows" -OutFile patchmon_remove.ps1
 # inspect patchmon_remove.ps1
 .\patchmon_remove.ps1 -RemoveAll -Force
 ```
@@ -5558,13 +6854,13 @@ irm https://patchmon.example.com/api/v1/hosts/remove?os=windows -OutFile patchmo
 | `-RemoveConfig` | off | Remove `C:\ProgramData\PatchMon\` (config, credentials, logs). |
 | `-RemoveLogs` | off | Remove log files. |
 | `-RemoveAll` | off | Shortcut for `-RemoveConfig` + `-RemoveLogs`. |
-| `-Force` | off | Skip interactive confirmation prompts. |
+| `-Force` | off | Has no effect. The script never asks for confirmation, with or without it. |
 | `-InstallPath` | `C:\Program Files\PatchMon` | Override install location (rare). |
 | `-ConfigPath` | `C:\ProgramData\PatchMon` | Override config location (rare). |
 
-By default the Windows script removes the service and the binary but **keeps** config and logs. Pass `-RemoveAll` to wipe everything.
+By default the Windows script removes the service and the binary but **keeps** config and logs. Pass `-RemoveAll` to wipe everything. The summary at the end says, for the service, binaries, PATH, configuration and logs, what actually happened: removed, not found, partly removed or left in place, naming what it could not delete and why. If any of these is still present, partly removed or left in place, the script ends with exit code `1`.
 
-### Method 2: Manual Removal
+### Method 2: Manual Removal {#manual-removal}
 
 Use the manual steps when:
 
@@ -5575,10 +6871,11 @@ Use the manual steps when:
 #### Linux: systemd
 
 ```bash
-# 1. Stop and disable the service
+# 1. Stop and disable the service and the privileged helper
 sudo systemctl stop patchmon-agent
 sudo systemctl disable patchmon-agent
-sudo rm -f /etc/systemd/system/patchmon-agent.service
+sudo systemctl disable --now patchmon-helper.socket patchmon-helper.service
+sudo rm -f /etc/systemd/system/patchmon-agent.service /etc/systemd/system/patchmon-helper.socket /etc/systemd/system/patchmon-helper.service
 sudo systemctl daemon-reload
 
 # 2. Kill any stragglers
@@ -5588,11 +6885,12 @@ sudo pkill -f patchmon-agent
 sudo rm -f /usr/local/bin/patchmon-agent
 sudo rm -f /usr/local/bin/patchmon-agent.backup.*
 
-# 4. Remove config, credentials, and logs
-sudo rm -rf /etc/patchmon/
+# 4. Remove config, credentials, logs, staged updates and the patchmon user
+sudo rm -rf /etc/patchmon/ /var/lib/patchmon/update /run/patchmon
+sudo userdel patchmon 2>/dev/null; sudo groupdel patchmon 2>/dev/null
 
 # 5. Remove any stale crontab entries
-crontab -l 2>/dev/null | grep -v "patchmon-agent" | crontab -
+sudo sh -c 'if crontab -l 2>/dev/null | grep -q "patchmon-agent"; then crontab -l | grep -v "patchmon-agent" | crontab -; fi'
 
 # 6. Verify
 which patchmon-agent                            # should print nothing
@@ -5603,17 +6901,21 @@ ls /etc/patchmon/ 2>/dev/null                   # should be absent
 #### Linux: OpenRC (Alpine)
 
 ```sh
-# 1. Stop, remove from runlevel, delete init script
+# 1. Stop, remove from runlevel, delete init scripts (agent and privileged helper)
 sudo rc-service patchmon-agent stop
 sudo rc-update del patchmon-agent default
 sudo rm -f /etc/init.d/patchmon-agent
+sudo rc-service patchmon-helper stop
+sudo rc-update del patchmon-helper default
+sudo rm -f /etc/init.d/patchmon-helper /var/log/patchmon-helper.log
 
 # 2. Kill any stragglers
 sudo pkill -f patchmon-agent
 
-# 3. Remove binary and config
+# 3. Remove binary, config and the patchmon user
 sudo rm -f /usr/local/bin/patchmon-agent /usr/local/bin/patchmon-agent.backup.*
-sudo rm -rf /etc/patchmon/
+sudo rm -rf /etc/patchmon/ /var/lib/patchmon/update /run/patchmon
+sudo deluser patchmon 2>/dev/null; sudo delgroup patchmon 2>/dev/null
 
 # 4. Verify
 rc-service patchmon-agent status 2>&1 | head -1
@@ -5655,7 +6957,7 @@ On systems without systemd, OpenRC, or rc.d, the installer adds a `@reboot` cron
 sudo pkill -f 'patchmon-agent serve'
 
 # 2. Strip the crontab entry
-crontab -l 2>/dev/null | grep -v "patchmon-agent" | crontab -
+sudo sh -c 'if crontab -l 2>/dev/null | grep -q "patchmon-agent"; then crontab -l | grep -v "patchmon-agent" | crontab -; fi'
 
 # 3. Remove binary and config
 sudo rm -f /usr/local/bin/patchmon-agent /usr/local/bin/patchmon-agent.backup.*
@@ -5663,6 +6965,35 @@ sudo rm -rf /etc/patchmon/
 
 # 4. Verify no processes remain
 pgrep -f patchmon-agent
+```
+
+#### macOS
+
+If the Mac's [enrolment is locked](#macos-enrolment-lock), remove the PatchMon profile through your MDM first: `service uninstall` and the remove script refuse to run while the lock is in place.
+
+```bash
+# 1. Stop and remove the LaunchDaemon
+sudo /usr/local/libexec/patchmon/patchmon-agent service uninstall
+sudo launchctl bootout system/net.patchmon.agent 2>/dev/null
+sudo rm -f /Library/LaunchDaemons/net.patchmon.agent.plist
+
+# 2. Quit and remove the menu bar app
+sudo pkill -f "/Applications/PatchMon Agent.app/Contents/MacOS/"
+sudo rm -rf "/Applications/PatchMon Agent.app"
+
+# 3. Remove the binary and the symlink, if it points at the agent
+[ "$(readlink /usr/local/bin/patchmon-agent)" = /usr/local/libexec/patchmon/patchmon-agent ] && sudo rm -f /usr/local/bin/patchmon-agent
+sudo rm -rf /usr/local/libexec/patchmon
+
+# 4. Remove config, credentials, logs and the status file
+sudo rm -rf /etc/patchmon /Library/Logs/PatchMon "/Library/Application Support/PatchMon"
+
+# 5. Forget the installer receipts
+sudo pkgutil --forget net.patchmon.agent.pkg
+sudo pkgutil --forget net.patchmon.agent.app.pkg
+
+# 6. Verify
+sudo launchctl print system/net.patchmon.agent   # should fail with "Could not find service"
 ```
 
 #### Windows: elevated PowerShell
@@ -5696,7 +7027,7 @@ Test-Path 'C:\ProgramData\PatchMon'                             # should be Fals
 Removing the agent from the host does **not** delete the host record in PatchMon's database. The host will show as offline / stale. To fully decommission:
 
 1. Log in as a user with `can_manage_hosts`.
-2. Navigate to **Hosts**.
+2. Navigate to **Inventory → Hosts**.
 3. Find the host (or multi-select several) and click **Delete Host** (single) or the **Delete** bulk action (multi).
 4. Confirm in the modal. This removes:
    - The host row
@@ -5738,21 +7069,6 @@ On Windows, if `sc.exe delete PatchMonAgent` reports "The specified service has 
 
 The Linux/FreeBSD script removes `/etc/patchmon/` unconditionally. The Windows script only removes `C:\ProgramData\PatchMon\` when `-RemoveConfig` (or `-RemoveAll`) is passed. Re-run the Windows script with `-RemoveAll -Force`.
 
-#### Backups persist after removal
-
-Backup files (config, credentials, binary, logs) are **preserved by default** on Linux as a safety net. They live under:
-
-- `/etc/patchmon/credentials.yml.backup.*` (removed with `/etc/patchmon/` directory)
-- `/etc/patchmon/config.yml.backup.*` (removed with `/etc/patchmon/` directory)
-- `/usr/local/bin/patchmon-agent.backup.*` - **not** removed unless `REMOVE_BACKUPS=1`
-- `/etc/patchmon/logs/patchmon-agent.log.old.*` (removed with `/etc/patchmon/` directory)
-
-Pass `REMOVE_BACKUPS=1` when invoking the removal script, or delete them manually:
-
-```bash
-sudo rm -f /usr/local/bin/patchmon-agent.backup.*
-```
-
 #### Host still appears as "Connected" briefly after uninstall
 
 The WebSocket status can take up to ~60 seconds to reflect the disconnect. If you delete the host record in the UI while the agent is still running, the agent will immediately see `401` on its next ping and the UI will update. The residual "Connected" display is cosmetic and self-corrects.
@@ -5772,7 +7088,7 @@ The WebSocket status can take up to ~60 seconds to reflect the disconnect. If yo
 
 The PatchMon agent is configured through a YAML file. On Linux the default path is `/etc/patchmon/config.yml`. On Windows it is `C:\ProgramData\PatchMon\config.yml`. This file controls how the agent communicates with the PatchMon server, where logs are stored, which integrations are active, and other runtime behaviour. A separate credentials file stores the host's API authentication details (`/etc/patchmon/credentials.yml` on Linux, `C:\ProgramData\PatchMon\credentials.yml` on Windows).
 
-On Linux, these files are owned by root and set to `600` permissions (read/write by owner only) to protect sensitive information.
+On Linux, these files are set to `600` permissions (read/write by owner only) to protect sensitive information. They are owned by `patchmon` on a host where the agent runs as that user, and by root elsewhere. See [Agent privilege separation](#agent-privilege-separation).
 
 #### File Locations
 
@@ -5780,8 +7096,10 @@ On Linux, these files are owned by root and set to `600` permissions (read/write
 |------|-------------|---------|
 | **Configuration** | Linux: `/etc/patchmon/config.yml`  Windows: `C:\ProgramData\PatchMon\config.yml` | Agent settings, server URL, integrations |
 | **Credentials** | Linux: `/etc/patchmon/credentials.yml`  Windows: `C:\ProgramData\PatchMon\credentials.yml` | API ID and API Key for host authentication |
-| **Log File** | Linux: `/etc/patchmon/logs/patchmon-agent.log`  Windows: `C:\ProgramData\PatchMon\patchmon-agent.log` | Agent log output |
-| **Cron File** | `/etc/cron.d/patchmon-agent` | Scheduled reporting (fallback for non-systemd systems) |
+| **Log File** | Linux: `/etc/patchmon/logs/patchmon-agent.log`  Windows: `C:\ProgramData\PatchMon\patchmon-agent.log`  macOS: `/Library/Logs/PatchMon/agent.log` | Agent log output |
+| **Crontab entry** | root's crontab | Starts the agent at boot, only on hosts without systemd, OpenRC or rc.d |
+| **Host policy** | Linux: `/etc/patchmon/policy.yaml` | Root-owned policy for the privileged helper. The agent never writes it |
+| **Machine ID** | Linux: `/etc/patchmon/machine-id` | Machine ID recorded when the host was converted |
 
 #### Quoting Windows paths
 
@@ -5794,7 +7112,7 @@ credentials_file: 'C:\ProgramData\PatchMon\credentials.yml'
 log_file: C:\ProgramData\PatchMon\patchmon-agent.log
 ```
 
-If `config.yml` cannot be parsed, the agent **service** refuses to start rather than falling back to its built-in defaults, and writes the parse error to the agent log. This is deliberate: an agent running on defaults has no server URL, so it reports nothing, and its first save would overwrite your file with those defaults. One-off commands such as `report` and `ping`, including the cron fallback on hosts without systemd, still run, but they will fail against that empty server URL.
+If `config.yml` cannot be parsed, the agent **service** refuses to start rather than falling back to its built-in defaults, and writes the parse error to the agent log. This is deliberate: an agent running on defaults has no server URL, so it reports nothing, and its first save would overwrite your file with those defaults. One-off commands such as `report` and `ping` still run, but they will fail against that empty server URL.
 
 The same applies to a `config.yml` that is present but empty, which is what a write interrupted by a full disk or a power cut leaves behind.
 
@@ -5863,22 +7181,33 @@ update_interval: 60
 # Default: 0 (auto-calculated on first run)
 report_offset: 0
 
+# ─── Package List Refresh ────────────────────────────────────────────
+# When the agent refreshes the package manager's lists before a report.
+# Options: "always", "if_stale", "never"
+# Set in PatchMon under Settings → Agent Updates. A change there overwrites both values below.
+# Default: "always"
+package_cache_refresh_mode: "always"
+
+# Age in minutes after which "if_stale" refreshes the lists.
+# Default: 60
+package_cache_refresh_max_age: 60
+
 # ─── Integrations ────────────────────────────────────────────────────
 # Integration toggles control optional agent features.
 # Most integrations can be toggled from the PatchMon UI and the server
 # will push the change to the agent via WebSocket. The agent then
 # updates config.yml and restarts the relevant service.
 #
-# EXCEPTION: ssh-proxy-enabled and rdp-proxy-enabled CANNOT be pushed from the server.
+# EXCEPTION: ssh-proxy-enabled CANNOT be pushed from the server.
 # It must be manually set in this file (see below).
 integrations:
   # Docker integration: monitors containers, images, volumes, networks.
-  # Can be toggled from the PatchMon UI (Settings → Integrations).
+  # Can be toggled from the PatchMon UI (host page → Integrations).
   # Default: false
   docker: false
 
   # Compliance integration: OpenSCAP and Docker Bench security scanning.
-  #   enabled: false | "on-demand" | true
+  #   enabled: false | "on-demand" | true. The installer writes false.
   #     false       - Disabled. No scans run.
   #     "on-demand"  - Scans only run when triggered from the PatchMon UI.
   #     true        - Enabled with automatic scheduled scans every report cycle.
@@ -5898,13 +7227,6 @@ integrations:
   # Default: false
   ssh-proxy-enabled: false
 
-  # RDP Proxy: allows browser-based RDP sessions through the agent.
-  #     SECURITY: Same as SSH proxy. Requires manual configuration.
-  #     Cannot be pushed from the server. Requires guacd sidecar on
-  #     the server and RDP enabled on the Windows host.
-  # Default: false
-  rdp-proxy-enabled: false
-
 # ─── Docker Image Update Check ───────────────────────────────────────
 # Checks each image's registry for a newer image behind the same tag.
 # Only runs when integrations.docker is true. Not pushed from the server.
@@ -5921,6 +7243,20 @@ docker_update_check:
 apk_secdb:
   # Default: true
   enabled: true
+
+# ─── macOS App Store Lookup ──────────────────────────────────────────
+# macOS hosts only. Checks App Store apps for updates with Apple's
+# lookup service. Not pushed from the server.
+app_store:
+  # Default: true
+  lookup_enabled: true
+
+# ─── macOS Tools ─────────────────────────────────────────────────────
+# macOS hosts only. Lets the agent install Homebrew when it is missing.
+# Set with: patchmon-agent config set-mac-tools true|false
+macos:
+  # Default: false
+  install_tools: false
 
 # ─── Apt Download Retries ────────────────────────────────────────────
 # apt-based hosts only. Set from Settings → Agent Updates.
@@ -5973,7 +7309,7 @@ api_key: "your_api_key_here"
 |---|---|
 | **Type** | String (file path) |
 | **Required** | No |
-| **Default** | `/etc/patchmon/logs/patchmon-agent.log` |
+| **Default** | `/etc/patchmon/logs/patchmon-agent.log` (macOS: `/Library/Logs/PatchMon/agent.log`) |
 
 Path to the agent's log file. The directory is created automatically if it does not exist. Logs are rotated using the following policy:
 
@@ -6043,7 +7379,7 @@ The ID of this host's record in PatchMon, the same ID that appears in the host's
 - **Agent**: when `host_id` is empty, the agent records the ID the server returns on its next successful ping or report. Agents upgraded from an earlier release fill it in this way on their first start.
 - **Never overwritten automatically**: if `config.yml` already holds a different value, the agent keeps it, logs a warning once per run, and keeps reporting it, so PatchMon flags the host with a **Host ID mismatch**. Credentials still decide which host the data belongs to. To replace the value, run [`config sync-host-id`](#config-sync-host-id-adopt-the-servers-host-id) or `config set-api` with `--host-id`, or reinstall the agent.
 
-Enrolment scripts read `host_id` when they are run again on a machine whose agent is broken, so they can repair the existing host instead of creating a second one. See the Auto-Enrollment chapter of the API and integrations guide.
+Enrolment scripts read `host_id` when they are run again on a machine whose agent is broken, so they can repair the existing host instead of creating a second one. See the Auto-Enrolment chapter of the API and integrations guide.
 
 Valid values are 1 to 64 letters, digits or hyphens. An invalid value is discarded when the agent first loads the file after upgrading to 2.1.4.
 
@@ -6102,7 +7438,11 @@ Controls OpenSCAP and Docker Bench security compliance scanning.
 
 When first enabled, the agent automatically installs the required compliance tools (OpenSCAP, SSG content packages, Docker Bench image if Docker is also enabled).
 
-#### SSH Proxy (`ssh-proxy-enabled`)
+On macOS the same setting controls NIST mSCP scanning. The mSCP content is built into the agent, so nothing is installed, and `openscap_enabled` turns mSCP on or off. See [Compliance on macOS](#macos-compliance).
+
+On Windows Server the same setting controls scanning against Microsoft's Azure security baseline. The rules are built into the agent, so nothing is installed, and `openscap_enabled` turns the scan on or off.
+
+#### SSH Proxy (`ssh-proxy-enabled`) {#ssh-proxy-ssh-proxy-enabled}
 
 | | |
 |---|---|
@@ -6110,7 +7450,7 @@ When first enabled, the agent automatically installs the required compliance too
 | **Default** | `false` |
 | **Server-pushable** | No (manual edit required) |
 
-Enables browser-based SSH terminal sessions proxied through the PatchMon agent. When a user opens the SSH terminal in the PatchMon UI, the server sends the SSH connection request to the agent via WebSocket, and the agent establishes a local SSH connection on behalf of the user.
+Enables browser-based SSH terminal sessions proxied through the PatchMon agent. When a user opens the SSH terminal in the PatchMon UI, the server sends the SSH connection request to the agent via WebSocket, and the agent establishes a local SSH connection on behalf of the user. The agent connects only to its own machine: a loopback address, or an address on one of its network interfaces.
 
 ##### Why SSH Proxy Requires Manual Configuration
 
@@ -6151,80 +7491,18 @@ sudo systemctl restart patchmon-agent.service
 
 # OpenRC (Alpine)
 sudo rc-service patchmon-agent restart
+
+# macOS
+sudo launchctl kickstart -k system/net.patchmon.agent
 ```
+
+On a Mac, also turn on Remote Login. See [Remote terminal on macOS](#macos-terminal).
 
 5. The SSH terminal feature is now available for this host in the PatchMon UI.
 
 ##### How to Disable SSH Proxy
 
 Set `ssh-proxy-enabled` back to `false` in `config.yml` and restart the agent service. Existing SSH sessions will be terminated.
-
-#### RDP Proxy (`rdp-proxy-enabled`)
-
-| | |
-|---|---|
-| **Type** | Boolean |
-| **Default** | `false` |
-| **Server-pushable** | No (manual edit required) |
-
-Enables browser-based RDP (Remote Desktop Protocol) sessions proxied through the PatchMon agent. When a user opens the RDP tab for a Windows host in the PatchMon UI, the server sends the RDP connection request to the agent via WebSocket, and the agent establishes a local RDP connection (default: `localhost:3389`) on behalf of the user via `guacd` (Apache Guacamole) running on the PatchMon server.
-
-##### Why RDP Proxy Requires Manual Configuration
-
-**Same security rationale as SSH proxy.** Enabling RDP proxy allows remote desktop access to the host through the PatchMon agent. This requires a deliberate decision by the host administrator:
-
-- It opens an RDP connection path through the agent to port 3389.
-- It could be exploited if a PatchMon server or user account were compromised.
-- The Windows host must have RDP enabled and `guacd` must be available on the PatchMon server.
-
-For these reasons, `rdp-proxy-enabled` **cannot be toggled from the PatchMon UI or pushed from the server**. If the server attempts to initiate an RDP proxy session while this is disabled, the agent rejects the request and returns an error message explaining how to enable it.
-
-##### Prerequisites
-
-- The PatchMon **server** must have `guacd` available (the default Docker Compose stack includes `guacamole/guacd:1.6.0` as a sidecar). If your Docker install predates 2.1.4, apply the [guacd compose change](#upgrading-to-2-1-4-guacd) first.
-- The **Windows host** must have Remote Desktop enabled.
-- The PatchMon agent must be installed on the Windows host.
-- PatchMon only needs RDP listening on `localhost:3389` on the Windows host. You do not need to expose RDP publicly.
-- If the browser reaches the host but the session still fails, retry with explicit Windows credentials first. The PatchMon UI distinguishes port-unreachable, auth, security-negotiation, and generic post-connect setup failures when guacd provides an explicit upstream message.
-
-##### How to Enable RDP Proxy
-
-1. Connect to the host where the PatchMon agent is installed.
-2. Open the config file on the host:
-
-```powershell
-# Windows (PowerShell as Administrator)
-notepad "C:\ProgramData\PatchMon\config.yml"
-```
-
-3. Find the `integrations` section and change `rdp-proxy-enabled` to `true`:
-
-```yaml
-integrations:
-  docker: false
-  compliance:
-    enabled: "on-demand"
-    openscap_enabled: true
-    docker_bench_enabled: false
-  ssh-proxy-enabled: false
-  rdp-proxy-enabled: true    # ← Change from false to true
-```
-
-4. Save the file and restart the agent:
-
-```bash
-# Systemd
-sudo systemctl restart patchmon-agent.service
-
-# Windows (PowerShell as Administrator)
-Restart-Service -Name PatchMonAgent
-```
-
-5. The RDP tab is now available for this host in the PatchMon UI.
-
-##### How to Disable RDP Proxy
-
-Set `rdp-proxy-enabled` back to `false` in `config.yml` and restart the agent service. Existing RDP sessions are terminated: restarting the agent drops its connection to the server, which ends every open RDP session to that host with an error in the browser.
 
 ### Docker Image Update Check (`docker_update_check`) {#docker-image-update-check-docker_update_check}
 
@@ -6245,9 +7523,11 @@ A registry served over plain HTTP is only contacted if the Docker daemon on the 
 
 #### Registry credentials
 
-Private registries use the logins already on the host. The agent reads `$DOCKER_CONFIG/config.json` when `DOCKER_CONFIG` is set in the agent's environment, otherwise the root user's `/root/.docker/config.json`, because the agent runs as root. Run `sudo docker login <registry>` on the host so the login lands in that file. Stored logins and identity tokens are supported, as are credential helpers configured with `credHelpers` or `credsStore` (the matching `docker-credential-<name>` program must be on the agent's `PATH`).
+Private registries use the logins already on the host. The agent reads `$DOCKER_CONFIG/config.json` when `DOCKER_CONFIG` is set in the agent's environment, otherwise the root user's `/root/.docker/config.json`. Where the agent runs as root, run `sudo docker login <registry>` on the host so the login lands in that file. Where it runs as `patchmon`, it cannot read `/root`, so set `DOCKER_CONFIG` as described in [Agent privilege separation](#agent-privilege-separation). Stored logins and identity tokens are supported, as are credential helpers configured with `credHelpers` or `credsStore` (the matching `docker-credential-<name>` program must be on the agent's `PATH`).
 
-On macOS and Windows the agent runs as a system service, so it does not see a desktop user's `~/.docker/config.json`. Point it at the right file by setting `DOCKER_CONFIG` in the agent service's environment, otherwise private registries report **Unknown** because the registry rejected the request.
+On Windows the agent runs as a system service, so it does not see a desktop user's `~/.docker/config.json`. Point it at the right file by setting `DOCKER_CONFIG` in the agent service's environment, otherwise private registries report **Unknown** because the registry rejected the request.
+
+On macOS the agent reads the logged-in user's `~/.docker/config.json` instead of root's, but cannot use keychain credential helpers. See [Docker on macOS](#macos-docker).
 
 Credentials are only sent to the registry they belong to, or to the login service that registry names. They are never written to the agent log and never sent to PatchMon. A registry with no login on the host is checked anonymously.
 
@@ -6259,9 +7539,19 @@ Alpine's `apk` has no security metadata of its own, so on Alpine hosts the agent
 |-----|------|---------|-------------|
 | `enabled` | Boolean | `true` | Set to `false` to stop the lookup. Updates on the host are then never marked as security updates. |
 
-The files are cached in `/var/cache/patchmon/apk-secdb/` and fetched again at most every 6 hours. The cache is only used while that directory is owned by root and not writable by group or others. Each request times out after 20 seconds, follows redirects only over HTTPS to the same host, and accepts at most 8 MiB. If the database cannot be reached, the agent waits an hour before trying it again and meanwhile uses its last cached copy, or, with none, sends the report without security flags; the report itself never fails because of it. The agent logs a warning about it at most once every 6 hours. The host needs outbound HTTPS (TCP/443) to `secdb.alpinelinux.org`, and the agent honours the standard `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` environment variables.
+The files are cached in `/var/cache/patchmon/apk-secdb/` and fetched again at most every 6 hours. The cache is only used while that directory is owned by the user the agent runs as (`patchmon` on a converted host, otherwise root) and not writable by group or others. Each request times out after 20 seconds, follows redirects only over HTTPS to the same host, and accepts at most 8 MiB. If the database cannot be reached, the agent waits an hour before trying it again and meanwhile uses its last cached copy, or, with none, sends the report without security flags; the report itself never fails because of it. The agent logs a warning about it at most once every 6 hours. The host needs outbound HTTPS (TCP/443) to `secdb.alpinelinux.org`, and the agent honours the standard `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` environment variables.
 
 Like `docker_update_check`, this block is **not server-pushable**: edit `config.yml` and restart the agent service to change it. The agent writes the block into `config.yml` with its current value whenever it saves its configuration.
+
+### macOS App Store Lookup (`app_store`) {#macos-app-store-lookup-app_store}
+
+On macOS hosts the agent checks installed Mac App Store apps for updates by asking Apple's lookup service (`itunes.apple.com`) for their current versions. Other operating systems ignore this block. What is sent, and how updates are decided, is described under [Mac App Store apps](#macos-app-store).
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `lookup_enabled` | Boolean | `true` | Set to `false` to stop the lookup. App Store apps are still listed, with their installed version, but never shown as outdated, and nothing is sent to Apple. |
+
+This block is **not server-pushable**: edit `config.yml` and restart the agent with `sudo launchctl kickstart -k system/net.patchmon.agent`. On macOS the agent writes the block into `config.yml` with its current value whenever it saves its configuration.
 
 ### Apt Download Retries (`apt`) {#apt-download-retries-apt}
 
@@ -6269,11 +7559,22 @@ apt-based hosts (Debian, Ubuntu and derivatives) only, from agent 2.1.8. Other o
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `disable_retries` | Boolean | `true` | When `true`, PatchMon patch runs call `apt-get upgrade` and `apt-get --only-upgrade install` with `-o Acquire::Retries=0`. Set to `false` to restore apt's own retry behaviour. A missing key counts as `true`. |
+| `disable_retries` | Boolean | `true` | When `true`, PatchMon patch runs call `apt-get --with-new-pkgs upgrade` (`apt-get dist-upgrade` on Proxmox) and `apt-get --only-upgrade install` with `-o Acquire::Retries=0`. Set to `false` to restore apt's own retry behaviour. A missing key counts as `true`. |
 
 With retries off, apt does not retry a failed or redirected download, which protects PatchMon patch runs against CVE-2026-109518. A transient mirror failure then fails the patch run instead of being retried. `apt-get update` and dry runs keep apt's normal retries. The compliance scanner install always runs with retries off, whatever this key says. On Univention Corporate Server, **Patch all** runs `univention-upgrade`, which this setting does not cover; patching selected packages is covered.
 
 This block **is server-driven**: the value comes from **Settings → Agent Updates → Disable apt download retries**. The agent saves the server's value when it starts and when the setting changes, so a hand edit is replaced. A server older than 2.1.8 sends no value and leaves the key as it is.
+
+### Upgrade Method on Proxmox {#upgrade-method-on-proxmox}
+
+On Proxmox VE, Backup Server and Mail Gateway, the agent (2.2.0 or later) ends `config.yml` with a comment:
+
+```yaml
+# Upgrade method: Full upgrade (dist-upgrade), because this is a Proxmox VE host.
+# Detected on this host. It is not a setting.
+```
+
+It is information only. The agent's root helper detects Proxmox itself each time it patches and never reads the method from `config.yml` or the server, so changing or deleting the comment has no effect.
 
 ### How `config.yml` Is Generated
 
@@ -6284,7 +7585,8 @@ The `config.yml` file is created during agent installation by the `patchmon_inst
 - `patchmon_server` set to the server URL used during installation
 - `host_id` set to the ID of the host the install command was generated for (2.1.4 and later)
 - `skip_ssl_verify` set based on whether `-k` curl flags were used
-- All integrations defaulted to `false` (Docker, SSH proxy, RDP proxy) or `"on-demand"` (compliance)
+- All integrations set to `false` (Docker, compliance, SSH proxy)
+- `package_cache_refresh_mode` set to `"always"`, with `package_cache_refresh_max_age: 60`
 - Standard file paths for credentials and logs
 
 ```bash
@@ -6299,14 +7601,15 @@ credentials_file: "/etc/patchmon/credentials.yml"
 log_file: "/etc/patchmon/logs/patchmon-agent.log"
 log_level: "info"
 skip_ssl_verify: false
+package_cache_refresh_mode: "always"
+package_cache_refresh_max_age: 60
 integrations:
   docker: false
   compliance:
-    enabled: "on-demand"
+    enabled: false
     openscap_enabled: true
     docker_bench_enabled: false
   ssh-proxy-enabled: false
-  rdp-proxy-enabled: false
 EOF
 
 chmod 600 /etc/patchmon/config.yml
@@ -6316,16 +7619,18 @@ The installer does not write `config_version`. The agent adds it the first time 
 
 #### Reinstallation Behaviour
 
-If the agent is reinstalled on a host that already has a working configuration:
+If you run the install command on a Linux, FreeBSD or macOS host that already has a configuration:
 
 1. The installer **checks if the existing configuration is valid** by running `patchmon-agent ping`.
-2. If the ping succeeds, the installer **exits without overwriting**. The existing configuration is preserved.
-3. If the ping fails (or the binary is missing), the installer:
+2. If the ping succeeds, the installer **exits without overwriting**. The existing configuration is preserved. There are two exceptions on Linux, where it installs again: the agent's service (systemd or OpenRC) has not run for 15 seconds, or you passed `PATCHMON_RUN_AS_ROOT=1` on a host whose agent runs as `patchmon`.
+3. When it installs again, for one of these reasons or because the ping fails or the binary is missing, the installer on Linux and FreeBSD:
    - Creates a timestamped backup: `config.yml.backup.YYYYMMDD_HHMMSS`
    - Keeps only the last 3 backups (older ones are deleted)
-   - Writes a fresh `config.yml`
+   - Writes a fresh `config.yml`, so copy across any settings you had changed by hand
 
-A reinstall on a healthy agent is safe and will not destroy your configuration.
+   On macOS it enrols the Mac again.
+
+On these systems, running the install command on a healthy agent does not change your configuration. On Windows the installer always installs again: see [Re-running the Installer on an Already-Enrolled Host](#re-running-the-installer-on-an-already-enrolled-host).
 
 ### How `config.yml` Is Regenerated / Updated at Runtime
 
@@ -6340,7 +7645,8 @@ The agent updates `config.yml` automatically in several scenarios. These are in-
 | **Agent startup** | `apt.disable_retries` | Agent fetches the global apt retries setting from the server. If it differs from config, the agent updates config.yml. |
 | **WebSocket: `settings_update`** | `update_interval`, `report_offset` | Server pushes a new interval. Agent saves it and recalculates the report offset. |
 | **WebSocket: `settings_update`** | `apt.disable_retries` | Server pushes the apt retries setting when it changes. Agent saves it; the next patch run uses it. |
-| **WebSocket: `apply_config`** | `integrations.docker`, `integrations.compliance.enabled`, `integrations.compliance.openscap_enabled`, `integrations.compliance.docker_bench_enabled` | Toggling an integration in the UI is staged, not sent. The server holds it as a pending change until you press **Apply** on the host detail page, then pushes the whole integration block in one message. The agent saves it to config.yml and restarts itself. |
+| **WebSocket: `settings_update`** | `package_cache_refresh_mode`, `package_cache_refresh_max_age` | Server sends both values from **Settings → Agent Updates → Host Package Cache Refresh** when that or another setting it sends to agents changes. Agent saves them. |
+| **WebSocket: `apply_config`** | `integrations.docker`, `integrations.compliance.enabled`, `integrations.compliance.openscap_enabled`, `integrations.compliance.docker_bench_enabled` | Toggling an integration in the UI is staged, not sent. The server holds it as a pending change until you press **Apply** on the host detail page, then pushes the whole integration block in one message. The agent saves it to config.yml and restarts itself. During a patch run, a reboot or an agent update it restarts once that has ended. |
 
 #### Agent-Calculated Updates
 
@@ -6358,7 +7664,6 @@ The agent updates `config.yml` automatically in several scenarios. These are in-
 | Parameter | Why |
 |-----------|-----|
 | `ssh-proxy-enabled` | Security: requires manual host-level action |
-| `rdp-proxy-enabled` | Security: requires manual host-level action |
 | `log_level` | Only changed by manual edit or `--log-level` CLI flag |
 | `log_file` | Only changed by manual edit |
 | `credentials_file` | Only changed by manual edit or `config set-api` |
@@ -6366,12 +7671,13 @@ The agent updates `config.yml` automatically in several scenarios. These are in-
 | `host_id` (when set) | A different value from the server is reported, not adopted. Only `config set-api`, `config sync-host-id`, or a reinstall replaces it |
 | `docker_update_check` | Only changed by manual edit (the agent writes the defaults into the file if the block is missing) |
 | `apk_secdb` | Only changed by manual edit (the agent writes the default into the file if the block is missing) |
+| `app_store` | Only changed by manual edit (on macOS the agent writes the default into the file if the block is missing) |
 
 #### Important: How SaveConfig Works
 
 When the agent calls `SaveConfig()` internally, it writes **all parameters** back to the file. This means:
 
-- Your `ssh-proxy-enabled` and `rdp-proxy-enabled` settings are **preserved** across server-driven updates.
+- Your `ssh-proxy-enabled` setting is **preserved** across server-driven updates.
 - New integrations added in agent updates are **automatically added** to the file with their defaults (you will see them appear after an agent update).
 - The file format may be slightly reorganised by the YAML serialiser (key ordering may change), but all values are preserved.
 - The agent rewrites the file every time it loads it, from the settings it knows about. **Comments, and keys the agent does not recognise, are not kept.** The installer's `# Generated on` header disappears on the agent's first start; keep notes about a host elsewhere.
@@ -6430,7 +7736,7 @@ Add `--host-id <HOST_ID>` to set `host_id` at the same time. Without it, `host_i
 All commands support a `--config` flag to use an alternative config file:
 
 ```bash
-sudo patchmon-agent --config /path/to/custom/config.yml serve
+sudo patchmon-agent --config /path/to/custom/config.yml ping
 ```
 
 ### Credentials File (`credentials.yml`)
@@ -6442,7 +7748,7 @@ api_id: "patchmon_abc123def456"
 api_key: "your_api_key_here"
 ```
 
-- **Permissions**: `600` (root read/write only)
+- **Permissions**: `600`, owned by the user the agent runs as (`patchmon` on a converted Linux host, otherwise root)
 - **Written using atomic rename**: The agent writes to a temp file first, then atomically renames it. This prevents partial writes or race conditions.
 - **Never contains the hashed key**: The plain-text API key is stored here; the server stores only the bcrypt hash.
 
@@ -6455,13 +7761,22 @@ If `/etc/patchmon/config.yml` does not exist, the agent uses built-in defaults. 
 #### Config File Permissions
 
 ```bash
-# Check permissions (should be 600, owned by root)
+# Should be 600. Owner: patchmon where the agent runs as that user
+# (the default on Linux from 2.2.0), otherwise root.
 ls -la /etc/patchmon/config.yml
 
-# Fix if needed
+# Fix the owner where the agent runs as patchmon
+sudo chown patchmon:patchmon /etc/patchmon/config.yml
+
+# Fix the owner where the agent runs as root
+# (FreeBSD, macOS, cron installs, run_as_root: true)
+sudo chown root /etc/patchmon/config.yml
+
+# In both cases
 sudo chmod 600 /etc/patchmon/config.yml
-sudo chown root:root /etc/patchmon/config.yml
 ```
+
+To see which user the agent runs as on Linux, run `sudo patchmon-agent harden --status`.
 
 #### SSH Proxy Not Working
 
@@ -6476,27 +7791,24 @@ This means `ssh-proxy-enabled` is set to `false` (the default). Follow the [How 
 
 If you notice settings being changed unexpectedly, check:
 
-1. **Server sync**: The `update_interval` and integration toggles (Docker, compliance) are synced from the server on startup and via WebSocket. Changes made in the PatchMon UI will override local values for these fields.
+1. **Server sync**: The `update_interval`, `apt.disable_retries` and integration toggles (Docker, compliance) are synced from the server on startup and via WebSocket, and the `package_cache_refresh_*` values via WebSocket. Changes made in the PatchMon UI will override local values for these fields.
 2. **Agent updates**: After an agent update, new integration keys may appear in the file with default values.
-3. **Reinstallation**: A reinstall only overwrites config if the existing ping test fails.
+3. **Reinstallation**: On Linux and FreeBSD, a reinstall writes a fresh `config.yml`. The installer reinstalls when its ping test fails and, on Linux, also when the agent's service is not running or you pass `PATCHMON_RUN_AS_ROOT=1` on a host whose agent runs as `patchmon`. See [Reinstallation Behaviour](#reinstallation-behaviour).
 4. **Comments and unknown keys**: the agent rewrites the file from the settings it knows about every time it loads it, so comments and unrecognised keys are removed. This is expected.
 
-Your `ssh-proxy-enabled`, `rdp-proxy-enabled`, `log_level`, `skip_ssl_verify`, and file path settings are **never overwritten** by server sync.
+Your `ssh-proxy-enabled`, `log_level`, `skip_ssl_verify`, and file path settings are **never overwritten** by server sync.
 
 #### Viewing Debug Logs
 
 ```bash
-# Temporarily enable debug logging
-sudo patchmon-agent --log-level debug serve
-
-# Or set permanently in config.yml
 sudo nano /etc/patchmon/config.yml
 # Change: log_level: "debug"
-# Then restart the service
+# Then restart the service and follow the log
 sudo systemctl restart patchmon-agent.service
+sudo tail -f /etc/patchmon/logs/patchmon-agent.log
 ```
 
-Only enable `debug` briefly for troubleshooting. Avoid it during active SSH or RDP sessions, since remote-access traffic is more sensitive than normal agent telemetry. Switch back to `info` once you have captured what you need.
+Only enable `debug` briefly for troubleshooting. Avoid it during active SSH sessions, since remote-access traffic is more sensitive than normal agent telemetry. Switch back to `info` once you have captured what you need.
 
 ### Example Configurations
 
@@ -6508,7 +7820,7 @@ patchmon_server: "https://patchmon.example.com"
 
 All other values use defaults. The agent will function with just the server URL (and valid credentials in `credentials.yml`).
 
-#### Full Configuration with SSH and RDP Proxy Enabled
+#### Full Configuration with SSH Proxy Enabled
 
 ```yaml
 patchmon_server: "https://patchmon.internal.company.com"
@@ -6526,7 +7838,6 @@ integrations:
     openscap_enabled: true
     docker_bench_enabled: false
   ssh-proxy-enabled: true
-  rdp-proxy-enabled: true
 ```
 
 #### Self-Signed SSL with Debug Logging
@@ -6546,7 +7857,6 @@ integrations:
     openscap_enabled: true
     docker_bench_enabled: false
   ssh-proxy-enabled: false
-  rdp-proxy-enabled: false
 ```
 
 ---
@@ -6561,14 +7871,13 @@ If the problem is on the **agent** side (won't start, can't reach the server, cr
 
 #### Reference Architecture
 
-A stock `docker-compose.yml` deployment runs four containers on the `patchmon-internal` bridge network:
+A stock `docker-compose.yml` deployment runs three containers on the `patchmon-internal` bridge network:
 
 | Service | Image | Port (exposed) | Depends on |
 |---------|-------|----------------|-----------|
-| `server` | `ghcr.io/patchmon/patchmon-server:latest` | `${PORT:-3000}:${PORT:-3000}` | `database`, `redis`, `guacd` |
+| `server` | `ghcr.io/patchmon/patchmon-server:latest` | `${PORT:-3000}:${PORT:-3000}` | `database`, `redis` |
 | `database` | `postgres:17-alpine` | not exposed | n/a |
 | `redis` | `redis:7-alpine` | not exposed | n/a |
-| `guacd` | `guacamole/guacd:1.6.0` | not exposed | n/a |
 
 The `server` container embeds the Go HTTP server, the frontend, the queue worker, and the migration runner. No separate migration job is needed. In front of it you typically run Nginx / Traefik / Caddy / Cloudflare that terminates TLS and forwards to `server:3000`, or to whichever port you set `PORT` to.
 
@@ -6587,7 +7896,7 @@ docker compose ps
 # 2. Server logs (last 200 lines)
 docker compose logs --tail 200 server
 
-# 3. Everything (server + database + redis + guacd)
+# 3. Everything (server + database + redis)
 docker compose logs --tail 200 --timestamps
 
 # 4. Follow logs live
@@ -6599,13 +7908,33 @@ curl http://localhost:3000/health
 
 # 6. Health check as JSON
 curl -H 'Accept: application/json' http://localhost:3000/health
-# expected: {"status":"healthy","database":"healthy","redis":"healthy"}
+# expected: {"status":"ok","database":"ok","redis":"ok"}
 
 # 7. Resource usage
 docker stats --no-stream
 ```
 
-The health endpoint at `/health` is **public and unauthenticated** and reports the status of both the Postgres connection and the Redis connection. A `503 Service Unavailable` from `/health` means at least one dependency is down.
+#### Following One Agent in the Server Log
+
+Log lines about an agent name its host with `host_id`, the ID in the address of the host's page (`/hosts/<host_id>`):
+
+```bash
+docker compose logs server | grep '<host_id>'
+```
+
+Where the server knows only the API ID an agent presented, for example while the database is unreachable, the line carries `agent_ref` instead. It is the first 12 characters of the SHA-256 hash of the API ID, so it does not reveal the API ID. The `agent ws connected` line, logged each time an agent connects, carries both `host_id` and `agent_ref`. You can also work it out from the API ID on the host's page:
+
+```bash
+printf '%s' 'patchmon_a1b2c3d4e5f60718' | sha256sum | cut -c1-12
+```
+
+#### Health Endpoint
+
+The health endpoint at `/health` is **public and unauthenticated** and reports the status of both the Postgres connection and the Redis connection. A `503 Service Unavailable` from `/health` means at least one dependency is down. Redis counts as down when it does not answer within 5 seconds, whatever `REDIS_COMMAND_TIMEOUT_MS` says.
+
+The request's host name must be `localhost`, `127.0.0.1` or listed in `CORS_ORIGIN`. A check by any other IP address gets 403 `host_mismatch`. Give the monitor the URL your users open, or let it send `Host: localhost`. In a Kubernetes `httpGet` probe, set the `Host` header to `localhost`, or use a `tcpSocket` probe.
+
+Point uptime monitors and load balancer checks at `/health` on the server's root, not under `/api/v1`. `/api/v1/health` is not a health endpoint: the server answers it with the web interface and status `200` whatever state the database and Redis are in.
 
 Check the values of your `.env` without leaking secrets:
 
@@ -6614,12 +7943,12 @@ Check the values of your `.env` without leaking secrets:
 grep -v '^#' .env | grep '=' | cut -d= -f1 | sort
 ```
 
-Check what the server sees at runtime (Settings UI → Server tab):
+Check what the server uses at runtime:
 
-- Log into PatchMon as a superadmin.
-- Navigate to **Settings → Server**.
-- The "Effective value" column shows the resolved value (env → database → default) and "Source" tells you which layer won.
-- "Conflict" flags any setting defined in both `.env` and the database. The env always wins, but it is worth resolving.
+- Sign in to PatchMon as a user with the **Manage Settings** permission.
+- Go to **Settings → Environment**.
+- **Value** shows the value in use and **Source** shows where it comes from: `.env`, the database or the built-in default.
+- If a variable has a value both in `.env` and in the database, a note at the top of the page says so. `.env` always wins, but it is worth removing one of the two.
 
 ### 1. Container Won't Start / Crashes on Boot
 
@@ -6645,7 +7974,7 @@ Look at the first 30 lines. The crash cause is almost always logged right there.
 | `migrations failed: ...` | Database migration error at boot | See **Database Migration Errors** below. |
 | `database: ...: connect: connection refused` | Postgres is not yet healthy or `DATABASE_URL` hostname is wrong | `docker compose ps database` and ensure it shows `healthy`. The hostname in `DATABASE_URL` must match the service name in `docker-compose.yml` (`database`, not `localhost`). |
 | `redis: ... NOAUTH Authentication required` | Server is connecting to Redis without a password but Redis has one set | Set `REDIS_PASSWORD` to the same value as the one passed to `redis-server --requirepass` in `docker-compose.yml`. Both are read from the same `.env`. |
-| `encryption init failed` | Bootstrap tokens / OIDC secrets will not work. Set at least one of `DATABASE_URL`, `SESSION_SECRET`, or `AI_ENCRYPTION_KEY`. | Set `SESSION_SECRET` in `.env` (32+ characters, random). |
+| `encryption key (set AI_ENCRYPTION_KEY, SESSION_SECRET or DATABASE_URL): ...` | No encryption key could be derived, so the server does not start. | Set `AI_ENCRYPTION_KEY` in `.env` (see **Encryption Keys**). |
 
 #### Escape Hatch: Start a Shell in the Server Image
 
@@ -6655,7 +7984,7 @@ If the container crashes too fast to inspect, run it with an override command:
 docker compose run --rm --entrypoint /bin/sh server
 ```
 
-From the resulting shell you can `env | grep -E 'DATABASE_URL|REDIS|JWT'` and test connectivity with `nc -zv database 5432` and `redis-cli -h redis -a "$REDIS_PASSWORD" ping`.
+From the resulting shell you can `env | grep -E 'DATABASE_URL|REDIS|JWT'` and test the database port with `nc -zv database 5432`. The server image contains no Redis tools; test Redis from its own container, as shown under [Redis Connection Refused](#redis-connection-refused).
 
 ### 2. Database Migration Errors at Boot
 
@@ -6663,12 +7992,6 @@ From the resulting shell you can `env | grep -E 'DATABASE_URL|REDIS|JWT'` and te
 
 ```
 [fatal] migrations failed: Dirty database version N. Fix and force version.
-```
-
-or
-
-```
-[fatal] migrations failed: migration file XXXX is corrupted
 ```
 
 #### Background
@@ -6740,7 +8063,31 @@ After updating `schema_migrations`, exit psql and restart:
 - **Community script (LXC):** reboot the container, or `sudo systemctl restart patchmon-server` and tail the log with `sudo journalctl -u patchmon-server -f`.
 - **Docker:** `docker compose down && docker compose up -d`, then `docker compose logs -f server`.
 
-You should see migrations advance through 31, 32, 33, then `server starting`.
+You should see the remaining migrations applied, then `server listening`.
+
+#### Fix: Stuck on Dirty 98 After Upgrading to v2.2.0
+
+Migration `000098` builds an index on `patch_runs` without locking the table against writes from other sessions. It waits for transactions that were already open on the database to finish first, so a long-running backup or query can make the first start after the upgrade take longer.
+
+If the build is interrupted (the connection drops, or Postgres cancels it), the database is left dirty at 98. Connect to the database as shown above and check the index:
+
+```sql
+SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass('patch_runs_validation_run_id');
+```
+
+If it returns `f`, drop the half-built index first, as its own statement (not inside `BEGIN`):
+
+```sql
+DROP INDEX CONCURRENTLY IF EXISTS patch_runs_validation_run_id;
+```
+
+Then, whatever the check returned:
+
+```sql
+UPDATE schema_migrations SET version = 97, dirty = false;
+```
+
+and restart PatchMon. If you skip the drop when the index is invalid, migration `000100` notices it and rebuilds it, but that rebuild locks `patch_runs` until it finishes.
 
 #### Fix: Stuck on Dirty 42 After Upgrading to v2.1.0
 
@@ -6763,6 +8110,87 @@ UPDATE schema_migrations SET version = 41, dirty = false;
 Then restart. Migration 42 re-runs and succeeds.
 
 > **Only mark a migration clean** after you've verified the schema is actually consistent. Forcing onto an inconsistent schema hides the problem until the next migration.
+
+#### Fix: Duplicate Usernames or Emails Block Startup {#fix-duplicate-usernames-or-emails}
+
+Usernames and email addresses are unique regardless of letter case, so `Bob` and `bob` cannot both exist. A username also cannot equal another account's email address, because sign-in accepts either. New or changed usernames cannot contain `@` at all; existing usernames that contain `@`, including an account's own email used as its username, keep working. The database enforces this with the unique indexes `users_username_lower_key` and `users_email_lower_key`, and with the `user_identifiers` table, which holds every account's lower-cased username and email under one unique key. Older versions only enforced exact matches within each column, so an install can already hold accounts that collide. If it does, the migration that adds these refuses to run, changes nothing, and the server stops with:
+
+```
+[fatal] migrations failed: migration up (core): migration failed: PatchMon cannot make usernames and emails unique regardless of letter case, because the users table already holds values that collide once case is ignored, or a username equal to another account's email. users.username: bob (2 rows: 'Bob', 'bob'). username matching another account's email: erin@example.com (username 'erin@example.com' of user 3f2a..., email 'Erin@Example.com' of user 9c41...). ...
+```
+
+The message lists up to 20 collisions of each kind; the queries in step 1 list them all. The migration is left marked dirty, so the next start prints the `[migrate]` dirty-marker block described above instead of this list. Do not clear the marker until the duplicates are resolved, or the migration fails again.
+
+With the stock compose file the `server` service has `restart: unless-stopped`, so Docker keeps restarting it and the list is only printed by the first of those starts. To find it, run `docker compose logs server | grep -m1 'cannot make usernames'`. Stop the loop while you work with `docker compose stop server`; the `database` service stays up.
+
+The database is now part-way through the upgrade: the migrations before this one are applied and stay applied. The version you upgraded from will not start against it, so either finish the upgrade with the steps below or restore the database backup you took beforehand (see [Before you upgrade to 2.2.0](#before-you-upgrade-to-2-2-0)).
+
+##### 1. List the duplicates
+
+Connect to the database as in step 1 of "Fix: Stuck on Dirty" above, then run:
+
+```sql
+SELECT LOWER(username) AS duplicate, id, username, email, role, is_active,
+       oidc_sub IS NOT NULL AS sso_linked, discord_id IS NOT NULL AS discord_linked,
+       last_login, created_at
+FROM users
+WHERE LOWER(username) IN (SELECT LOWER(username) FROM users GROUP BY 1 HAVING COUNT(*) > 1)
+ORDER BY 1, last_login DESC NULLS LAST;
+
+SELECT LOWER(email) AS duplicate, id, username, email, role, is_active,
+       oidc_sub IS NOT NULL AS sso_linked, discord_id IS NOT NULL AS discord_linked,
+       last_login, created_at
+FROM users
+WHERE LOWER(email) IN (SELECT LOWER(email) FROM users GROUP BY 1 HAVING COUNT(*) > 1)
+ORDER BY 1, last_login DESC NULLS LAST;
+
+SELECT LOWER(a.username) AS duplicate,
+       a.id AS username_owner_id, a.username, a.last_login AS username_owner_last_login,
+       b.id AS email_owner_id, b.email, b.last_login AS email_owner_last_login
+FROM users a
+JOIN users b ON LOWER(b.email) = LOWER(a.username) AND b.id <> a.id
+ORDER BY 1;
+```
+
+The third query lists accounts whose username is another account's email address.
+
+##### 2. Decide which account keeps the name
+
+In each group, keep the account the person actually uses: normally the one with the most recent `last_login`, or the one that is SSO or Discord linked. Check the role too, so you do not leave an administrator signing in to a lesser account.
+
+##### 3. Rename or deactivate the others
+
+Give every other account in the group a name or address that no longer collides. Renaming keeps the account's history, so prefer it to deleting:
+
+```sql
+-- Username collision: append a suffix to the account you are not keeping
+UPDATE users SET username = username || '_dup_' || LEFT(id, 8), updated_at = NOW()
+WHERE id = '<id of the account to rename>';
+
+-- Email collision: give the account a different address, and deactivate it if nobody uses it
+UPDATE users SET email = '<new unique address>', is_active = false, updated_at = NOW()
+WHERE id = '<id of the account to change>';
+```
+
+The two statements are not alternatives. An account that appears in both the username list and the email list, such as `Bob` with `Bob@Example.com` next to `bob` with `bob@example.com`, needs both.
+
+For a username that equals another account's email, rename the username with the first statement, unless the email belongs to the account nobody uses, in which case change that email with the second. The renamed username keeps its `@`, for example `erin@example.com_dup_3f2a91c0`. That is valid for an existing account, and the person can sign in with it.
+
+Run all three queries from step 1 again. They must return no rows.
+
+##### 4. Clear the marker and restart
+
+Clear the marker so the migration runs again:
+
+```sql
+UPDATE schema_migrations SET version = 86, dirty = false;
+```
+
+This is the same statement the `[migrate]` block prints on the next start. Then restart PatchMon as in step 4 of "Fix: Stuck on Dirty" (`docker compose up -d` is enough if you stopped the server earlier). The migration runs again, creates the indexes and the `user_identifiers` table, and the server starts. Tell the affected people about any username or email you changed: they sign in with the new one from then on.
+
+##### Later: a name stays blocked after its account was deleted
+
+This applies only to a server that has completed this migration. The `user_identifiers` table does not exist before then, so do not run these statements while recovering from the failed start above. If a name stays blocked after its account was deleted with triggers disabled, list and remove leftover `user_identifiers` rows that no longer belong to any account with `SELECT * FROM user_identifiers ui WHERE NOT EXISTS (SELECT 1 FROM users u WHERE u.id = ui.user_id);` followed by `DELETE FROM user_identifiers ui WHERE NOT EXISTS (SELECT 1 FROM users u WHERE u.id = ui.user_id);`.
 
 #### Fix: Run Migrations Manually
 
@@ -6808,17 +8236,17 @@ For multiple allowed origins (e.g. staging and production share a database durin
 CORS_ORIGIN=https://patchmon.example.com,https://staging.patchmon.example.com
 ```
 
-Then restart the server:
+Then apply it:
 
 ```bash
-docker compose restart server
+docker compose up -d server
 ```
 
-> **Requires a server restart.** The Settings UI flags `CORS_ORIGIN` as "Requires a server restart to take effect".
+`docker compose restart` does not read `.env` again. Use `docker compose up -d server`, which recreates the container with the new values.
 
 #### Alternative: Settings UI
 
-You can also set `CORS_ORIGIN` in **Settings → Server → CORS_ORIGIN** via the UI. If both the env var and the UI value are set, the env wins and the Settings UI shows a "Conflict" flag. Pick one source of truth. The UI refuses values that are not origins, such as a bare hostname without `https://`.
+You can also set `CORS_ORIGIN` in **Settings → Environment**, as long as it is not set in `.env`: the value in `.env` always wins. The change takes effect after a server restart, and here `docker compose restart server` is enough. The UI refuses values that are not origins, such as a bare hostname without `https://`.
 
 ### 4. Agent Can't Connect Over WebSocket
 
@@ -6827,6 +8255,12 @@ You can also set `CORS_ORIGIN` in **Settings → Server → CORS_ORIGIN** via th
 - Agents check in via HTTP reports (the **Reporting** pill is green) but the **WS** pill is red in the Hosts list.
 - Agent log shows repeated `websocket: bad handshake` or reconnection loops.
 - The "Waiting for Connection" screen after enrolment gets past **Waiting** to **Connected** slowly or never.
+
+If the agent log names a status, it tells you which side to look at:
+
+- `server temporarily unavailable (HTTP 503)`: the server is up but cannot reach its database. The agent's credentials are fine and it keeps retrying; see [503 from PatchMon itself](#database-unavailable).
+- `server rejected the agent credentials (HTTP 401)`: the host's API ID or key is wrong or was regenerated. Re-enrol the host or update its `credentials.yml`.
+- No status, only `bad handshake`: the request never reached PatchMon intact. Carry on with the proxy checks below.
 
 #### Cause
 
@@ -6879,7 +8313,7 @@ Cloudflare's free tier supports WebSocket but check the dashboard: **Network →
 
 #### Verify the Fix
 
-From the server host (not the agent host), this should return `101 Switching Protocols`:
+From the server host (not the agent host), this should return `401` with the text `Missing API credentials`:
 
 ```bash
 curl -i -N \
@@ -6887,14 +8321,14 @@ curl -i -N \
   -H "Upgrade: websocket" \
   -H "Sec-WebSocket-Version: 13" \
   -H "Sec-WebSocket-Key: $(openssl rand -base64 16)" \
-  https://patchmon.example.com/api/v1/agents/ws?apiId=dummy
+  https://patchmon.example.com/api/v1/agents/ws
 ```
 
-If you see `101`, the proxy is forwarding the handshake. A `4xx` back from `/api/v1/agents/ws` is fine here. The agent uses real credentials; the point is that the proxy did not interfere with the upgrade attempt.
+That answer shows the request reached PatchMon. It does not prove that the proxy passes the WebSocket upgrade on, because PatchMon checks the credentials first. For that, look for `WebSocket connected` in the log of an enrolled agent.
 
 #### `X-Forwarded-Proto` Matters
 
-Set `X-Forwarded-Proto $scheme` (Nginx) or equivalent in other proxies. PatchMon uses the `TRUST_PROXY=true` env setting to read this header when present. Without it, the server may think it is serving over HTTP and emit `Secure` cookies that the browser then refuses to send.
+Set `X-Forwarded-Proto $scheme` (Nginx) or equivalent in other proxies. Without this header, PatchMon treats the connection as HTTP, so cookies are not marked `Secure` and SSO is refused. SSO also needs `TRUST_PROXY=true`, the default.
 
 ### 5. 502 Bad Gateway from the Reverse Proxy
 
@@ -6914,7 +8348,7 @@ curl http://localhost:3000/health
 
 # 3. Can the reverse proxy reach the container?
 #    From the reverse-proxy host:
-curl -v http://<server-host>:3000/health
+curl -v -H 'Host: localhost' http://<server-host>:3000/health
 ```
 
 #### Common Fixes
@@ -6925,7 +8359,18 @@ curl -v http://<server-host>:3000/health
 - **Firewall blocking 3000**: if the reverse proxy is on a different host, open TCP/3000 between them, or bind the container on a UNIX socket / private interface.
 - **Healthcheck grace too short**: on slow storage, Postgres may take 20-60 s to become healthy on first boot. Increase `start_period` on the `database` and `redis` healthcheck, or simply wait.
 
-### 6. Redis Connection Refused / NOAUTH
+#### 503 from PatchMon Itself (Database Unavailable) {#database-unavailable}
+
+When PatchMon is running but cannot reach Postgres (the database container is restarting, a failover is in progress, or the connection limit is exhausted), it answers sign-in, session and agent requests with `503` and `{"error":"Temporarily unavailable, try again shortly"}`, plus a `Retry-After` header. It does not treat the outage as a failed sign-in:
+
+- Signed-in users stay signed in. A page that is already open shows errors until the database is back; a page loaded during the outage shows **Server not available** with a **Try again** button that reloads once the database is reachable.
+- A sign-in attempt during the outage is not counted towards the login lockout.
+- Agents keep their credentials and retry. Patch results that could not be delivered are kept on the host and sent again later.
+- The server log has one `lookup failed` error line per refused request, naming the lookup and the database error.
+
+Check the database first: `docker compose ps database`, then `docker compose logs --tail 100 database`. `curl http://localhost:3000/health` reports the database as down while this lasts. No action is needed on the hosts once the database is back.
+
+### 6. Redis Connection Refused / NOAUTH {#redis-connection-refused}
 
 #### Symptoms
 
@@ -6962,7 +8407,7 @@ docker compose up -d redis server
 Verify from inside the network:
 
 ```bash
-docker compose exec redis redis-cli -a "$REDIS_PASSWORD" ping
+docker compose exec redis sh -c 'redis-cli --no-auth-warning -a "$REDIS_PASSWORD" ping'
 # expected: PONG
 ```
 
@@ -6979,7 +8424,9 @@ docker compose exec server env | grep REDIS_
 #### Symptoms
 
 - Agent reports fail with HTTP 413 `Request Entity Too Large`.
+- A host shows a red **Report rejected** badge in the Hosts list and a **Package data is out of date** warning on its page, while its Reporting status stays green.
 - Web UI pages showing very large tables (huge Docker inventory, thousands of packages) return 413 on save.
+- Agent uploads fail with HTTP 503 and `The server is busy with other large requests`.
 
 #### Cause
 
@@ -6987,14 +8434,18 @@ PatchMon caps JSON request bodies to protect against memory exhaustion. Four sep
 
 | Env var | Default | What it caps |
 |---------|---------|---------------|
-| `JSON_BODY_LIMIT` | `5` (MB) | Every non-agent JSON endpoint (UI API, settings, etc.). |
+| `JSON_BODY_LIMIT` | `5` (MB) | Every endpoint without a limit of its own: UI API and settings, and also Docker data and patch results from agents. Above 8 MB it changes nothing for the output of a patch run, which has a fixed limit of 8 MB. |
 | `AGENT_UPDATE_BODY_LIMIT` | `5` (MB) | `POST /api/v1/hosts/update` only: the agent report payload. |
 | `COMPLIANCE_BODY_LIMIT` | `20` (MB) | `POST /api/v1/compliance/scans` only: OpenSCAP and Docker Bench results. |
 | `AGENT_PING_BODY_LIMIT` | `64` (KB) | `POST /api/v1/hosts/ping` only. |
 
 An unsuffixed value is read as **megabytes**, except `AGENT_PING_BODY_LIMIT`, where it is read as kilobytes. You can also write the unit explicitly, e.g. `20mb`.
 
-No limit can be set above **32 MB**. A larger value is reduced to 32 MB rather than rejected, so an existing setting keeps working after an upgrade. In `.env`, a value that is not a positive number (blank, zero, negative, or not a size at all) is ignored and the default applies. **Settings > Environment** refuses such a value instead and the save fails with a message naming the setting. The 32 MB ceiling exists because the server runs under a 256 MB memory limit and a single request is several times its own size once decoded.
+No limit can be set above **32 MB**. A larger value is reduced to 32 MB rather than rejected, so an existing setting keeps working after an upgrade. In `.env`, a value that is not a positive number (blank, zero, negative, or not a size at all) is ignored and the default applies. **Settings > Environment** refuses such a value instead and the save fails with a message naming the setting. The 32 MB ceiling exists because the server tries to stay under 256 MB of memory (`GOMEMLIMIT`) and a single request is several times its own size once decoded.
+
+A request from a signed-in user can also hold at most 100,000 values (entries of lists and objects) and 100 levels of nesting. The 413 then says `it holds more than 100,000 values` or `it is nested more than 100 levels deep`. Raising a limit does not change that; send the request in smaller parts.
+
+Some endpoints accept less, and raising `JSON_BODY_LIMIT` does not change that: 64 KB for signing in, the first set-up, enrolment and calls from AI assistants (`/mcp`, which also takes at most 1,000 values per call), and 256 KB for PatchMon's own AI features.
 
 A host with thousands of packages + Docker can breach the 5 MB agent report default. Compliance is the more common cause of a breach: a 900-rule OpenSCAP profile carries roughly 14 KB of description and remediation text per rule, so results comfortably exceed 10 MB, and one submission can carry an OpenSCAP scan and a Docker Bench scan together. When the compliance limit is the one being hit, the agent log names it:
 
@@ -7014,10 +8465,12 @@ COMPLIANCE_BODY_LIMIT=32
 
 `32` is the highest value accepted. All four are also editable from **Settings > Environment** in the web UI, which takes effect without a restart.
 
-Restart:
+After raising `AGENT_UPDATE_BODY_LIMIT`, press **Fetch report** on each affected host. Once refused, the agent holds back its package report for an hour or more (doubling up to 12 hours) rather than uploading it on every check-in, so without **Fetch report** or an agent restart the fix can take that long to show. A report is also refused, with the same 413, when it lists more than 10,000 packages or when one of its lists or texts is too long; no limit change fixes those.
+
+Apply it:
 
 ```bash
-docker compose restart server
+docker compose up -d server
 ```
 
 If you are fronting PatchMon with Nginx, also raise its limit, otherwise Nginx 413s before the server sees the body. It must be at least as large as the biggest PatchMon limit:
@@ -7025,6 +8478,74 @@ If you are fronting PatchMon with Nginx, also raise its limit, otherwise Nginx 4
 ```nginx
 client_max_body_size 40m;
 ```
+
+#### Limits on List Entries and Texts
+
+The server counts the entries of every list in an agent's upload before it reads the upload. Above a limit it answers 413 with the name of the list. The limits are fixed, and well above what large hosts send:
+
+| Upload | Most entries |
+|--------|--------------|
+| Host report | 10,000 packages, 10,000 repositories, 1,000 DNS servers. Network interfaces: 300,000 values, which is about 15,000 interfaces with one address each. Disks: 100,000 values |
+| Check-in | 20,000 disks |
+| Compliance scan | 5,000 scans and 50,000 rule results in one upload |
+| Docker | 10,000 containers, 20,000 images, 20,000 volumes, 10,000 networks, 200,000 container labels |
+| Patch results | 200 updates. The server leaves the updates out of a longer final result and keeps the rest of it. Above 5,000 it refuses the upload |
+
+One text in an upload can have 1 MB, and the output of a patch run 8 MB. The longest rule text in the OpenSCAP content that ships with PatchMon has about 55 KB.
+
+What the server stores is shorter still. It cuts a longer text and does not refuse the upload:
+
+| Text | Most it keeps |
+|------|---------------|
+| Host details such as CPU model, kernel and uptime, package and repository names, versions, image names | 512 bytes |
+| Host name | 255 bytes |
+| Web addresses, reboot reason | 1 KB |
+| Package description | 128 KB |
+| Rule description, finding, expected and actual value | 64 KB |
+| Rule remediation | 256 KB |
+| Labels of one container, volume or network | 64 KB together, 8 KB for one value |
+| Output of a patch run | 2 MB: the start and the end, with a line where the middle was left out |
+
+A refused host report shows on the host page (see [Package report refused as too large](https://patchmon.net/docs/patchmon-admin-guide#package-report-refused-as-too-large) in the Admin Guide). Refused check-ins, Docker data and compliance scans appear as an error in the host's Agent Activity. Refused patch results are only in the agent's log. A host that reaches one of these limits usually has a fault of its own, such as leftover network interfaces or volumes.
+
+#### Most Rows in One Answer
+
+Since 2.2.0 these lists of the web interface's API have an end. A script that reads them needs more than one request to get everything:
+
+| Request | Most rows | The rest |
+|---------|-----------|----------|
+| `GET /api/v1/alerts` without `page` or `limit` | 1,000, the newest first. `total` is the number of all alerts | `page` and `limit` (up to 500) |
+| `GET /api/v1/alerts/{id}/history` | 200, the newest first. `total` is the number of all entries | `page` |
+| `GET /api/v1/vulnerabilities/findings` | 500. `total` is the number of all findings | Send the `next` value of the answer as `after`, until `next` is `null` |
+| Names of a website in `findings` and `GET /api/v1/vulnerabilities/hosts/{id}` | 50. `server_names_total` is the number of all names | `GET /api/v1/vulnerabilities/findings/server-names` with `host_id`, `ref`, `page` and `page_size` (up to 500) |
+| `affected` in `GET /api/v1/vulnerabilities/cves/{id}` | 100. `total` is the number of all rows, `hosts` the number of hosts | `page` and `page_size` (up to 500) |
+| `GET /api/v1/docker/containers`, `images`, `volumes`, `networks` and `hosts` | 1,000 | `page` and `limit` |
+
+The list of patch runs and the delivery log of notifications show the first 1,024 characters of an error. `GET /api/v1/patching/runs/{id}` has the whole error of a run.
+
+#### Large Uploads at the Same Time
+
+The server sets aside a fixed amount of memory for large agent uploads. When it is in use, further uploads wait, and after about 20 seconds they get a 503 with a `Retry-After` header. An upload that is still arriving after 5 seconds also gets the 503 once another one has waited 5 seconds for its place. The agent sends its host report and Docker data again at the next check-in. It tries a compliance upload up to three times, and after that a scheduled scan runs again at the next check-in, while a scan started by hand shows as failed and can be started again.
+
+Host reports, compliance scans with Docker data, and patch results each have their own share of this memory, so that they do not hold up each other. Check-ins of up to 64 KB do not need any of it.
+
+Requests over 64 KB from the web interface, such as a logo or an action on several thousand hosts, have a share of their own too. They wait up to 4 seconds for it to receive the request and up to 4 seconds more to process it, then the page shows `The server is busy with other large requests. Try again in a few seconds`.
+
+Pages and API answers with a lot of data, such as a host with thousands of packages, a patch run with a long output, or the list of all packages with updates, also wait for memory of their own. After about 6 seconds without it they get the same 503. Smaller pages do not wait behind them.
+
+If agents often get this 503, give the server more memory: set `GOMEMLIMIT` in `.env`, for example `GOMEMLIMIT=1GiB`, and run `docker compose up -d`. The memory for uploads grows with it, up to a `GOMEMLIMIT` of `2GiB`. Below `256MiB` it stays the same.
+
+#### Limiting the Memory of the Server Container
+
+`GOMEMLIMIT` (`256MiB` in the image) is the size the server tries to stay under. It is not a hard limit. To make sure that the server cannot take memory from the database on the same machine, set a limit on the container in a `docker-compose.override.yml` next to your `docker-compose.yml`:
+
+```yaml
+services:
+  server:
+    mem_limit: 1g
+```
+
+Use at least 1 GB, and at least three times `GOMEMLIMIT` if you raised it. Docker stops a container that goes over its limit and the restart policy starts it again, so a limit that is too low causes restarts. Watch `docker stats` for a few days before you lower it.
 
 ### 8. Slow Queries / Database Pressure
 
@@ -7038,7 +8559,7 @@ client_max_body_size 40m;
 
 ```bash
 # Postgres activity
-docker compose exec database psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
+docker compose exec database psql -U patchmon_user -d patchmon_db \
   -c "SELECT pid, state, wait_event, query_start, substr(query, 1, 120) FROM pg_stat_activity WHERE state != 'idle';"
 
 # Check pool stats (from the server's perspective, via health+metrics if enabled)
@@ -7047,16 +8568,9 @@ curl -H 'Accept: application/json' http://localhost:3000/health
 
 #### Common Fixes
 
-Tune the pool and related timeouts in `.env`:
+If the server log says at startup that the database connection pool may be undersized, set `DB_CONNECTION_LIMIT` in `.env` to the value it recommends (the default is `30`). Postgres allows 100 connections by default, so raise `max_connections` in Postgres before you go near or above that.
 
-| Env var | Default | When to tune |
-|---------|---------|---------------|
-| `DB_CONNECTION_LIMIT` | `30` | Raise to `60`-`100` for 1000+ hosts. Postgres defaults to 100; do not exceed without raising `max_connections` in Postgres. |
-| `DB_POOL_TIMEOUT` | `20` (s) | Raise if you see "timeout acquiring connection" under burst load. |
-| `DB_IDLE_TIMEOUT` | `300` (s) | How long idle connections stay in the pool. |
-| `DB_MAX_LIFETIME` | `1800` (s) | Hard cap per connection. Useful with load balancers that reset idle TCP. |
-
-For the full env-var reference, see the Configuration section in the main admin docs.
+For all variables, see the [Environment Variables Reference](#patchmon-environment-variables-reference).
 
 If the problem persists, enable the request logger (`ENABLE_LOGGING=true`, `LOG_LEVEL=debug`) for a short window to catch which endpoint is hot.
 
@@ -7066,35 +8580,33 @@ If the problem persists, enable the request logger (`ENABLE_LOGGING=true`, `LOG_
 
 You are the only superadmin and you:
 
-- Forgot your password and disabled "Forgot password" flows, or
+- Forgot your password, or
 - Lost access to your TFA device and backup codes, or
 - Enabled `OIDC_DISABLE_LOCAL_AUTH=true` and your IdP is now broken.
 
 #### No Built-in CLI Reset
 
-PatchMon does **not** ship a CLI subcommand for resetting admin passwords or clearing TFA. The server binary is a single daemon (`patchmon-server`) with no subcommands, and the separate `migrate` binary only supports `up`, `down`, `force V`, and `version`. The intentional design is that all user management goes through the web UI.
-
-The workaround is direct database modification.
+PatchMon has no command for resetting a password or turning off two-factor authentication: user management happens in the web UI. The workaround is to change the database directly. [Recovering administrator access](#recovering-administrator-access) restores a lost administrator account in one go; the steps below fix one thing at a time.
 
 #### Workaround: Reset the Password via `psql`
 
-Step 1: generate a bcrypt hash of the password you want to set. PatchMon stores passwords with bcrypt cost 10 (matching the legacy Node.js implementation). Any language works:
+Step 1: generate a bcrypt hash of the password you want to set. PatchMon stores passwords with bcrypt cost 12. Any language works:
 
 ```bash
 # With htpasswd (from apache2-utils / httpd-tools)
-htpasswd -bnBC 10 "" 'new-password-here' | tr -d ':\n'
-# prints something like: $2y$10$...
+htpasswd -bnBC 12 "" 'new-password-here' | tr -d ':\n'
+# prints something like: $2y$12$...
 
 # Or with Python (bcrypt library)
-python3 -c 'import bcrypt; print(bcrypt.hashpw(b"new-password-here", bcrypt.gensalt(10)).decode())'
+python3 -c 'import bcrypt; print(bcrypt.hashpw(b"new-password-here", bcrypt.gensalt(12)).decode())'
 ```
 
-Note: bcrypt produces hashes starting with `$2a$10$`, `$2b$10$`, or `$2y$10$`: all three are compatible.
+Note: bcrypt produces hashes starting with `$2a$12$`, `$2b$12$`, or `$2y$12$`: all three are compatible.
 
 Step 2: connect to Postgres and update the user row:
 
 ```bash
-docker compose exec database psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"
+docker compose exec database psql -U patchmon_user -d patchmon_db
 ```
 
 ```sql
@@ -7117,20 +8629,27 @@ Step 3: log in with the new password and immediately rotate the credentials thro
 
 #### Workaround: Unlock a Locked-Out Account
 
-After too many failed logins, accounts are locked for `LOCKOUT_DURATION_MINUTES` (default 15). To clear the lock immediately:
+After too many failed sign-ins, PatchMon refuses further attempts for `LOCKOUT_DURATION_MINUTES` (default 15). Lockouts are kept in Redis, per IP address and username. To clear all of them immediately:
 
-```sql
-UPDATE users
-SET failed_login_attempts = 0, locked_until = NULL
-WHERE username = 'admin';
+```bash
+docker compose exec redis sh -c 'export REDISCLI_AUTH="$REDIS_PASSWORD"; for p in "login:*" "tfa:lockout:*" "tfa:failed:*"; do redis-cli --scan --pattern "$p" | xargs -r redis-cli del; done'
 ```
+
+The command prints how many entries it deleted, and nothing if there were none. If you set `REDIS_DB`, add `-n <number>` to both `redis-cli` commands.
 
 #### Workaround: Disable TFA on an Account
 
+This turns off two-factor authentication for one account and makes PatchMon forget the devices it remembered for it:
+
 ```sql
+-- Replace 'admin' with the username, in both places
+BEGIN;
 UPDATE users
 SET tfa_enabled = false, tfa_secret = NULL, tfa_backup_codes = NULL
-WHERE username = 'admin';
+WHERE username = 'admin';   -- must report UPDATE 1
+UPDATE user_trusted_devices SET is_revoked = true
+WHERE user_id = (SELECT id FROM users WHERE username = 'admin');
+COMMIT;
 ```
 
 The user can re-enrol TFA after logging in.
@@ -7154,25 +8673,30 @@ OIDC_DISABLE_LOCAL_AUTH=false
 then:
 
 ```bash
-docker compose restart server
+docker compose up -d server
 ```
+
+`docker compose restart server` is not enough here: it keeps the old value, and password sign-in stays closed.
 
 Log in with local credentials, fix the OIDC config, and flip it back.
 
-> **Always take a database backup before running `UPDATE` statements.** `docker compose exec database pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB" > patchmon-backup-$(date +%F).sql`.
+> **Always take a database backup before running `UPDATE` statements.** The last command must print `complete` before you continue.
+>
+> ```bash
+> [ -e patchmon-backup-$(date +%F).sql ] && echo 'STOP: this file exists already' || \
+> docker compose exec -T database sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB"' > patchmon-backup-$(date +%F).sql
+> grep -q '^-- PostgreSQL database dump complete' patchmon-backup-$(date +%F).sql && echo complete
+> ```
 
 ### 10. Quick-Reference: When to Restart What
 
 | Change | What to restart |
 |--------|-----------------|
-| `DATABASE_URL`, `REDIS_*`, `JWT_SECRET`, `SESSION_SECRET` | `docker compose restart server` |
-| `CORS_ORIGIN`, `TRUST_PROXY`, `ENABLE_HSTS` | `docker compose restart server` |
-| `JSON_BODY_LIMIT`, `AGENT_UPDATE_BODY_LIMIT`, `COMPLIANCE_BODY_LIMIT`, `AGENT_PING_BODY_LIMIT` | `docker compose restart server` |
-| `OIDC_*` | `docker compose restart server` |
+| Any change in `.env` (`DATABASE_URL`, `REDIS_*`, `JWT_SECRET`, `SESSION_SECRET`, `CORS_ORIGIN`, `TRUST_PROXY`, `ENABLE_HSTS`, body limits, `OIDC_*`) | `docker compose up -d server`. `docker compose restart` keeps the old values |
 | Postgres config change (custom `postgresql.conf`) | `docker compose restart database` (then wait for health) |
 | Redis password change | `docker compose up -d redis server` (both) |
 | Reverse-proxy config | Reload your reverse proxy (`nginx -s reload`, Traefik is live, etc.) |
-| Agent binary rebuilt and placed in `AGENT_BINARIES_DIR` | Nothing. Agents pick it up on next `check-version`. |
+| Agent binary rebuilt and placed in `AGENT_BINARIES_DIR` | Nothing. Agents pick it up at their next update check, and install it only with a valid PatchMon release signature. |
 
 ### See Also
 
@@ -7198,7 +8722,7 @@ Before anything else, run these three commands on the affected host:
 ```bash
 sudo patchmon-agent diagnostics    # full picture in one shot
 sudo systemctl status patchmon-agent    # (or: rc-service patchmon-agent status)
-sudo journalctl -u patchmon-agent -n 50 --no-pager    # (or: tail -n 50 /etc/patchmon/logs/patchmon-agent.log)
+sudo tail -n 50 /etc/patchmon/logs/patchmon-agent.log
 ```
 
 On Windows (elevated PowerShell):
@@ -7209,7 +8733,7 @@ Get-Service PatchMonAgent
 Get-Content 'C:\ProgramData\PatchMon\patchmon-agent.log' -Tail 50
 ```
 
-The `diagnostics` output includes system info, configuration status, network reachability, credential validity, and the last 10 log lines. In most cases it tells you immediately which part is broken. Full details: [Managing the PatchMon Agent: `diagnostics`](#diagnostics--full-system-diagnostics).
+The `diagnostics` output includes system info, configuration status, network reachability, credential validity, and the last 10 log lines. In most cases it tells you immediately which part is broken. Full details: [Managing the PatchMon Agent: `diagnostics`](#diagnostics-full-system-diagnostics).
 
 ### Decision Tree
 
@@ -7219,16 +8743,16 @@ The `diagnostics` output includes system info, configuration status, network rea
 |---------|--------------|---------|
 | Host shows **Pending** in the UI, never flips to Active | Agent not running, or first report never delivered | [Host shows Pending](#host-shows-pending) |
 | Host's **WS** pill is red in the UI | WebSocket is down past the `host_down` threshold (service crashed or network dropped) | [Host WS pill is red](#host-ws-pill-is-red) |
-| Host's **Reporting** pill is red ("Stale") | Agent hasn't pushed reports *and* WebSocket is disconnected — host may be down or unreachable | [Host Reporting pill is Stale](#host-reporting-pill-is-stale) |
+| Host's **Reporting** pill is red ("Stale") | Agent hasn't pushed reports *and* WebSocket is disconnected. The host may be down or unreachable | [Host Reporting pill is Stale](#host-reporting-pill-is-stale) |
 | Agent **won't start** | Bad `config.yml`, bad credentials, port/permission issue | [Agent won't start](#agent-wont-start) |
-| Agent **can't reach server**: DNS failure | DNS resolution broken on host | [Cannot reach server: DNS](#cannot-reach-server--dns) |
-| Agent **can't reach server**: TLS / cert | CA not trusted or certificate invalid | [Cannot reach server: TLS](#cannot-reach-server--tls) |
-| Agent **can't reach server**: firewall | Outbound 443 blocked | [Cannot reach server: firewall](#cannot-reach-server--firewall) |
+| Agent **can't reach server**: DNS failure | DNS resolution broken on host | [Cannot reach server: DNS](#cannot-reach-server-dns) |
+| Agent **can't reach server**: TLS / cert | CA not trusted or certificate invalid | [Cannot reach server: TLS](#cannot-reach-server-tls) |
+| Agent **can't reach server**: firewall | Outbound 443 blocked | [Cannot reach server: firewall](#cannot-reach-server-firewall) |
 | Report interval **not updating** | Agent is using cached interval; server sync not yet completed | [Report interval not updating](#report-interval-not-updating) |
 | Auto-update **failing** | Hash mismatch, SSL error on download, or update loop cooldown | [Auto-update failing](#auto-update-failing) |
 | `credentials.yml` **missing or corrupt** | File deleted, permissions wrong, or YAML syntax broken | [Credentials file missing or corrupt](#credentials-file-missing-or-corrupt) |
 | Agent runs but **logs not being written** | Wrong path, permission problem, or disk full | [Logs not being written](#logs-not-being-written) |
-| Service **keeps restarting** in a loop | Config error or unreachable server with `Restart=always` | [Service keeps restarting](#service-keeps-restarting) |
+| Service **keeps restarting** in a loop | Config error or unreachable server with `Restart=always` | [Service keeps restarting](#agent-service-keeps-restarting) |
 | `Permission denied` on every command | Running without `sudo` / Administrator | [Permission denied](#permission-denied) |
 | Host page shows **Host ID mismatch** | `config.yml` names a different host than the credentials belong to | [Host ID mismatch](#host-id-mismatch) |
 | Host page warns of a **possible clone** | Two machines report with the same credentials | [Possible cloned machine](#possible-cloned-machine) |
@@ -7248,21 +8772,21 @@ sudo patchmon-agent ping
 sudo patchmon-agent report      # force an immediate report
 ```
 
-**If `ping` fails**, see [Cannot reach server: DNS](#cannot-reach-server--dns), [TLS](#cannot-reach-server--tls), or [firewall](#cannot-reach-server--firewall).
+**If `ping` fails**, see [Cannot reach server: DNS](#cannot-reach-server-dns), [TLS](#cannot-reach-server-tls), or [firewall](#cannot-reach-server-firewall).
 
-**If `ping` succeeds but the host stays Pending**, the agent has not pushed a report yet. Run `sudo patchmon-agent report` and watch `journalctl -u patchmon-agent -f` for errors during report upload. A common cause is `413 Request Entity Too Large`. See [Server Troubleshooting: Upload/Body-Limit Errors](#server-troubleshooting).
+**If `ping` succeeds but the host stays Pending**, the agent has not pushed a report yet. Run `sudo patchmon-agent report` and read what it prints. The service's own messages are in `/etc/patchmon/logs/patchmon-agent.log`. A common cause is `413 Request Entity Too Large`. See [Server Troubleshooting: Upload/Body-Limit Errors](#server-troubleshooting).
 
 **Full details:** [Managing the PatchMon Agent: Agent Shows "Pending" in PatchMon](#agent-shows-pending-in-patchmon).
 
 ### Host WS Pill is Red
 
-The host sent at least one report in the past, but its WebSocket has been disconnected for longer than the `host_down` threshold (default 30 seconds, configurable in **Reporting → Alert Lifecycle**). The host may still be alive — check the **Reporting** pill: if it's green, the agent is pushing HTTP reports normally and only the real-time control channel is unavailable.
+The host sent at least one report in the past, but its WebSocket has been disconnected for longer than the `host_down` threshold (set in the **Reporting** section of the host's policy or, where no policy sets it, in **Reporting → Alert Lifecycle**; default 30 seconds). The host may still be alive. Check the **Reporting** pill: if it's green, the agent is pushing HTTP reports normally and only the real-time control channel is unavailable.
 
 **Quick checks:**
 
 ```bash
 sudo systemctl is-active patchmon-agent    # should print "active"
-sudo journalctl -u patchmon-agent -n 50 --no-pager
+sudo tail -n 50 /etc/patchmon/logs/patchmon-agent.log
 ```
 
 **Common causes:**
@@ -7303,13 +8827,14 @@ If the host *is* online but only the **Reporting** pill is red while WS is also 
 
 The service exits immediately or never stays running.
 
-**Diagnose by running the agent in the foreground with debug logging:**
+**Diagnose:** the journal shows why the service exited, and the agent's log shows what it did before that.
 
 ```bash
-sudo systemctl stop patchmon-agent
-sudo patchmon-agent serve --log-level debug
-# (Ctrl+C to stop; then: sudo systemctl start patchmon-agent)
+sudo journalctl -u patchmon-agent -n 50 --no-pager
+sudo tail -n 50 /etc/patchmon/logs/patchmon-agent.log
 ```
+
+For more detail, set `log_level: "debug"` in `/etc/patchmon/config.yml`, restart the service, and set it back to `"info"` when you are done.
 
 **Common causes:**
 
@@ -7385,6 +8910,8 @@ nc -vz patchmon.example.com 443
 
   then `sudo systemctl daemon-reload && sudo systemctl restart patchmon-agent`.
 
+  The agent reads the standard `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` variables for its API requests, its WebSocket connection, the version check and the agent update download. The unit file the installer writes has no `Environment=` or `EnvironmentFile=` line, so the agent service sees only what a drop-in like the one above gives it.
+
 **Full details:** [Managing the PatchMon Agent: "Connectivity Test Failed"](#connectivity-test-failed).
 
 ### Report Interval Not Updating
@@ -7401,7 +8928,7 @@ You changed the report interval in **Settings → Agent Updates**, but the affec
 sudo systemctl restart patchmon-agent
 
 # 3. Check the value the agent sees
-sudo patchmon-agent config show | grep -i interval
+sudo grep update_interval /etc/patchmon/config.yml
 ```
 
 The agent syncs `update_interval`, `docker_enabled`, and `compliance_enabled` from the server on startup and on every WebSocket-pushed setting change, then writes the result back to `config.yml`. No restart is normally required for runtime sync. A restart is only needed for the first startup sync.
@@ -7415,25 +8942,21 @@ The agent log contains `update failed`, `hash mismatch`, `binary verification fa
 **Diagnose:**
 
 ```bash
-sudo patchmon-agent --version
-sudo patchmon-agent check-version
-ls -la /etc/patchmon/.last_update_timestamp
+patchmon-agent --version
+sudo grep -i update /etc/patchmon/logs/patchmon-agent.log | tail -n 20
+sudo ls -la /etc/patchmon/.last_update_timestamp
 ls -la /usr/local/bin/patchmon-agent.backup.*
 ```
 
 **Common causes:**
 
 - **Update loop cooldown**: the agent refuses to re-update within 5 minutes of the last attempt. Wait 5 minutes.
-- **Server has not shipped a new binary**: verify on the server that the file in `AGENT_BINARIES_DIR` (or `AGENTS_DIR`) matches the expected architecture.
+- **Server has not shipped a new binary**: verify on the server that the file in `AGENT_BINARIES_DIR` (or `AGENTS_DIR`) matches the expected architecture. From 2.2.0, `patchmon-server agent-files 2.2.0` (with the version you expect) checks every agent file the server offers and names each one it cannot offer as that version.
 - **Hash mismatch**: the server must send a SHA-256 hash of the binary. If it doesn't, the agent refuses to install (this is mandatory for security, not a bug). Update your server to a release that provides hashes.
-- **SSL error during download**: treat as [Cannot reach server: TLS](#cannot-reach-server--tls). `skip_ssl_verify` is **explicitly blocked** for binary downloads in production, so fix the certificate trust instead.
-- **Auto-update disabled**: `patchmon-agent check-version` will say `Auto-update disabled by server administrator`. Enable it at **Settings → Agent Updates → Master auto-update** and the per-host toggle on the host detail page.
+- **SSL error during download**: treat as [Cannot reach server: TLS](#cannot-reach-server-tls). Fix the certificate trust rather than turning verification off.
+- **Auto-update disabled**: the agent log says `Auto-update is disabled in server settings` or `Auto-update is disabled for this host`. Enable it at **Settings → Agent Updates → Enable Automatic Agent Updates** and the per-host toggle on the host detail page.
 
-**Manual force:**
-
-```bash
-sudo patchmon-agent update-agent
-```
+**Manual force:** use **Force Agent Version Upgrade** on the host page. Where the agent runs as root (FreeBSD, cron installs, `run_as_root: true`), `sudo patchmon-agent update-agent` does the same from the host.
 
 **Full details:** [Managing the PatchMon Agent: Agent Updates](#agent-updates) and [Agent Not Auto-Updating](#agent-not-auto-updating).
 
@@ -7445,7 +8968,7 @@ Log contains `credentials file not found`, `failed to load credentials`, or `API
 
 ```bash
 ls -la /etc/patchmon/credentials.yml
-# expected: -rw------- 1 root root  ~120  <date>  /etc/patchmon/credentials.yml
+# expected: -rw-------, owned by patchmon on a converted Linux host, otherwise by root
 
 sudo cat /etc/patchmon/credentials.yml
 # expected:
@@ -7458,20 +8981,28 @@ sudo cat /etc/patchmon/credentials.yml
 ```bash
 # Reconfigure using the credentials shown at enrolment time.
 # If you don't have them, regenerate from the UI:
-#   Hosts -> <host> -> Show Credentials -> Regenerate
+#   Hosts -> <host> -> Actions -> API keys -> Quick Install -> Regenerate
 sudo patchmon-agent config set-api <API_ID> <API_KEY> <SERVER_URL>
 ```
+
+A new file belongs to root. On a host where the agent runs as `patchmon`, hand it over with the `chown` below, then run `sudo systemctl restart patchmon-agent`.
 
 **If the file is present but permissions are wrong:**
 
 ```bash
+# Where the agent runs as patchmon (the default on Linux from 2.2.0)
+sudo chown patchmon:patchmon /etc/patchmon/credentials.yml
+
+# Where the agent runs as root (FreeBSD, macOS, cron installs, run_as_root: true)
+sudo chown root /etc/patchmon/credentials.yml
+
+# In both cases
 sudo chmod 600 /etc/patchmon/credentials.yml
-sudo chown root:root /etc/patchmon/credentials.yml
 ```
 
 **If the YAML is malformed** (e.g. manually edited and broken), either restore the latest backup (`ls -la /etc/patchmon/credentials.yml.backup.*`) or re-run `config set-api`.
 
-**Full details:** [Managing the PatchMon Agent: "Credentials File Not Found"](#credentials-file-not-found) and [`config set-api`](#config-set-api--configure-credentials).
+**Full details:** [Managing the PatchMon Agent: "Credentials File Not Found"](#credentials-file-not-found) and [`config set-api`](#config-set-api-configure-credentials).
 
 ### Logs Not Being Written
 
@@ -7480,9 +9011,9 @@ The agent is running but `/etc/patchmon/logs/patchmon-agent.log` is empty or mis
 **Diagnose:**
 
 ```bash
-# Does the directory exist and is it writable by root?
-ls -la /etc/patchmon/logs/
-# expected: drwx------ 2 root root ...
+# Does the directory exist and is it writable by the user the agent runs as?
+sudo ls -ld /etc/patchmon/logs/
+# expected: drwxr-x---, owned by patchmon on a converted Linux host, otherwise by root
 
 # Check disk space
 df -h /etc/patchmon
@@ -7490,17 +9021,16 @@ df -h /etc/patchmon
 
 **Common causes:**
 
-- **Log directory missing**: `sudo mkdir -p /etc/patchmon/logs && sudo chmod 700 /etc/patchmon/logs`.
+- **Log directory missing or with the wrong owner**: on a converted Linux host run `sudo install -d -o patchmon -g patchmon -m 750 /etc/patchmon/logs`, elsewhere `sudo install -d -m 750 /etc/patchmon/logs`.
 - **`log_file` points elsewhere**: run `sudo patchmon-agent config show` and check the path.
 - **Disk full**: `df -h`. Free space or change `log_file` to a different partition.
-- **Running as the wrong user** (non-standard install): the agent must run as root. See [Permission denied](#permission-denied).
-- **systemd-only logging**: on systemd, the agent logs to both the journal and the file. If the file is empty but `journalctl -u patchmon-agent` has entries, the file may be rotating correctly. Check for `.log.gz` backups.
+- **Running as the wrong user** (non-standard install): the agent must run as root, or as `patchmon` on a converted Linux host. See [Permission denied](#permission-denied).
 
 The agent uses built-in log rotation (10 MB per file, 5 backups, 14-day retention). You do **not** need logrotate.
 
 **Full details:** [Managing the PatchMon Agent: Viewing Logs](#viewing-logs).
 
-### Service Keeps Restarting
+### Service Keeps Restarting {#agent-service-keeps-restarting}
 
 `systemctl status patchmon-agent` shows `activating (auto-restart)` repeatedly, or the process count climbs.
 
@@ -7538,14 +9068,15 @@ Any agent command exits immediately with `permission denied` or `this script mus
 
 **Fix:**
 
-- **Linux / FreeBSD:** use `sudo`. The agent reads package databases, writes to `/etc/patchmon/`, and manages the system service; none of which work without root.
+- **Linux / FreeBSD:** use `sudo`. Commands run by hand need root. On a converted Linux host the service itself runs as `patchmon` and reaches root only through the privileged helper; see [Agent privilege separation](#agent-privilege-separation).
 - **Windows:** open PowerShell with **Run as Administrator**. A non-elevated PowerShell cannot read installed-package inventory or manage the `PatchMonAgent` service.
 
 If you are root and still see permission errors, check file ownership:
 
 ```bash
 ls -la /etc/patchmon/config.yml /etc/patchmon/credentials.yml /usr/local/bin/patchmon-agent
-# All three should be owned by root.
+# The binary should be owned by root. The two files are owned by patchmon on a
+# converted Linux host and by root elsewhere.
 ```
 
 **Full details:** [Managing the PatchMon Agent: "Permission Denied" Errors](#permission-denied-errors).
@@ -7584,7 +9115,7 @@ This happens when a VM or container that already had the agent installed is clon
 **Fix:** give each copy its own host record.
 
 1. On each clone (not the original), remove the copied agent identity and enrol it as a new host:
-   - With an auto-enrolment script, rerun it with `FORCE_NEW_HOST=true` on the clone (for the Proxmox script, `FORCE_NEW_HOST=<vmid>`). This works even while the clone's agent is running: the script moves the copied `config.yml`, `credentials.yml` and their backups into `/etc/patchmon/pre-force-new-<timestamp>/`, then enrols and installs a new host. See the Auto-Enrollment chapter of the API and integrations guide.
+   - With an auto-enrolment script, rerun it with `FORCE_NEW_HOST=true` on the clone (for the Proxmox script, `FORCE_NEW_HOST=<vmid>`). This works even while the clone's agent is running: the script moves the copied `config.yml`, `credentials.yml` and their backups into `/etc/patchmon/pre-force-new-<timestamp>/`, then enrols and installs a new host. See the Auto-Enrolment chapter of the API and integrations guide.
    - Otherwise, add a new host in PatchMon, remove `/etc/patchmon/config.yml` and `/etc/patchmon/credentials.yml` on the clone, and run the new host's install command.
 2. On the original host's page, dismiss the warning (needs `can_manage_hosts`). Alternatively, regenerate the original host's credentials and apply them to the original machine; that also clears the warning and locks out any copy you missed.
 
@@ -7600,7 +9131,7 @@ The host page shows the config version alongside the agent version. Agents from 
 
 | Host page shows | Meaning | Action |
 |-----------------|---------|--------|
-| Config version differs from the agent version | The agent could not save `config.yml` after an upgrade (for example a read-only or full filesystem), so it reports the version still in the file | Check that `/etc/patchmon/config.yml` is writable by root and restart the agent |
+| Config version differs from the agent version | The agent could not save `config.yml` after an upgrade (for example a read-only or full filesystem), so it reports the version still in the file | Check that `/etc/patchmon/config.yml` is writable by the user the agent runs as and restart the agent |
 | Config version not reported, agent 2.1.4 or later | The agent's version string does not start with a `N.N.N` release number (for example a custom build), so PatchMon does not record it | None needed, or install a release build |
 | Requires agent 2.1.4 | The agent predates config versioning, including an agent downgraded to a release older than 2.1.4 (PatchMon clears the stored config version when such an agent reports) | Upgrade the agent when convenient |
 
@@ -7623,6 +9154,8 @@ uname -a >> /tmp/patchmon-config.txt
 ```
 
 Redact the `api_id` before sharing the bundle publicly. The full `api_id` is sensitive even though the key hash is not shown by `config show`.
+
+The server log uses a short reference instead of an agent's full `api_id`. Just after an upgrade, a refresh task queued by the previous version can still log the full ID once, so check for it before you share a log from that time. To find the lines about this host there, see [Following One Agent in the Server Log](#following-one-agent-in-the-server-log).
 
 ### See Also
 
@@ -7690,7 +9223,7 @@ Every PatchMon release publishes a software bill of materials (SBOM) and a signe
 - **What is inside this build?** The SBOM lists the components and their versions.
 - **Where did this build come from?** The provenance attestation is a signed statement, produced inside the GitHub Actions run that built the artefact, binding the artefact to the exact source commit and workflow that produced it.
 
-The SBOM is required of us under the EU Cyber Resilience Act (Annex I, Part II). The provenance attestation is not mandated by that regulation, but it is what most supply chain reviews ask for, so we publish both.
+The EU Cyber Resilience Act will require manufacturers to draw up an SBOM (Annex I, Part II) from 11 December 2027. It does not require them to publish it, and it does not ask for a provenance attestation. We publish both already, because they help you check what you deploy.
 
 You do not need any of this to run PatchMon. It matters if you are subject to supply chain policy, are completing a security questionnaire, or simply want to confirm that the image you pulled is the one we built.
 
@@ -7698,13 +9231,34 @@ You do not need any of this to run PatchMon. It matters if you are subject to su
 
 | Artefact | Where |
 |----------|-------|
-| Build provenance for the server image | Attached to the image in GHCR, and in the GitHub attestation store |
-| SBOM for the server image | Attached to the image in GHCR, and in the GitHub attestation store |
+| Build provenance for the server image | GitHub attestation store |
+| SBOM for the server image | GitHub attestation store |
 | Build provenance for release binaries | GitHub attestation store |
 | `SHA256SUMS` | Release assets on the GitHub release page |
 | `sbom-source.cdx.json` | Release assets on the GitHub release page |
 
 SBOMs are CycloneDX JSON.
+
+From 2.2.0 the attestations are not attached to the image itself. The GitHub CLI finds them in the attestation store by the digest of the image. Tools that look for attestations in the registry, and `gh attestation verify --bundle-from-oci`, find none.
+
+### Licence texts
+
+The licences of PatchMon and the licences of the third-party software in it are handed out with it:
+
+| What you have | Where the texts are |
+|---------------|---------------------|
+| Server, however it was installed | In the web interface: **Links**, then **Licences and source code**. `patchmon-server licences` prints them, without a configuration or a database |
+| Server image | Also as files in `/app/licences/`: `LICENSE`, `LICENSE-ENTERPRISE` and `THIRD-PARTY-NOTICES` |
+| Agent, any operating system | `patchmon-agent licences` prints all of them |
+| Agent installed with `PatchMonAgent.pkg` | Also as files in `/usr/local/libexec/patchmon/` |
+
+To copy them out of an image without starting it:
+
+```bash
+cid=$(docker create ghcr.io/patchmon/patchmon-server:2.2.0)
+docker cp "$cid:/app/licences" .
+docker rm "$cid"
+```
 
 ### Prerequisites
 
@@ -7716,24 +9270,35 @@ gh attestation verify --help
 
 If that command is not recognised, update the CLI.
 
-Verification does not require you to be signed in to anything, and does not require the image to be pulled first.
+The CLI must be signed in to GitHub, with `gh auth login` or with a token in `GH_TOKEN`. The attestations are public, so any GitHub account will do. You do not have to sign in to the registry or pull the image first.
 
 ### Verifying the container image
 
 ```bash
 gh attestation verify \
-  oci://ghcr.io/patchmon/patchmon-server:2.0.3 \
-  --repo PatchMon/PatchMon
+  oci://ghcr.io/patchmon/patchmon-server:2.2.0 \
+  --repo PatchMon/PatchMon \
+  --signer-workflow PatchMon/PatchMon/.github/workflows/docker.yml \
+  --source-ref refs/tags/v2.2.0
 ```
 
-Replace `2.0.3` with the version you are deploying. A successful run prints the source commit and the workflow that built the image. A failure means the image was not built by our pipeline from our repository, and you should not deploy it.
+Replace `2.2.0` with the version you are deploying, in both places. The command works for every release from 2.1.3.
+
+- `--signer-workflow` accepts only an attestation signed by the workflow that builds our release images.
+- `--source-ref` accepts only a build of that release tag. Without it, a development build of the main branch passes as well.
+
+A successful run ends with "Verification succeeded!" and shows the repository, the workflow and the release tag. In a script, check the exit code: `0` means verified, and the command prints nothing when its output is not a terminal.
+
+If the command finds no attestation for the image, or the attestation does not match, do not deploy the image. See Troubleshooting below for the cases that have another cause.
 
 To pin by digest instead of tag, which is what we recommend in production because a tag can be moved:
 
 ```bash
 gh attestation verify \
   oci://ghcr.io/patchmon/patchmon-server@sha256:<digest> \
-  --repo PatchMon/PatchMon
+  --repo PatchMon/PatchMon \
+  --signer-workflow PatchMon/PatchMon/.github/workflows/docker.yml \
+  --source-ref refs/tags/v2.2.0
 ```
 
 ### Verifying release binaries
@@ -7754,21 +9319,20 @@ The checksum check catches a truncated or corrupted download. The attestation ch
 
 The simplest route is the release page: download `sbom-source.cdx.json` from the release assets.
 
-To pull the image SBOM out of the registry instead:
+To get the image SBOM, verify its attestation and write the contents to a file:
 
 ```bash
-gh attestation download \
-  oci://ghcr.io/patchmon/patchmon-server:2.0.3 \
-  --repo PatchMon/PatchMon
+gh attestation verify \
+  oci://ghcr.io/patchmon/patchmon-server:2.2.0 \
+  --repo PatchMon/PatchMon \
+  --signer-workflow PatchMon/PatchMon/.github/workflows/docker.yml \
+  --source-ref refs/tags/v2.2.0 \
+  --predicate-type https://cyclonedx.org/bom \
+  --format json \
+  --jq '.[0].verificationResult.statement.predicate' > sbom-image.cdx.json
 ```
 
-That writes a Sigstore bundle. The SBOM is the `predicate` field inside the signed payload:
-
-```bash
-jq -r '.dsseEnvelope.payload' <bundle-file> | base64 -d | jq '.predicate' > sbom.cdx.json
-```
-
-Both SBOMs are also kept as build artefacts on the Actions run that produced the release, under the name `sbom-server-<version>`, for as long as GitHub retains them.
+Both SBOMs are also kept as build artefacts on the Actions run that produced the release, under the name `sbom-server-v<version>`, for as long as GitHub retains them.
 
 ### Why there are two SBOMs
 
@@ -7779,14 +9343,14 @@ You need both to see the whole picture, because neither one is complete on its o
 
 The npm tree does not appear in the image scan. The web interface is bundled by Vite and then compiled directly into the Go binary, so by the time it reaches the image there is no npm metadata left for a scanner to find. Scanning the source tree is the only way to enumerate those dependencies.
 
-One component is in neither file: the SCAP security policy content used for compliance scanning is downloaded from the ComplianceAsCode project during the image build. It is data rather than a package, so it carries no metadata for a scanner to catalogue. Each image build fetches whichever ComplianceAsCode release is the latest at build time, so two builds of the same PatchMon version can carry different content. To see the version a running image has, open **Security Compliance → Settings → OpenSCAP Content**, which shows it as **SSG *x.y.z***.
+One component is in neither file: the SCAP security policy content used for compliance scanning is downloaded from the ComplianceAsCode project during the image build. It is data rather than a package, so it carries no metadata for a scanner to catalogue. A release image carries the ComplianceAsCode release pinned for that PatchMon release; development builds fetch whichever is the latest at build time. To see the version a running image has, open **Compliance** and look at **OpenSCAP content** on the **Hosts** tab, which shows it as **SSG *x.y.z***.
 
 ### Verifying an image you have already pulled
 
 Verification works against a digest, so you can check an image that is already on the host:
 
 ```bash
-docker image inspect ghcr.io/patchmon/patchmon-server:2.0.3 \
+docker image inspect ghcr.io/patchmon/patchmon-server:2.2.0 \
   --format '{{index .RepoDigests 0}}'
 ```
 
@@ -7794,11 +9358,22 @@ Feed the resulting `name@sha256:...` value to `gh attestation verify` with the `
 
 ### Troubleshooting
 
-**"no attestations found"**
+**"HTTP 404: Not Found" or "no attestations found"**
 
-Attestations start with the release in which this chapter first appeared. Earlier releases have none, and this is expected rather than a sign of tampering. Check the release notes for the first version that carries them.
+GitHub has no attestation for that digest. This is expected in two cases:
 
-The `edge` tag is built from the main branch and does carry attestations, but the tag moves with every merge, so verify `edge` by digest rather than by tag.
+- Images of releases before 2.1.3 have no attestation.
+- The digest is that of one platform (`linux/amd64` or `linux/arm64`). The attestation belongs to the digest of the whole image, which is the one that `docker buildx imagetools inspect ghcr.io/patchmon/patchmon-server:2.2.0` shows at the top.
+
+In any other case, do not deploy the image.
+
+**"To get started with GitHub CLI, please run: gh auth login"**
+
+The CLI is not signed in, and nothing was checked. See Prerequisites above.
+
+**Verifying the `edge` image**
+
+`ghcr.io/patchmon/patchmon-server-edge:edge` is built from the main branch, so use `--source-ref refs/heads/main`. The tag moves with every merge, so verify it by digest rather than by tag.
 
 **Verification fails on an image from a mirror or a private registry**
 
@@ -7806,7 +9381,7 @@ The attestation is bound to the image digest, not to its location, so a straight
 
 **Verifying a copy held in your own registry**
 
-Attestations are recorded in the GitHub attestation store as well as being attached to the image, so verification does not depend on where the image is stored. A copy mirrored into your own registry verifies normally, provided it was copied by digest. Point `gh attestation verify` at your own reference with the `oci://` prefix.
+Attestations are kept in the GitHub attestation store, so verification does not depend on where the image is stored. A copy mirrored into your own registry verifies normally, provided it was copied by digest. Point `gh attestation verify` at your own reference with the `oci://` prefix.
 
 ### See also
 

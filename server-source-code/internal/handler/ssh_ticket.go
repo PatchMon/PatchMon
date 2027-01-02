@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 
@@ -28,7 +27,8 @@ func NewSshTicketHandler(tickets *store.SshTicketStore, hosts *store.HostsStore,
 // ServeCreate handles POST /auth/ssh-ticket.
 func (h *SshTicketHandler) ServeCreate(w http.ResponseWriter, r *http.Request) {
 	userID, _ := r.Context().Value(middleware.UserIDKey).(string)
-	if userID == "" {
+	sessionID, _ := r.Context().Value(middleware.SessionIDKey).(string)
+	if userID == "" || sessionID == "" {
 		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Unauthorized"})
 		return
 	}
@@ -36,7 +36,7 @@ func (h *SshTicketHandler) ServeCreate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		HostID string `json:"hostId"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSON(r, &req); err != nil {
 		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid request body"})
 		return
 	}
@@ -45,7 +45,7 @@ func (h *SshTicketHandler) ServeCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ticket, err := h.tickets.CreateTicket(r.Context(), userID, req.HostID)
+	ticket, err := h.tickets.CreateTicket(r.Context(), userID, sessionID, req.HostID)
 	if err != nil {
 		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to generate SSH ticket"})
 		return

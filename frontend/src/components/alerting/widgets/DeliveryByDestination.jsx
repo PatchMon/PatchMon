@@ -1,10 +1,16 @@
 import { useQuery } from "@tanstack/react-query";
-import { ChevronRight } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Bar } from "react-chartjs-2";
-import { Link, useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
+import { useAuth } from "../../../contexts/AuthContext";
 import { useTheme } from "../../../contexts/ThemeContext";
 import { notificationsAPI } from "../../../utils/api";
+import { failedUnknown } from "../../../utils/loadErrors";
+import { decorateBarDatasets } from "../../charts/chartGradients";
+import { chartGridColor } from "../../compliance/widgets/chartOptions";
+import { useGlassSegmented } from "../../glass/useGlassSegmented";
+import LoadError from "../../LoadError";
+import { ChartCardHeader } from "../../ui/CardLinkIcon";
 
 const DEST_COLORS = [
 	"#3b82f6",
@@ -18,12 +24,13 @@ const DEST_COLORS = [
 ];
 
 const DeliveryByDestination = () => {
-	const { isDark } = useTheme();
+	const { isDark, isGlass } = useTheme();
+	const { permissions } = useAuth();
 	const navigate = useNavigate();
 	const [period, setPeriod] = useState("7d");
 	const days = period === "7d" ? 7 : 30;
 
-	const { data: logEntries = [] } = useQuery({
+	const logQuery = useQuery({
 		queryKey: ["notifications", "delivery-log", "chart"],
 		queryFn: async () => {
 			const response = await notificationsAPI.listDeliveryLog({
@@ -35,6 +42,8 @@ const DeliveryByDestination = () => {
 		refetchInterval: 60 * 1000,
 	});
 
+	const { data: logEntries = [] } = logQuery;
+
 	const { data: destinations = [] } = useQuery({
 		queryKey: ["notifications", "destinations"],
 		queryFn: async () => {
@@ -42,6 +51,7 @@ const DeliveryByDestination = () => {
 			return response.data?.data || response.data || [];
 		},
 		staleTime: 5 * 60 * 1000,
+		enabled: permissions?.can_manage_notifications === true,
 	});
 
 	const dest_map = useMemo(() => {
@@ -102,7 +112,7 @@ const DeliveryByDestination = () => {
 
 		return {
 			labels: day_labels,
-			datasets: chart_datasets,
+			datasets: decorateBarDatasets(chart_datasets, false),
 			has_data: filtered.length > 0,
 		};
 	}, [logEntries, dest_map, days]);
@@ -149,7 +159,7 @@ const DeliveryByDestination = () => {
 					color: isDark ? "#ffffff" : "#374151",
 					font: { size: 11 },
 				},
-				grid: { color: isDark ? "#374151" : "#e5e7eb" },
+				grid: { color: chartGridColor(isDark, isGlass) },
 			},
 			y: {
 				stacked: true,
@@ -159,10 +169,14 @@ const DeliveryByDestination = () => {
 					font: { size: 11 },
 					precision: 0,
 				},
-				grid: { color: isDark ? "#374151" : "#e5e7eb" },
+				grid: { color: chartGridColor(isDark, isGlass) },
 			},
 		},
 	};
+
+	const { ref: periodRef, indicator: periodIndicator } = useGlassSegmented([
+		period,
+	]);
 
 	const pill_base =
 		"text-xs font-medium px-2.5 py-1 rounded-full cursor-pointer transition-colors";
@@ -173,14 +187,21 @@ const DeliveryByDestination = () => {
 
 	return (
 		<div className="card p-4 sm:p-6 w-full h-full flex flex-col">
-			<div className="flex items-center justify-between mb-4 flex-shrink-0">
-				<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
-					Delivery by Destination
-				</h3>
-				<div className="flex gap-1">
+			<ChartCardHeader
+				title="Delivery by Destination"
+				link={{ to: "/reporting?tab=log", label: "View delivery log" }}
+			/>
+			<div className="flex items-center gap-3 -mt-2 mb-3 flex-shrink-0">
+				<div
+					ref={periodRef}
+					className="flex gap-1 glass-segmented"
+					data-tone="soft"
+				>
+					{periodIndicator}
 					<button
 						type="button"
 						onClick={() => setPeriod("7d")}
+						data-active={period === "7d"}
 						className={`${pill_base} ${period === "7d" ? pill_active : pill_inactive}`}
 					>
 						7d
@@ -188,6 +209,7 @@ const DeliveryByDestination = () => {
 					<button
 						type="button"
 						onClick={() => setPeriod("30d")}
+						data-active={period === "30d"}
 						className={`${pill_base} ${period === "30d" ? pill_active : pill_inactive}`}
 					>
 						30d
@@ -195,21 +217,20 @@ const DeliveryByDestination = () => {
 				</div>
 			</div>
 			<div className="flex-1 min-h-0">
-				{has_data ? (
-					<Bar data={chart_data} options={options} />
+				{failedUnknown(logQuery) ? (
+					<LoadError query={logQuery} what="the delivery log" compact />
+				) : has_data ? (
+					<div className="relative h-full min-h-[150px]">
+						<div className="absolute inset-0">
+							<Bar data={chart_data} options={options} />
+						</div>
+					</div>
 				) : (
 					<div className="flex items-center justify-center h-full text-secondary-500 dark:text-white text-sm">
 						No delivery data for this period
 					</div>
 				)}
 			</div>
-			<Link
-				to="/reporting?tab=log"
-				className="mt-3 flex items-center justify-center gap-1.5 w-full py-2 text-sm font-medium text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300 hover:underline flex-shrink-0"
-			>
-				View delivery log
-				<ChevronRight className="h-4 w-4" />
-			</Link>
 		</div>
 	);
 };

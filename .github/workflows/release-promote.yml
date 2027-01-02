@@ -1,0 +1,149 @@
+name: Promote release image
+
+# Dispatched on the release tag by docker/sign-release.sh after it has checked the draft.
+on:
+  workflow_dispatch:
+    inputs:
+      digest:
+        description: Image index digest pushed by the release publish run (sha256:...)
+        required: true
+        type: string
+
+concurrency:
+  group: release-promote-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  promote:
+    name: Tag the release image
+    if: github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    environment: release-publish
+    permissions:
+      contents: read
+      actions: read
+      attestations: read
+    steps:
+      - name: Check the digest against the publish run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ inputs.digest }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$DIGEST" | grep -Eqx 'sha256:[0-9a-f]{64}' || { echo "::error::digest must be sha256:<64 hex>"; exit 1; }
+          run_id=""
+          for n in $(seq 1 12); do
+            run_id="$(gh run list -R "$GITHUB_REPOSITORY" --workflow docker.yml --event workflow_dispatch --commit "$GITHUB_SHA" \
+              --limit 20 --json databaseId,conclusion,headBranch \
+              --jq '[.[] | select(.conclusion == "success" and .headBranch == env.GITHUB_REF_NAME)] | sort_by(.databaseId) | last | .databaseId // empty')" || run_id=""
+            [ -n "$run_id" ] && break
+            [ "$n" -lt 12 ] && sleep 10
+          done
+          printf '%s\n' "$run_id" | grep -Eqx '[0-9]+' || { echo "::error::no successful publish run for ${GITHUB_SHA}"; exit 1; }
+          gh run download "$run_id" -R "$GITHUB_REPOSITORY" -n release-image-digest -D "$RUNNER_TEMP/digest"
+          [ "$(head -n 1 "$RUNNER_TEMP/digest/digest")" = "$DIGEST" ] || { echo "::error::the digest is not the one publish run ${run_id} pushed"; exit 1; }
+
+      - name: Work out the tags
+        id: tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$TAG" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?' || { echo "::error::not a release tag"; exit 1; }
+          image="${REGISTRY}/$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')-server"
+          version="${TAG#v}"
+          tags=""
+          published="$(gh api --paginate "repos/${REPO}/releases?per_page=100" \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' \
+            | sed -n 's/^v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$/\1/p')"
+          highest_in() { { printf '%s\n' "$published" | grep -E "^$1" || true; printf '%s\n' "$version"; } | sort -V | tail -n 1; }
+          case "$version" in
+            *-*) ;;
+            *)
+              major="${version%%.*}"; rest="${version#*.}"; minor="${rest%%.*}"
+              if [ "$(highest_in "${major}\.${minor}\.")" = "$version" ]; then tags="$tags ${major}.${minor}"; fi
+              if [ "$(highest_in "${major}\.")" = "$version" ]; then tags="$tags ${major}"; fi
+              if [ "$(highest_in "")" = "$version" ]; then tags="$tags latest"; fi ;;
+          esac
+          echo "Tags: ${version}${tags}"
+          {
+            echo "image=$image"
+            echo "tags=$tags"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Verify the attestations
+        if: ${{ !github.event.repository.private }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ${{ steps.tags.outputs.image }}
+          DIGEST: ${{ inputs.digest }}
+        run: |
+          set -euo pipefail
+          verify() {
+            local n
+            for n in 1 2 3; do
+              if gh attestation verify "oci://${IMAGE}@${DIGEST}" --repo "$GITHUB_REPOSITORY" \
+                --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/docker.yml" \
+                --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" --predicate-type "$1"; then
+                echo "Verified $1 for ${IMAGE}@${DIGEST}"
+                return 0
+              fi
+              [ "$n" -lt 3 ] && sleep 10
+            done
+            echo "::error::${IMAGE}@${DIGEST} has no valid $1 attestation from ${GITHUB_REF} at ${GITHUB_SHA}"
+            return 1
+          }
+          verify https://slsa.dev/provenance/v1
+          verify https://cyclonedx.org/bom
+
+      - name: Note the skipped verification
+        if: ${{ github.event.repository.private }}
+        env:
+          SUBJECT: ${{ steps.tags.outputs.image }}@${{ inputs.digest }}
+        run: echo "The attestations of \`${SUBJECT}\` were not verified, because this repository is private and makes none." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Require the release registry token
+        env:
+          HAS_TOKEN: ${{ secrets.RELEASE_GHCR_TOKEN != '' && secrets.RELEASE_GHCR_USERNAME != '' }}
+        run: |
+          [ "$HAS_TOKEN" = "true" ] || { echo "::error::RELEASE_GHCR_USERNAME and RELEASE_GHCR_TOKEN must be set in the release-publish environment"; exit 1; }
+
+      - name: Log in to container registry (GHCR)
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ secrets.RELEASE_GHCR_USERNAME }}
+          password: ${{ secrets.RELEASE_GHCR_TOKEN }}
+
+      - name: Tag the digest
+        env:
+          IMAGE: ${{ steps.tags.outputs.image }}
+          TAGS: ${{ steps.tags.outputs.tags }}
+          DIGEST: ${{ inputs.digest }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          check() {
+            [ "$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "${IMAGE}:$1")" = "$DIGEST" ] \
+              || { echo "::error::${IMAGE}:$1 is not ${DIGEST}"; exit 1; }
+            echo "${IMAGE}:$1 is ${DIGEST}"
+          }
+          docker buildx imagetools create -t "${IMAGE}:${version}" "${IMAGE}@${DIGEST}"
+          check "$version"
+          args=()
+          for t in $TAGS; do args+=(-t "${IMAGE}:${t}"); done
+          if [ "${#args[@]}" -gt 0 ]; then docker buildx imagetools create "${args[@]}" "${IMAGE}@${DIGEST}"; fi
+          for t in "$version" $TAGS; do check "$t"; done
+          docker buildx imagetools inspect "${IMAGE}:${version}"
+
+      - name: Log out of GHCR
+        if: always()
+        run: docker logout "$REGISTRY"

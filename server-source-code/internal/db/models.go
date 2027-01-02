@@ -8,6 +8,73 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type AccountLinkEnrolment struct {
+	UserID      string           `json:"user_id"`
+	ClientID    string           `json:"client_id"`
+	EnrolmentID string           `json:"enrolment_id"`
+	Status      string           `json:"status"`
+	ExpiresAt   pgtype.Timestamp `json:"expires_at"`
+	Unresolved  bool             `json:"unresolved"`
+}
+
+type AccountLinkEnrolmentWait struct {
+	EnrolmentID string           `json:"enrolment_id"`
+	UserID      string           `json:"user_id"`
+	ClientID    string           `json:"client_id"`
+	OpenUntil   pgtype.Timestamp `json:"open_until"`
+	Known       bool             `json:"known"`
+}
+
+type AccountLinkOutbox struct {
+	ID            int64            `json:"id"`
+	Kind          string           `json:"kind"`
+	ClientID      string           `json:"client_id"`
+	UserID        *string          `json:"user_id"`
+	TokenEnc      *string          `json:"token_enc"`
+	EnrolmentID   *string          `json:"enrolment_id"`
+	Attempts      int32            `json:"attempts"`
+	NextAttemptAt pgtype.Timestamp `json:"next_attempt_at"`
+	CreatedAt     pgtype.Timestamp `json:"created_at"`
+}
+
+type AccountLinkServer struct {
+	ID                 int32            `json:"id"`
+	Revision           int64            `json:"revision"`
+	Status             string           `json:"status"`
+	ClientID           *string          `json:"client_id"`
+	ClientSecretEnc    *string          `json:"client_secret_enc"`
+	ProofSerialEnc     *string          `json:"proof_serial_enc"`
+	PortalOrigin       *string          `json:"portal_origin"`
+	ReturnOrigin       *string          `json:"return_origin"`
+	Company            *string          `json:"company"`
+	ClusterID          *string          `json:"cluster_id"`
+	ProofDueAt         pgtype.Timestamp `json:"proof_due_at"`
+	RegisteredByUserID *string          `json:"registered_by_user_id"`
+	LastOkAt           pgtype.Timestamp `json:"last_ok_at"`
+	LastError          *string          `json:"last_error"`
+	CreatedAt          pgtype.Timestamp `json:"created_at"`
+	UpdatedAt          pgtype.Timestamp `json:"updated_at"`
+}
+
+type AccountLinkUser struct {
+	UserID           string           `json:"user_id"`
+	ClientID         string           `json:"client_id"`
+	GrantID          string           `json:"grant_id"`
+	Status           string           `json:"status"`
+	Origin           string           `json:"origin"`
+	ContactEmail     string           `json:"contact_email"`
+	LinkedUserEmail  string           `json:"linked_user_email"`
+	Scopes           string           `json:"scopes"`
+	AccessTokenEnc   *string          `json:"access_token_enc"`
+	AccessExpiresAt  pgtype.Timestamp `json:"access_expires_at"`
+	RefreshTokenEnc  *string          `json:"refresh_token_enc"`
+	RefreshExpiresAt pgtype.Timestamp `json:"refresh_expires_at"`
+	CreatedAt        pgtype.Timestamp `json:"created_at"`
+	UpdatedAt        pgtype.Timestamp `json:"updated_at"`
+	BrowserKey       string           `json:"browser_key"`
+	ContactSubject   *string          `json:"contact_subject"`
+}
+
 type Alert struct {
 	ID               string           `json:"id"`
 	Type             string           `json:"type"`
@@ -81,23 +148,87 @@ type AuditLog struct {
 }
 
 type AutoEnrollmentToken struct {
-	ID                 string           `json:"id"`
-	TokenName          string           `json:"token_name"`
-	TokenKey           string           `json:"token_key"`
-	TokenSecret        string           `json:"token_secret"`
-	CreatedByUserID    *string          `json:"created_by_user_id"`
-	IsActive           bool             `json:"is_active"`
-	AllowedIpRanges    []string         `json:"allowed_ip_ranges"`
-	MaxHostsPerDay     int32            `json:"max_hosts_per_day"`
-	HostsCreatedToday  int32            `json:"hosts_created_today"`
-	LastResetDate      pgtype.Date      `json:"last_reset_date"`
-	DefaultHostGroupID *string          `json:"default_host_group_id"`
-	CreatedAt          pgtype.Timestamp `json:"created_at"`
-	UpdatedAt          pgtype.Timestamp `json:"updated_at"`
-	LastUsedAt         pgtype.Timestamp `json:"last_used_at"`
-	ExpiresAt          pgtype.Timestamp `json:"expires_at"`
-	Metadata           []byte           `json:"metadata"`
-	Scopes             []byte           `json:"scopes"`
+	ID                  string           `json:"id"`
+	TokenName           string           `json:"token_name"`
+	TokenKey            string           `json:"token_key"`
+	TokenSecret         string           `json:"token_secret"`
+	CreatedByUserID     *string          `json:"created_by_user_id"`
+	IsActive            bool             `json:"is_active"`
+	AllowedIpRanges     []string         `json:"allowed_ip_ranges"`
+	MaxHostsPerDay      int32            `json:"max_hosts_per_day"`
+	HostsCreatedToday   int32            `json:"hosts_created_today"`
+	LastResetDate       pgtype.Date      `json:"last_reset_date"`
+	DefaultHostGroupID  *string          `json:"default_host_group_id"`
+	CreatedAt           pgtype.Timestamp `json:"created_at"`
+	UpdatedAt           pgtype.Timestamp `json:"updated_at"`
+	LastUsedAt          pgtype.Timestamp `json:"last_used_at"`
+	ExpiresAt           pgtype.Timestamp `json:"expires_at"`
+	Metadata            []byte           `json:"metadata"`
+	Scopes              []byte           `json:"scopes"`
+	AllowedHostGroupIds []string         `json:"allowed_host_group_ids"`
+}
+
+type CalendarBuildState struct {
+	ID               bool             `json:"id"`
+	BuiltFrom        pgtype.Timestamp `json:"built_from"`
+	BuiltThrough     pgtype.Timestamp `json:"built_through"`
+	MaxWindowMinutes int32            `json:"max_window_minutes"`
+	OrgTimezone      string           `json:"org_timezone"`
+	WindowsCapped    bool             `json:"windows_capped"`
+	BudgetAt         pgtype.Timestamp `json:"budget_at"`
+	BudgetTokens     int64            `json:"budget_tokens"`
+	TzExemptAt       pgtype.Timestamp `json:"tz_exempt_at"`
+	Version          int64            `json:"version"`
+	LastFullBuildAt  pgtype.Timestamp `json:"last_full_build_at"`
+	UpdatedAt        pgtype.Timestamp `json:"updated_at"`
+}
+
+type CalendarChange struct {
+	ID        int64            `json:"id"`
+	Scope     string           `json:"scope"`
+	SourceID  string           `json:"source_id"`
+	CreatedAt pgtype.Timestamp `json:"created_at"`
+}
+
+type CalendarFeed struct {
+	ID            string           `json:"id"`
+	UserID        string           `json:"user_id"`
+	Name          string           `json:"name"`
+	SecretHash    []byte           `json:"secret_hash"`
+	Filter        []byte           `json:"filter"`
+	DetailLevel   string           `json:"detail_level"`
+	CreatedAt     pgtype.Timestamp `json:"created_at"`
+	UpdatedAt     pgtype.Timestamp `json:"updated_at"`
+	LastFetchedAt pgtype.Timestamp `json:"last_fetched_at"`
+	FetchCount    int64            `json:"fetch_count"`
+	LastUserAgent *string          `json:"last_user_agent"`
+}
+
+type CalendarOccurrence struct {
+	Kind        string           `json:"kind"`
+	SourceID    string           `json:"source_id"`
+	SetID       string           `json:"set_id"`
+	StartsAt    pgtype.Timestamp `json:"starts_at"`
+	ActiveUntil pgtype.Timestamp `json:"active_until"`
+	EndsAt      pgtype.Timestamp `json:"ends_at"`
+	Capped      bool             `json:"capped"`
+}
+
+type CalendarWindowSet struct {
+	ID          string   `json:"id"`
+	PolicyID    string   `json:"policy_id"`
+	PolicyName  string   `json:"policy_name"`
+	Timezone    string   `json:"timezone"`
+	Timing      []byte   `json:"timing"`
+	FirstHostID string   `json:"first_host_id"`
+	HostCount   int32    `json:"host_count"`
+	HostIds     []string `json:"host_ids"`
+	GroupIds    []string `json:"group_ids"`
+}
+
+type CalendarWindowSetHost struct {
+	SetID  string `json:"set_id"`
+	HostID string `json:"host_id"`
 }
 
 type ComplianceProfile struct {
@@ -109,6 +240,12 @@ type ComplianceProfile struct {
 	Description *string          `json:"description"`
 	CreatedAt   pgtype.Timestamp `json:"created_at"`
 	UpdatedAt   pgtype.Timestamp `json:"updated_at"`
+}
+
+type ComplianceQueuedScan struct {
+	HostID      string           `json:"host_id"`
+	ProfileType string           `json:"profile_type"`
+	QueuedAt    pgtype.Timestamp `json:"queued_at"`
 }
 
 type ComplianceResult struct {
@@ -136,23 +273,47 @@ type ComplianceRule struct {
 }
 
 type ComplianceScan struct {
-	ID            string           `json:"id"`
-	HostID        string           `json:"host_id"`
-	ProfileID     string           `json:"profile_id"`
-	StartedAt     pgtype.Timestamp `json:"started_at"`
-	CompletedAt   pgtype.Timestamp `json:"completed_at"`
-	Status        string           `json:"status"`
-	TotalRules    int32            `json:"total_rules"`
-	Passed        int32            `json:"passed"`
-	Failed        int32            `json:"failed"`
-	Warnings      int32            `json:"warnings"`
-	Skipped       int32            `json:"skipped"`
-	NotApplicable int32            `json:"not_applicable"`
-	Score         *float64         `json:"score"`
-	ErrorMessage  *string          `json:"error_message"`
-	RawOutput     *string          `json:"raw_output"`
-	CreatedAt     pgtype.Timestamp `json:"created_at"`
-	UpdatedAt     pgtype.Timestamp `json:"updated_at"`
+	ID                string           `json:"id"`
+	HostID            string           `json:"host_id"`
+	ProfileID         string           `json:"profile_id"`
+	StartedAt         pgtype.Timestamp `json:"started_at"`
+	CompletedAt       pgtype.Timestamp `json:"completed_at"`
+	Status            string           `json:"status"`
+	TotalRules        int32            `json:"total_rules"`
+	Passed            int32            `json:"passed"`
+	Failed            int32            `json:"failed"`
+	Warnings          int32            `json:"warnings"`
+	Skipped           int32            `json:"skipped"`
+	NotApplicable     int32            `json:"not_applicable"`
+	Score             *float64         `json:"score"`
+	ErrorMessage      *string          `json:"error_message"`
+	RawOutput         *string          `json:"raw_output"`
+	CreatedAt         pgtype.Timestamp `json:"created_at"`
+	UpdatedAt         pgtype.Timestamp `json:"updated_at"`
+	ApiCredentialID   *string          `json:"api_credential_id"`
+	ApiCredentialName *string          `json:"api_credential_name"`
+}
+
+type CoordinationRule struct {
+	ID           string           `json:"id"`
+	Name         string           `json:"name"`
+	Kind         string           `json:"kind"`
+	LimitCount   *int32           `json:"limit_count"`
+	RebootsOnly  bool             `json:"reboots_only"`
+	WaitMinutes  *int32           `json:"wait_minutes"`
+	Enabled      bool             `json:"enabled"`
+	CreatedAt    pgtype.Timestamp `json:"created_at"`
+	UpdatedAt    pgtype.Timestamp `json:"updated_at"`
+	CycleWarning *bool            `json:"cycle_warning"`
+}
+
+type CoordinationRuleTarget struct {
+	ID         string           `json:"id"`
+	RuleID     string           `json:"rule_id"`
+	TargetType string           `json:"target_type"`
+	TargetID   string           `json:"target_id"`
+	Role       string           `json:"role"`
+	CreatedAt  pgtype.Timestamp `json:"created_at"`
 }
 
 type DashboardLayout struct {
@@ -278,6 +439,64 @@ type DockerVolume struct {
 	LastChecked pgtype.Timestamp `json:"last_checked"`
 }
 
+type GuestJob struct {
+	ID                string             `json:"id"`
+	NodeHostID        string             `json:"node_host_id"`
+	HostID            string             `json:"host_id"`
+	Op                string             `json:"op"`
+	Request           []byte             `json:"request"`
+	Proof             *string            `json:"proof"`
+	PatchRunID        *string            `json:"patch_run_id"`
+	SnapshotID        *string            `json:"snapshot_id"`
+	GuestID           *string            `json:"guest_id"`
+	RequestedByUserID *string            `json:"requested_by_user_id"`
+	Status            string             `json:"status"`
+	Code              *string            `json:"code"`
+	Error             *string            `json:"error"`
+	Result            []byte             `json:"result"`
+	DeadlineAt        pgtype.Timestamptz `json:"deadline_at"`
+	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	SentAt            pgtype.Timestamptz `json:"sent_at"`
+	FinishedAt        pgtype.Timestamptz `json:"finished_at"`
+}
+
+type GuestSnapshot struct {
+	ID              string             `json:"id"`
+	HostID          *string            `json:"host_id"`
+	NodeHostID      *string            `json:"node_host_id"`
+	PatchRunID      *string            `json:"patch_run_id"`
+	RunID           string             `json:"run_id"`
+	HostName        string             `json:"host_name"`
+	NodeName        string             `json:"node_name"`
+	ExternalID      string             `json:"external_id"`
+	Kind            string             `json:"kind"`
+	Platform        string             `json:"platform"`
+	IDLabel         string             `json:"id_label"`
+	Identity        []byte             `json:"identity"`
+	Name            string             `json:"name"`
+	Ref             *string            `json:"ref"`
+	State           string             `json:"state"`
+	Healthy         *bool              `json:"healthy"`
+	Frozen          *bool              `json:"frozen"`
+	UncoveredMounts *int32             `json:"uncovered_mounts"`
+	TakenAt         pgtype.Timestamptz `json:"taken_at"`
+	DeleteAfter     pgtype.Timestamptz `json:"delete_after"`
+	DeletedAt       pgtype.Timestamptz `json:"deleted_at"`
+	Attempts        int32              `json:"attempts"`
+	NextAttemptAt   pgtype.Timestamptz `json:"next_attempt_at"`
+	LastCode        *string            `json:"last_code"`
+	LastError       *string            `json:"last_error"`
+	AskAt           pgtype.Timestamptz `json:"ask_at"`
+	StuckCode       *string            `json:"stuck_code"`
+	StuckAt         pgtype.Timestamptz `json:"stuck_at"`
+	StuckAnswers    int32              `json:"stuck_answers"`
+	Thawed          *bool              `json:"thawed"`
+	CanFreeze       *bool              `json:"can_freeze"`
+	ThawNeeded      bool               `json:"thaw_needed"`
+	ThawConfirmed   bool               `json:"thaw_confirmed"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+}
+
 type Host struct {
 	ID                           string             `json:"id"`
 	MachineID                    *string            `json:"machine_id"`
@@ -321,6 +540,11 @@ type Host struct {
 	ComplianceScannerStatus      []byte             `json:"compliance_scanner_status"`
 	ComplianceScannerUpdatedAt   pgtype.Timestamp   `json:"compliance_scanner_updated_at"`
 	ComplianceDefaultProfileID   *string            `json:"compliance_default_profile_id"`
+	ComplianceIntervalSent       *int32             `json:"compliance_interval_sent"`
+	ComplianceIntervalSentAt     pgtype.Timestamptz `json:"compliance_interval_sent_at"`
+	ComplianceIntervalRecheckAt  pgtype.Timestamptz `json:"compliance_interval_recheck_at"`
+	ComplianceIntervalSendingAt  pgtype.Timestamptz `json:"compliance_interval_sending_at"`
+	ComplianceIntervalResent     *int32             `json:"compliance_interval_resent"`
 	HostDownAlertsEnabled        *bool              `json:"host_down_alerts_enabled"`
 	ExpectedPlatform             *string            `json:"expected_platform"`
 	PackageManager               *string            `json:"package_manager"`
@@ -342,6 +566,17 @@ type Host struct {
 	IdentityFingerprintChangedAt pgtype.Timestamp   `json:"identity_fingerprint_changed_at"`
 	IdentityConflictAt           pgtype.Timestamp   `json:"identity_conflict_at"`
 	EnrolmentMachineID           *string            `json:"enrolment_machine_id"`
+	InstallWarning               *string            `json:"install_warning"`
+	LicenseRefusedPlatform       *string            `json:"license_refused_platform"`
+	AgentPermissions             []byte             `json:"agent_permissions"`
+	AgentPermissionsUpdatedAt    pgtype.Timestamptz `json:"agent_permissions_updated_at"`
+	VulnScanEnabledAt            pgtype.Timestamptz `json:"vuln_scan_enabled_at"`
+	IntegrationsReapplyAt        pgtype.Timestamptz `json:"integrations_reapply_at"`
+	ReportRejectedAt             pgtype.Timestamp   `json:"report_rejected_at"`
+	ReportRejectedReason         *string            `json:"report_rejected_reason"`
+	ReportRejectedMessage        *string            `json:"report_rejected_message"`
+	ReadOnlyAt                   pgtype.Timestamp   `json:"read_only_at"`
+	ReadOnlyReleasedAt           pgtype.Timestamp   `json:"read_only_released_at"`
 }
 
 type HostGroup struct {
@@ -358,6 +593,25 @@ type HostGroupMembership struct {
 	HostID      string           `json:"host_id"`
 	HostGroupID string           `json:"host_group_id"`
 	CreatedAt   pgtype.Timestamp `json:"created_at"`
+}
+
+type HostHypervisorLink struct {
+	HostID           string             `json:"host_id"`
+	GuestID          *string            `json:"guest_id"`
+	Method           *string            `json:"method"`
+	Trust            string             `json:"trust"`
+	VerifiedBy       *string            `json:"verified_by"`
+	VerifiedByUserID *string            `json:"verified_by_user_id"`
+	VerifiedAt       pgtype.Timestamptz `json:"verified_at"`
+	PinnedClusterKey *string            `json:"pinned_cluster_key"`
+	PinnedExternalID *string            `json:"pinned_external_id"`
+	PinnedUuid       *string            `json:"pinned_uuid"`
+	PinnedUid        *string            `json:"pinned_uid"`
+	Unlinked         bool               `json:"unlinked"`
+	Problem          *string            `json:"problem"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+	ProvedGuestID    *string            `json:"proved_guest_id"`
 }
 
 type HostPackage struct {
@@ -383,17 +637,56 @@ type HostPackage struct {
 	WingetStoreApp     *bool            `json:"winget_store_app"`
 	WuaBrowseOnly      *bool            `json:"wua_browse_only"`
 	WuaUpdateType      *string          `json:"wua_update_type"`
+	InstalledOnRequest *bool            `json:"installed_on_request"`
+	Homepage           *string          `json:"homepage"`
+	Deprecated         bool             `json:"deprecated"`
+	Disabled           bool             `json:"disabled"`
+	DeprecationReason  *string          `json:"deprecation_reason"`
+	AutoUpdates        bool             `json:"auto_updates"`
+	Category           *string          `json:"category"`
 }
 
 type HostPendingConfig struct {
-	HostID                       string           `json:"host_id"`
-	DockerEnabled                *bool            `json:"docker_enabled"`
-	ComplianceEnabled            *bool            `json:"compliance_enabled"`
-	ComplianceOnDemandOnly       *bool            `json:"compliance_on_demand_only"`
-	ComplianceOpenscapEnabled    *bool            `json:"compliance_openscap_enabled"`
-	ComplianceDockerBenchEnabled *bool            `json:"compliance_docker_bench_enabled"`
-	CreatedAt                    pgtype.Timestamp `json:"created_at"`
-	UpdatedAt                    pgtype.Timestamp `json:"updated_at"`
+	HostID                       string             `json:"host_id"`
+	DockerEnabled                *bool              `json:"docker_enabled"`
+	ComplianceEnabled            *bool              `json:"compliance_enabled"`
+	ComplianceOnDemandOnly       *bool              `json:"compliance_on_demand_only"`
+	ComplianceOpenscapEnabled    *bool              `json:"compliance_openscap_enabled"`
+	ComplianceDockerBenchEnabled *bool              `json:"compliance_docker_bench_enabled"`
+	CreatedAt                    pgtype.Timestamp   `json:"created_at"`
+	UpdatedAt                    pgtype.Timestamp   `json:"updated_at"`
+	ApplyRequestedAt             pgtype.Timestamptz `json:"apply_requested_at"`
+	ApplySnapshot                []byte             `json:"apply_snapshot"`
+}
+
+type HostPolicyOverride struct {
+	HostID     string           `json:"host_id"`
+	Settings   []byte           `json:"settings"`
+	LegacyCopy bool             `json:"legacy_copy"`
+	UpdatedAt  pgtype.Timestamp `json:"updated_at"`
+}
+
+type HostReboot struct {
+	ID                string             `json:"id"`
+	HostID            string             `json:"host_id"`
+	Status            string             `json:"status"`
+	Source            string             `json:"source"`
+	PatchRunID        *string            `json:"patch_run_id"`
+	RequestedByUserID *string            `json:"requested_by_user_id"`
+	DelaySeconds      int32              `json:"delay_seconds"`
+	ScheduledAt       pgtype.Timestamp   `json:"scheduled_at"`
+	SentAt            pgtype.Timestamp   `json:"sent_at"`
+	RebootingAt       pgtype.Timestamp   `json:"rebooting_at"`
+	CompletedAt       pgtype.Timestamp   `json:"completed_at"`
+	BootTimeBefore    pgtype.Timestamptz `json:"boot_time_before"`
+	BootTimeAfter     pgtype.Timestamptz `json:"boot_time_after"`
+	ErrorMessage      *string            `json:"error_message"`
+	CreatedAt         pgtype.Timestamp   `json:"created_at"`
+	UpdatedAt         pgtype.Timestamp   `json:"updated_at"`
+	Reason            *string            `json:"reason"`
+	CancelRequestedAt pgtype.Timestamptz `json:"cancel_requested_at"`
+	ApiCredentialID   *string            `json:"api_credential_id"`
+	ApiCredentialName *string            `json:"api_credential_name"`
 }
 
 type HostRepository struct {
@@ -402,6 +695,74 @@ type HostRepository struct {
 	RepositoryID string           `json:"repository_id"`
 	IsEnabled    bool             `json:"is_enabled"`
 	LastChecked  pgtype.Timestamp `json:"last_checked"`
+}
+
+type HostSecurityFinding struct {
+	HostID    string             `json:"host_id"`
+	Kind      string             `json:"kind"`
+	Ref       string             `json:"ref"`
+	Severity  string             `json:"severity"`
+	Title     string             `json:"title"`
+	Detail    string             `json:"detail"`
+	Data      []byte             `json:"data"`
+	FirstSeen pgtype.Timestamptz `json:"first_seen"`
+	LastSeen  pgtype.Timestamptz `json:"last_seen"`
+}
+
+type HostVulnerability struct {
+	HostID           string             `json:"host_id"`
+	CveID            string             `json:"cve_id"`
+	PackageName      string             `json:"package_name"`
+	SourcePackage    string             `json:"source_package"`
+	InstalledVersion string             `json:"installed_version"`
+	FixedVersion     *string            `json:"fixed_version"`
+	CandidateVersion *string            `json:"candidate_version"`
+	Source           string             `json:"source"`
+	Status           string             `json:"status"`
+	Exposed          bool               `json:"exposed"`
+	FirstSeen        pgtype.Timestamptz `json:"first_seen"`
+	LastSeen         pgtype.Timestamptz `json:"last_seen"`
+}
+
+type Hypervisor struct {
+	HostID           string             `json:"host_id"`
+	Platform         string             `json:"platform"`
+	PlatformName     string             `json:"platform_name"`
+	Version          string             `json:"version"`
+	IDLabel          string             `json:"id_label"`
+	NodeName         string             `json:"node_name"`
+	ClusterKey       string             `json:"cluster_key"`
+	ClusterName      *string            `json:"cluster_name"`
+	Clustered        bool               `json:"clustered"`
+	InventoryAllowed bool               `json:"inventory_allowed"`
+	SnapshotsAllowed bool               `json:"snapshots_allowed"`
+	MaxUsedPercent   *int32             `json:"max_used_percent"`
+	Capabilities     []byte             `json:"capabilities"`
+	ReportedAt       pgtype.Timestamptz `json:"reported_at"`
+	LeftOut          int32              `json:"left_out"`
+}
+
+type HypervisorGuest struct {
+	ID           string             `json:"id"`
+	NodeHostID   string             `json:"node_host_id"`
+	ExternalID   string             `json:"external_id"`
+	Name         string             `json:"name"`
+	Kind         string             `json:"kind"`
+	State        string             `json:"state"`
+	HardwareUuid *string            `json:"hardware_uuid"`
+	PlatformUid  *string            `json:"platform_uid"`
+	Macs         []string           `json:"macs"`
+	Snapshot     []byte             `json:"snapshot"`
+	FirstSeenAt  pgtype.Timestamptz `json:"first_seen_at"`
+	LastSeenAt   pgtype.Timestamptz `json:"last_seen_at"`
+	GoneAt       pgtype.Timestamptz `json:"gone_at"`
+}
+
+type InstallIdentity struct {
+	ID          int32            `json:"id"`
+	InstallID   pgtype.UUID      `json:"install_id"`
+	FirstSeenAt pgtype.Timestamp `json:"first_seen_at"`
+	CreatedAt   pgtype.Timestamp `json:"created_at"`
 }
 
 type InstallState struct {
@@ -423,6 +784,335 @@ type JobHistory struct {
 	CreatedAt     pgtype.Timestamp `json:"created_at"`
 	UpdatedAt     pgtype.Timestamp `json:"updated_at"`
 	CompletedAt   pgtype.Timestamp `json:"completed_at"`
+}
+
+type LicenseDocument struct {
+	DocID      string           `json:"doc_id"`
+	LicenceID  string           `json:"licence_id"`
+	Kid        string           `json:"kid"`
+	Token      string           `json:"token"`
+	Source     string           `json:"source"`
+	IssuedAt   pgtype.Timestamp `json:"issued_at"`
+	ExpiresAt  pgtype.Timestamp `json:"expires_at"`
+	ReceivedAt pgtype.Timestamp `json:"received_at"`
+}
+
+type LicensePoolUsage struct {
+	LimitKey   string           `json:"limit_key"`
+	Included   *int32           `json:"included"`
+	Used       int32            `json:"used"`
+	ResetAt    pgtype.Timestamp `json:"reset_at"`
+	ReportedAt pgtype.Timestamp `json:"reported_at"`
+}
+
+type LicenseSeatLedger struct {
+	MachineKey  string           `json:"machine_key"`
+	FirstSeenAt pgtype.Timestamp `json:"first_seen_at"`
+	LastSeenAt  pgtype.Timestamp `json:"last_seen_at"`
+	LastHostID  *string          `json:"last_host_id"`
+}
+
+type LicenseState struct {
+	ID                    int32            `json:"id"`
+	Revision              int64            `json:"revision"`
+	Source                string           `json:"source"`
+	Token                 *string          `json:"token"`
+	DocIssuedAt           pgtype.Timestamp `json:"doc_issued_at"`
+	HighWaterAt           pgtype.Timestamp `json:"high_water_at"`
+	ClockHighWaterAt      pgtype.Timestamp `json:"clock_high_water_at"`
+	LicenceKeyEnc         *string          `json:"licence_key_enc"`
+	LicenceKeyHint        *string          `json:"licence_key_hint"`
+	ActivationID          *string          `json:"activation_id"`
+	ActivationTokenEnc    *string          `json:"activation_token_enc"`
+	NextRefreshAt         pgtype.Timestamp `json:"next_refresh_at"`
+	LastRefreshAttemptAt  pgtype.Timestamp `json:"last_refresh_attempt_at"`
+	LastRefreshOkAt       pgtype.Timestamp `json:"last_refresh_ok_at"`
+	LastRefreshError      *string          `json:"last_refresh_error"`
+	RefreshFailures       int32            `json:"refresh_failures"`
+	RefreshBlockedReason  *string          `json:"refresh_blocked_reason"`
+	ServerNotices         []byte           `json:"server_notices"`
+	EnvFileMtime          pgtype.Timestamp `json:"env_file_mtime"`
+	TrialRequestID        *string          `json:"trial_request_id"`
+	TrialRequestExpiresAt pgtype.Timestamp `json:"trial_request_expires_at"`
+	TrialEmail            *string          `json:"trial_email"`
+	UpdatedAt             pgtype.Timestamp `json:"updated_at"`
+	UpdatedByUserID       *string          `json:"updated_by_user_id"`
+	SupportTier           *string          `json:"support_tier"`
+}
+
+type McpOauthActivity struct {
+	ID        int64              `json:"id"`
+	UserID    string             `json:"user_id"`
+	ClientID  string             `json:"client_id"`
+	Tool      string             `json:"tool"`
+	Allowed   bool               `json:"allowed"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
+type McpOauthAudit struct {
+	ID        int64              `json:"id"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	UserID    *string            `json:"user_id"`
+	ActorID   *string            `json:"actor_id"`
+	ClientID  *string            `json:"client_id"`
+	Event     string             `json:"event"`
+	Detail    string             `json:"detail"`
+	Ip        *string            `json:"ip"`
+}
+
+type McpOauthClient struct {
+	ID                string             `json:"id"`
+	Name              string             `json:"name"`
+	RedirectUris      []byte             `json:"redirect_uris"`
+	Enabled           bool               `json:"enabled"`
+	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	Source            string             `json:"source"`
+	MetadataFetchedAt pgtype.Timestamptz `json:"metadata_fetched_at"`
+	MetadataExpiresAt pgtype.Timestamptz `json:"metadata_expires_at"`
+}
+
+type McpOauthConsent struct {
+	ID           string             `json:"id"`
+	UserID       string             `json:"user_id"`
+	SessionID    string             `json:"session_id"`
+	RequestQuery string             `json:"request_query"`
+	ExpiresAt    pgtype.Timestamptz `json:"expires_at"`
+}
+
+type McpOauthGrant struct {
+	ID         string             `json:"id"`
+	UserID     string             `json:"user_id"`
+	ClientID   string             `json:"client_id"`
+	Resource   string             `json:"resource"`
+	Scopes     []byte             `json:"scopes"`
+	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+	ExpiresAt  pgtype.Timestamptz `json:"expires_at"`
+	RevokedAt  pgtype.Timestamptz `json:"revoked_at"`
+	LastUsedAt pgtype.Timestamptz `json:"last_used_at"`
+}
+
+type McpOauthSession struct {
+	Kind      string             `json:"kind"`
+	Signature string             `json:"signature"`
+	GrantID   string             `json:"grant_id"`
+	Request   []byte             `json:"request"`
+	Active    bool               `json:"active"`
+	ExpiresAt pgtype.Timestamptz `json:"expires_at"`
+}
+
+type McpPatchRequest struct {
+	ID           string             `json:"id"`
+	UserID       string             `json:"user_id"`
+	ClientID     string             `json:"client_id"`
+	GrantID      string             `json:"grant_id"`
+	HostID       string             `json:"host_id"`
+	PackageNames []byte             `json:"package_names"`
+	Snapshot     []byte             `json:"snapshot"`
+	RunID        string             `json:"run_id"`
+	State        string             `json:"state"`
+	Result       []byte             `json:"result"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+	ExpiresAt    pgtype.Timestamptz `json:"expires_at"`
+	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+}
+
+type McpSetting struct {
+	ID                   int16              `json:"id"`
+	Enabled              bool               `json:"enabled"`
+	PatchingWriteEnabled bool               `json:"patching_write_enabled"`
+	UpdatedAt            pgtype.Timestamptz `json:"updated_at"`
+	UpdatedBy            *string            `json:"updated_by"`
+}
+
+type MspClient struct {
+	ID               string             `json:"id"`
+	Name             string             `json:"name"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+	ActOutsideWindow bool               `json:"act_outside_window"`
+}
+
+type MspClientGroup struct {
+	HostGroupID string             `json:"host_group_id"`
+	ClientID    string             `json:"client_id"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+}
+
+type MspClientUser struct {
+	UserID    string             `json:"user_id"`
+	ClientID  string             `json:"client_id"`
+	Role      string             `json:"role"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+	MayAct    bool               `json:"may_act"`
+}
+
+type MspFleetClient struct {
+	ID              string           `json:"id"`
+	Name            string           `json:"name"`
+	CreatedByUserID *string          `json:"created_by_user_id"`
+	CreatedAt       pgtype.Timestamp `json:"created_at"`
+	RemovedAt       pgtype.Timestamp `json:"removed_at"`
+	ProvideLicence  bool             `json:"provide_licence"`
+}
+
+type MspFleetCode struct {
+	ID              string           `json:"id"`
+	ClientID        string           `json:"client_id"`
+	SecretHash      string           `json:"secret_hash"`
+	ConfirmsItself  bool             `json:"confirms_itself"`
+	CreatedByUserID *string          `json:"created_by_user_id"`
+	CreatedAt       pgtype.Timestamp `json:"created_at"`
+	ExpiresAt       pgtype.Timestamp `json:"expires_at"`
+	UsedAt          pgtype.Timestamp `json:"used_at"`
+	CancelledAt     pgtype.Timestamp `json:"cancelled_at"`
+	LicenceIncluded bool             `json:"licence_included"`
+}
+
+type MspFleetFamily struct {
+	ID           int32            `json:"id"`
+	Hosts        *int32           `json:"hosts"`
+	HomeHosts    *int32           `json:"home_hosts"`
+	MinHosts     *int32           `json:"min_hosts"`
+	BilledHosts  *int32           `json:"billed_hosts"`
+	Pool         *int32           `json:"pool"`
+	ReadAt       pgtype.Timestamp `json:"read_at"`
+	FamilyDueAt  pgtype.Timestamp `json:"family_due_at"`
+	NotBefore    pgtype.Timestamp `json:"not_before"`
+	AskedAt      pgtype.Timestamp `json:"asked_at"`
+	AnsweredAt   pgtype.Timestamp `json:"answered_at"`
+	PageOpened   bool             `json:"page_opened"`
+	Notice       *string          `json:"notice"`
+	Failures     int32            `json:"failures"`
+	ClusterID    *string          `json:"cluster_id"`
+	ActivationID *string          `json:"activation_id"`
+}
+
+type MspFleetHome struct {
+	ID              string           `json:"id"`
+	State           string           `json:"state"`
+	CodeHash        string           `json:"code_hash"`
+	HomeHost        string           `json:"home_host"`
+	HomeName        *string          `json:"home_name"`
+	TokenEnc        *string          `json:"token_enc"`
+	MembershipID    *string          `json:"membership_id"`
+	JoinedWith      string           `json:"joined_with"`
+	StartedByUserID *string          `json:"started_by_user_id"`
+	StartedAt       pgtype.Timestamp `json:"started_at"`
+	JoinedAt        pgtype.Timestamp `json:"joined_at"`
+	EndedAt         pgtype.Timestamp `json:"ended_at"`
+	EndedReason     *string          `json:"ended_reason"`
+	ReportNumber    int64            `json:"report_number"`
+	ReportID        *string          `json:"report_id"`
+	NextAt          pgtype.Timestamp `json:"next_at"`
+	LastOkAt        pgtype.Timestamp `json:"last_ok_at"`
+	LastError       *string          `json:"last_error"`
+	LastErrorAt     pgtype.Timestamp `json:"last_error_at"`
+	Failures        int32            `json:"failures"`
+	ClusterID       *string          `json:"cluster_id"`
+	NewClusterID    *string          `json:"new_cluster_id"`
+	NewClusterSince pgtype.Timestamp `json:"new_cluster_since"`
+	HomeTold        bool             `json:"home_told"`
+	ShareClients    bool             `json:"share_clients"`
+}
+
+type MspFleetLicence struct {
+	MembershipID    string           `json:"membership_id"`
+	ClientID        string           `json:"client_id"`
+	InstallID       string           `json:"install_id"`
+	SecretHash      string           `json:"secret_hash"`
+	Want            string           `json:"want"`
+	EndReason       *string          `json:"end_reason"`
+	State           string           `json:"state"`
+	Reason          *string          `json:"reason"`
+	InstallError    *string          `json:"install_error"`
+	ClaimCode       *string          `json:"claim_code"`
+	ClaimReceivedAt pgtype.Timestamp `json:"claim_received_at"`
+	ClaimWantedAt   pgtype.Timestamp `json:"claim_wanted_at"`
+	NoClaimBefore   pgtype.Timestamp `json:"no_claim_before"`
+	NextSyncAt      pgtype.Timestamp `json:"next_sync_at"`
+	Failures        int32            `json:"failures"`
+	Hosts           *int32           `json:"hosts"`
+	HostsReportedAt pgtype.Timestamp `json:"hosts_reported_at"`
+	Suspended       bool             `json:"suspended"`
+	SyncedAt        pgtype.Timestamp `json:"synced_at"`
+	CreatedAt       pgtype.Timestamp `json:"created_at"`
+}
+
+type MspFleetLicenceRequest struct {
+	HomeID       string           `json:"home_id"`
+	SecretEnc    *string          `json:"secret_enc"`
+	SecretHash   string           `json:"secret_hash"`
+	LicenceID    *string          `json:"licence_id"`
+	ActivationID *string          `json:"activation_id"`
+	LastError    *string          `json:"last_error"`
+	Refusals     int32            `json:"refusals"`
+	NextTryAt    pgtype.Timestamp `json:"next_try_at"`
+	ReleaseDue   bool             `json:"release_due"`
+	CreatedAt    pgtype.Timestamp `json:"created_at"`
+}
+
+type MspFleetMember struct {
+	ID                string           `json:"id"`
+	ClientID          string           `json:"client_id"`
+	CodeID            string           `json:"code_id"`
+	TokenHash         string           `json:"token_hash"`
+	InstallID         string           `json:"install_id"`
+	JoinedAt          pgtype.Timestamp `json:"joined_at"`
+	Address           *string          `json:"address"`
+	NewAddress        *string          `json:"new_address"`
+	ConfirmedAt       pgtype.Timestamp `json:"confirmed_at"`
+	ConfirmedByUserID *string          `json:"confirmed_by_user_id"`
+	ConfirmedByCode   bool             `json:"confirmed_by_code"`
+	EndedAt           pgtype.Timestamp `json:"ended_at"`
+	EndedReason       *string          `json:"ended_reason"`
+	ReportNumber      int64            `json:"report_number"`
+	ReportIds         []string         `json:"report_ids"`
+	Renumber          bool             `json:"renumber"`
+	LastReportAt      pgtype.Timestamp `json:"last_report_at"`
+	LastIp            string           `json:"last_ip"`
+	PausedAt          pgtype.Timestamp `json:"paused_at"`
+	PausedIp          *string          `json:"paused_ip"`
+	ProductVersion    string           `json:"product_version"`
+	LicenceState      string           `json:"licence_state"`
+	LicenceOwner      string           `json:"licence_owner"`
+	HostsTotal        int32            `json:"hosts_total"`
+	HostsActive30d    int32            `json:"hosts_active_30d"`
+	HostsOutdated     int32            `json:"hosts_outdated"`
+	HostsSecurity     int32            `json:"hosts_security"`
+	SecurityUpdates   int32            `json:"security_updates"`
+	Labels            []byte           `json:"labels"`
+	LicenceIncluded   bool             `json:"licence_included"`
+	LicenceSecretHash *string          `json:"licence_secret_hash"`
+}
+
+type MspHadClient struct {
+	Singleton bool               `json:"singleton"`
+	Since     pgtype.Timestamptz `json:"since"`
+}
+
+type MspWorkspace struct {
+	ID                string             `json:"id"`
+	Name              string             `json:"name"`
+	Address           string             `json:"address"`
+	State             string             `json:"state"`
+	Done              []string           `json:"done"`
+	DatabaseName      string             `json:"database_name"`
+	PasswordEnc       *string            `json:"password_enc"`
+	AdminUsername     string             `json:"admin_username"`
+	AdminEmail        string             `json:"admin_email"`
+	AdminFirstName    string             `json:"admin_first_name"`
+	AdminLastName     string             `json:"admin_last_name"`
+	AdminPasswordHash *string            `json:"admin_password_hash"`
+	LastError         *string            `json:"last_error"`
+	CreatedByUserID   *string            `json:"created_by_user_id"`
+	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	ActiveAt          pgtype.Timestamptz `json:"active_at"`
+	SuspendedAt       pgtype.Timestamptz `json:"suspended_at"`
+	DeletedAt         pgtype.Timestamptz `json:"deleted_at"`
+	Usage             []byte             `json:"usage"`
+	CountedAt         pgtype.Timestamptz `json:"counted_at"`
+	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
 }
 
 type MvPackageStat struct {
@@ -480,6 +1170,15 @@ type Package struct {
 	UpdatedAt     pgtype.Timestamp `json:"updated_at"`
 }
 
+type PatchBatch struct {
+	ID              string           `json:"id"`
+	CreatedByUserID *string          `json:"created_by_user_id"`
+	MaxConcurrent   int32            `json:"max_concurrent"`
+	StaggerSeconds  int32            `json:"stagger_seconds"`
+	ReservedSlots   int32            `json:"reserved_slots"`
+	CreatedAt       pgtype.Timestamp `json:"created_at"`
+}
+
 type PatchPolicy struct {
 	ID             string           `json:"id"`
 	Name           string           `json:"name"`
@@ -510,31 +1209,51 @@ type PatchPolicyExclusion struct {
 }
 
 type PatchRun struct {
-	ID                    string           `json:"id"`
-	HostID                string           `json:"host_id"`
-	JobID                 string           `json:"job_id"`
-	PatchType             string           `json:"patch_type"`
-	PackageName           *string          `json:"package_name"`
-	PackageNames          []byte           `json:"package_names"`
-	Status                string           `json:"status"`
-	ShellOutput           string           `json:"shell_output"`
-	ErrorMessage          *string          `json:"error_message"`
-	StartedAt             pgtype.Timestamp `json:"started_at"`
-	CompletedAt           pgtype.Timestamp `json:"completed_at"`
-	ScheduledAt           pgtype.Timestamp `json:"scheduled_at"`
-	TriggeredByUserID     *string          `json:"triggered_by_user_id"`
-	ApprovedByUserID      *string          `json:"approved_by_user_id"`
-	DryRun                bool             `json:"dry_run"`
-	PackagesAffected      []byte           `json:"packages_affected"`
-	PolicyID              *string          `json:"policy_id"`
-	PolicyName            *string          `json:"policy_name"`
-	PolicySnapshot        []byte           `json:"policy_snapshot"`
-	ValidationRunID       *string          `json:"validation_run_id"`
-	CreatedAt             pgtype.Timestamp `json:"created_at"`
-	UpdatedAt             pgtype.Timestamp `json:"updated_at"`
-	RebootRequired        *bool            `json:"reboot_required"`
-	WindowsIncludeUpdates *bool            `json:"windows_include_updates"`
-	WindowsIncludeApps    *bool            `json:"windows_include_apps"`
+	ID                          string           `json:"id"`
+	HostID                      string           `json:"host_id"`
+	JobID                       string           `json:"job_id"`
+	PatchType                   string           `json:"patch_type"`
+	PackageName                 *string          `json:"package_name"`
+	PackageNames                []byte           `json:"package_names"`
+	Status                      string           `json:"status"`
+	ShellOutput                 string           `json:"shell_output"`
+	ErrorMessage                *string          `json:"error_message"`
+	StartedAt                   pgtype.Timestamp `json:"started_at"`
+	CompletedAt                 pgtype.Timestamp `json:"completed_at"`
+	ScheduledAt                 pgtype.Timestamp `json:"scheduled_at"`
+	TriggeredByUserID           *string          `json:"triggered_by_user_id"`
+	ApprovedByUserID            *string          `json:"approved_by_user_id"`
+	DryRun                      bool             `json:"dry_run"`
+	PackagesAffected            []byte           `json:"packages_affected"`
+	PolicyID                    *string          `json:"policy_id"`
+	PolicyName                  *string          `json:"policy_name"`
+	PolicySnapshot              []byte           `json:"policy_snapshot"`
+	ValidationRunID             *string          `json:"validation_run_id"`
+	CreatedAt                   pgtype.Timestamp `json:"created_at"`
+	UpdatedAt                   pgtype.Timestamp `json:"updated_at"`
+	RebootRequired              *bool            `json:"reboot_required"`
+	WindowsIncludeUpdates       *bool            `json:"windows_include_updates"`
+	WindowsIncludeApps          *bool            `json:"windows_include_apps"`
+	MacosScope                  []byte           `json:"macos_scope"`
+	RebootPolicy                string           `json:"reboot_policy"`
+	BatchID                     *string          `json:"batch_id"`
+	DispatchDeadline            pgtype.Timestamp `json:"dispatch_deadline"`
+	RunOptions                  []byte           `json:"run_options"`
+	PackageVersions             []byte           `json:"package_versions"`
+	ApprovalRequiredByPolicy    *bool            `json:"approval_required_by_policy"`
+	RequestedByUserIDSnapshot   *string          `json:"requested_by_user_id_snapshot"`
+	RequestedByUsernameSnapshot *string          `json:"requested_by_username_snapshot"`
+	FailureCause                *string          `json:"failure_cause"`
+	FailureEvidence             *string          `json:"failure_evidence"`
+	DeclinedByUserID            *string          `json:"declined_by_user_id"`
+	DeclinedAt                  pgtype.Timestamp `json:"declined_at"`
+	DeclineReason               *string          `json:"decline_reason"`
+	RetriedAsRunID              *string          `json:"retried_as_run_id"`
+	AgentEndPending             bool             `json:"agent_end_pending"`
+	Actions                     []byte           `json:"actions"`
+	Phase                       *string          `json:"phase"`
+	ApiCredentialID             *string          `json:"api_credential_id"`
+	ApiCredentialName           *string          `json:"api_credential_name"`
 }
 
 type PatchRunItem struct {
@@ -557,6 +1276,89 @@ type PatchRunItem struct {
 	CompletedAt    pgtype.Timestamp `json:"completed_at"`
 	CreatedAt      pgtype.Timestamp `json:"created_at"`
 	UpdatedAt      pgtype.Timestamp `json:"updated_at"`
+	Version        *string          `json:"version"`
+}
+
+type PatchRunStep struct {
+	ID         string             `json:"id"`
+	PatchRunID string             `json:"patch_run_id"`
+	Ordinal    int32              `json:"ordinal"`
+	Kind       string             `json:"kind"`
+	Status     string             `json:"status"`
+	Code       *string            `json:"code"`
+	Detail     *string            `json:"detail"`
+	Params     []byte             `json:"params"`
+	JobID      *string            `json:"job_id"`
+	SnapshotID *string            `json:"snapshot_id"`
+	DeadlineAt pgtype.Timestamptz `json:"deadline_at"`
+	StartedAt  pgtype.Timestamptz `json:"started_at"`
+	FinishedAt pgtype.Timestamptz `json:"finished_at"`
+}
+
+type Policy struct {
+	ID          string           `json:"id"`
+	Name        string           `json:"name"`
+	Description *string          `json:"description"`
+	Priority    int32            `json:"priority"`
+	IsDefault   bool             `json:"is_default"`
+	Settings    []byte           `json:"settings"`
+	CreatedAt   pgtype.Timestamp `json:"created_at"`
+	UpdatedAt   pgtype.Timestamp `json:"updated_at"`
+}
+
+type PolicyAssignment struct {
+	ID         string           `json:"id"`
+	PolicyID   string           `json:"policy_id"`
+	TargetType string           `json:"target_type"`
+	TargetID   string           `json:"target_id"`
+	CreatedAt  pgtype.Timestamp `json:"created_at"`
+}
+
+type PolicyFire struct {
+	PolicyID  string           `json:"policy_id"`
+	FireAt    pgtype.Timestamp `json:"fire_at"`
+	RolloutID *string          `json:"rollout_id"`
+	CreatedAt pgtype.Timestamp `json:"created_at"`
+	BatchID   *string          `json:"batch_id"`
+}
+
+type PolicyFireHost struct {
+	PolicyID   string           `json:"policy_id"`
+	FireAt     pgtype.Timestamp `json:"fire_at"`
+	HostID     string           `json:"host_id"`
+	PatchRunID *string          `json:"patch_run_id"`
+	Refusal    *string          `json:"refusal"`
+	ClaimedAt  pgtype.Timestamp `json:"claimed_at"`
+}
+
+type PolicyHostTrigger struct {
+	HostID      string           `json:"host_id"`
+	PolicyID    string           `json:"policy_id"`
+	Fingerprint string           `json:"fingerprint"`
+	Attempts    int32            `json:"attempts"`
+	AttemptedAt pgtype.Timestamp `json:"attempted_at"`
+	PatchRunID  *string          `json:"patch_run_id"`
+	Refusal     *string          `json:"refusal"`
+}
+
+type PolicySchedulerLease struct {
+	Name      string           `json:"name"`
+	Holder    string           `json:"holder"`
+	ExpiresAt pgtype.Timestamp `json:"expires_at"`
+}
+
+type PolicyUpgradeNote struct {
+	ID               string           `json:"id"`
+	HostID           string           `json:"host_id"`
+	PolicyID         *string          `json:"policy_id"`
+	PolicyName       string           `json:"policy_name"`
+	LegacyTimingKept bool             `json:"legacy_timing_kept"`
+	Kind             string           `json:"kind"`
+	CreatedAt        pgtype.Timestamp `json:"created_at"`
+	AcknowledgedAt   pgtype.Timestamp `json:"acknowledged_at"`
+	Outcome          *string          `json:"outcome"`
+	OldStart         []byte           `json:"old_start"`
+	NewStart         []byte           `json:"new_start"`
 }
 
 type ReleaseNotesAcceptance struct {
@@ -604,8 +1406,76 @@ type RolePermission struct {
 	CanManageAutomation     bool             `json:"can_manage_automation"`
 	CanUseRemoteAccess      bool             `json:"can_use_remote_access"`
 	CanManageBilling        bool             `json:"can_manage_billing"`
+	CanManageLicense        bool             `json:"can_manage_license"`
+	CanRebootHosts          bool             `json:"can_reboot_hosts"`
+	CanManagePolicies       bool             `json:"can_manage_policies"`
+	CanManageApprovalRules  bool             `json:"can_manage_approval_rules"`
+	CanViewCalendar         bool             `json:"can_view_calendar"`
+	CanSubscribeCalendar    bool             `json:"can_subscribe_calendar"`
+	CanUseSupport           bool             `json:"can_use_support"`
+	CanViewFleet            bool             `json:"can_view_fleet"`
+	CanManageFleet          bool             `json:"can_manage_fleet"`
 	CreatedAt               pgtype.Timestamp `json:"created_at"`
 	UpdatedAt               pgtype.Timestamp `json:"updated_at"`
+}
+
+type Rollout struct {
+	ID              string           `json:"id"`
+	PolicyID        *string          `json:"policy_id"`
+	PolicyName      string           `json:"policy_name"`
+	TriggerRef      *string          `json:"trigger_ref"`
+	Status          string           `json:"status"`
+	CurrentRing     int32            `json:"current_ring"`
+	PackageSet      []byte           `json:"package_set"`
+	CreatedAt       pgtype.Timestamp `json:"created_at"`
+	UpdatedAt       pgtype.Timestamp `json:"updated_at"`
+	CompletedAt     pgtype.Timestamp `json:"completed_at"`
+	Trigger         *string          `json:"trigger"`
+	FireAt          pgtype.Timestamp `json:"fire_at"`
+	RingStartedAt   pgtype.Timestamp `json:"ring_started_at"`
+	SoakUntil       pgtype.Timestamp `json:"soak_until"`
+	HaltedReason    *string          `json:"halted_reason"`
+	Rings           []byte           `json:"rings"`
+	RingWindowAt    pgtype.Timestamp `json:"ring_window_at"`
+	RingRequestedBy *string          `json:"ring_requested_by"`
+}
+
+type RolloutEvent struct {
+	ID        string           `json:"id"`
+	RolloutID string           `json:"rollout_id"`
+	Event     string           `json:"event"`
+	HostID    *string          `json:"host_id"`
+	UserID    *string          `json:"user_id"`
+	Detail    []byte           `json:"detail"`
+	CreatedAt pgtype.Timestamp `json:"created_at"`
+}
+
+type RolloutRing struct {
+	ID          string           `json:"id"`
+	PolicyID    string           `json:"policy_id"`
+	Ordinal     int32            `json:"ordinal"`
+	SoakMinutes int32            `json:"soak_minutes"`
+	WaitMinutes *int32           `json:"wait_minutes"`
+	Targets     []byte           `json:"targets"`
+	CreatedAt   pgtype.Timestamp `json:"created_at"`
+	UpdatedAt   pgtype.Timestamp `json:"updated_at"`
+}
+
+type RolloutRingHost struct {
+	ID            string           `json:"id"`
+	RolloutID     string           `json:"rollout_id"`
+	RingOrdinal   int32            `json:"ring_ordinal"`
+	RingID        *string          `json:"ring_id"`
+	HostID        string           `json:"host_id"`
+	Status        string           `json:"status"`
+	PatchRunID    *string          `json:"patch_run_id"`
+	CreatedAt     pgtype.Timestamp `json:"created_at"`
+	UpdatedAt     pgtype.Timestamp `json:"updated_at"`
+	ClaimedAt     pgtype.Timestamp `json:"claimed_at"`
+	Platform      *string          `json:"platform"`
+	Planned       []byte           `json:"planned"`
+	Detail        *string          `json:"detail"`
+	WaitingReason *string          `json:"waiting_reason"`
 }
 
 type ScheduledReport struct {
@@ -647,6 +1517,8 @@ type Setting struct {
 	PackageCacheRefreshMode         string           `json:"package_cache_refresh_mode"`
 	PackageCacheRefreshMaxAge       int32            `json:"package_cache_refresh_max_age"`
 	AptDisableRetries               bool             `json:"apt_disable_retries"`
+	CalendarFeedsEnabled            bool             `json:"calendar_feeds_enabled"`
+	CalendarFeedMaxDetail           string           `json:"calendar_feed_max_detail"`
 	GithubRepoUrl                   string           `json:"github_repo_url"`
 	SshKeyPath                      *string          `json:"ssh_key_path"`
 	RepositoryType                  string           `json:"repository_type"`
@@ -698,6 +1570,7 @@ type Setting struct {
 	OidcEnforceHttps                bool             `json:"oidc_enforce_https"`
 	OidcTrustUnverifiedEmail        bool             `json:"oidc_trust_unverified_email"`
 	OidcLocalAuthFallback           bool             `json:"oidc_local_auth_fallback"`
+	PortalSigninEnabled             bool             `json:"portal_signin_enabled"`
 	MaxLoginAttempts                *int32           `json:"max_login_attempts"`
 	LockoutDurationMinutes          *int32           `json:"lockout_duration_minutes"`
 	SessionInactivityTimeoutMinutes *int32           `json:"session_inactivity_timeout_minutes"`
@@ -710,6 +1583,7 @@ type Setting struct {
 	PasswordRequireNumber           *bool            `json:"password_require_number"`
 	PasswordRequireSpecial          *bool            `json:"password_require_special"`
 	EnableHsts                      *bool            `json:"enable_hsts"`
+	RebootsEnabled                  *bool            `json:"reboots_enabled"`
 	JsonBodyLimit                   *string          `json:"json_body_limit"`
 	AgentUpdateBodyLimit            *string          `json:"agent_update_body_limit"`
 	ComplianceBodyLimit             *string          `json:"compliance_body_limit"`
@@ -763,35 +1637,46 @@ type UpdateHistory struct {
 }
 
 type User struct {
-	ID                     string           `json:"id"`
-	Username               string           `json:"username"`
-	Email                  string           `json:"email"`
-	PasswordHash           *string          `json:"password_hash"`
-	Role                   string           `json:"role"`
-	IsActive               bool             `json:"is_active"`
-	LastLogin              pgtype.Timestamp `json:"last_login"`
-	CreatedAt              pgtype.Timestamp `json:"created_at"`
-	UpdatedAt              pgtype.Timestamp `json:"updated_at"`
-	TfaBackupCodes         *string          `json:"tfa_backup_codes"`
-	TfaEnabled             bool             `json:"tfa_enabled"`
-	TfaSecret              *string          `json:"tfa_secret"`
-	FirstName              *string          `json:"first_name"`
-	LastName               *string          `json:"last_name"`
-	ThemePreference        *string          `json:"theme_preference"`
-	ColorTheme             *string          `json:"color_theme"`
-	UiPreferences          []byte           `json:"ui_preferences"`
-	OidcSub                *string          `json:"oidc_sub"`
-	OidcProvider           *string          `json:"oidc_provider"`
-	AvatarUrl              *string          `json:"avatar_url"`
-	DiscordID              *string          `json:"discord_id"`
-	DiscordUsername        *string          `json:"discord_username"`
-	DiscordAvatar          *string          `json:"discord_avatar"`
-	DiscordLinkedAt        pgtype.Timestamp `json:"discord_linked_at"`
-	NewsletterSubscribed   bool             `json:"newsletter_subscribed"`
-	NewsletterSubscribedAt pgtype.Timestamp `json:"newsletter_subscribed_at"`
-	TfaEnrolmentRequired   bool             `json:"tfa_enrolment_required"`
-	PasswordChangeRequired bool             `json:"password_change_required"`
-	PreviousPasswordHash   *string          `json:"previous_password_hash"`
+	ID                       string           `json:"id"`
+	Username                 string           `json:"username"`
+	Email                    string           `json:"email"`
+	PasswordHash             *string          `json:"password_hash"`
+	Role                     string           `json:"role"`
+	IsActive                 bool             `json:"is_active"`
+	LastLogin                pgtype.Timestamp `json:"last_login"`
+	CreatedAt                pgtype.Timestamp `json:"created_at"`
+	UpdatedAt                pgtype.Timestamp `json:"updated_at"`
+	TfaBackupCodes           *string          `json:"tfa_backup_codes"`
+	TfaEnabled               bool             `json:"tfa_enabled"`
+	TfaSecret                *string          `json:"tfa_secret"`
+	FirstName                *string          `json:"first_name"`
+	LastName                 *string          `json:"last_name"`
+	ThemePreference          *string          `json:"theme_preference"`
+	ColorTheme               *string          `json:"color_theme"`
+	UiPreferences            []byte           `json:"ui_preferences"`
+	OidcSub                  *string          `json:"oidc_sub"`
+	OidcProvider             *string          `json:"oidc_provider"`
+	OidcRelinkAllowedUntil   pgtype.Timestamp `json:"oidc_relink_allowed_until"`
+	OidcRelinkEmail          *string          `json:"oidc_relink_email"`
+	PortalSubject            *string          `json:"portal_subject"`
+	PortalRelinkAllowedUntil pgtype.Timestamp `json:"portal_relink_allowed_until"`
+	PortalRelinkEmail        *string          `json:"portal_relink_email"`
+	AvatarUrl                *string          `json:"avatar_url"`
+	DiscordID                *string          `json:"discord_id"`
+	DiscordUsername          *string          `json:"discord_username"`
+	DiscordAvatar            *string          `json:"discord_avatar"`
+	DiscordLinkedAt          pgtype.Timestamp `json:"discord_linked_at"`
+	NewsletterSubscribed     bool             `json:"newsletter_subscribed"`
+	NewsletterSubscribedAt   pgtype.Timestamp `json:"newsletter_subscribed_at"`
+	TfaEnrolmentRequired     bool             `json:"tfa_enrolment_required"`
+	PasswordChangeRequired   bool             `json:"password_change_required"`
+	PreviousPasswordHash     *string          `json:"previous_password_hash"`
+	EmailSetBy               *string          `json:"email_set_by"`
+}
+
+type UserIdentifier struct {
+	Identifier string `json:"identifier"`
+	UserID     string `json:"user_id"`
 }
 
 type UserSession struct {
@@ -811,6 +1696,7 @@ type UserSession struct {
 	TfaBypassUntil    pgtype.Timestamp `json:"tfa_bypass_until"`
 	LoginCount        int32            `json:"login_count"`
 	LastLoginIp       *string          `json:"last_login_ip"`
+	AuthenticatedAt   pgtype.Timestamp `json:"authenticated_at"`
 }
 
 type UserTrustedDevice struct {
@@ -825,4 +1711,129 @@ type UserTrustedDevice struct {
 	LastUsedAt pgtype.Timestamp `json:"last_used_at"`
 	ExpiresAt  pgtype.Timestamp `json:"expires_at"`
 	IsRevoked  bool             `json:"is_revoked"`
+}
+
+type VulnCfe struct {
+	ID                string             `json:"id"`
+	Severity          string             `json:"severity"`
+	Cvss              *float32           `json:"cvss"`
+	CvssVector        *string            `json:"cvss_vector"`
+	Epss              *float32           `json:"epss"`
+	EpssPercentile    *float32           `json:"epss_percentile"`
+	Kev               bool               `json:"kev"`
+	KevRansomware     bool               `json:"kev_ransomware"`
+	HasExploit        bool               `json:"has_exploit"`
+	Remote            bool               `json:"remote"`
+	Published         pgtype.Timestamptz `json:"published"`
+	Summary           *string            `json:"summary"`
+	Doc               []byte             `json:"doc"`
+	FullDoc           []byte             `json:"full_doc"`
+	FullFetchedAt     pgtype.Timestamptz `json:"full_fetched_at"`
+	FetchedAt         pgtype.Timestamptz `json:"fetched_at"`
+	Rejected          bool               `json:"rejected"`
+	ExploitSources    []string           `json:"exploit_sources"`
+	FixedInCount      *int32             `json:"fixed_in_count"`
+	WindowsFixesCount *int32             `json:"windows_fixes_count"`
+}
+
+type VulnFeedState struct {
+	ID             int16              `json:"id"`
+	Cursor         *string            `json:"cursor"`
+	NextPollAt     pgtype.Timestamptz `json:"next_poll_at"`
+	Status         string             `json:"status"`
+	StoppedLicence *string            `json:"stopped_licence"`
+	Failures       int32              `json:"failures"`
+	LastError      *string            `json:"last_error"`
+	LastPolledAt   pgtype.Timestamptz `json:"last_polled_at"`
+	LastSuccessAt  pgtype.Timestamptz `json:"last_success_at"`
+	ResyncActive   bool               `json:"resync_active"`
+	ResyncAfter    string             `json:"resync_after"`
+	ResyncCursor   *string            `json:"resync_cursor"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+}
+
+type VulnHostState struct {
+	HostID              string             `json:"host_id"`
+	Risk                float32            `json:"risk"`
+	Cves                int32              `json:"cves"`
+	Critical            int32              `json:"critical"`
+	High                int32              `json:"high"`
+	Medium              int32              `json:"medium"`
+	Low                 int32              `json:"low"`
+	Kev                 int32              `json:"kev"`
+	Fixable             int32              `json:"fixable"`
+	NoFix               int32              `json:"no_fix"`
+	Reboot              int32              `json:"reboot"`
+	Exposed             bool               `json:"exposed"`
+	FirewallBackend     string             `json:"firewall_backend"`
+	FirewallActive      bool               `json:"firewall_active"`
+	RebootRequired      bool               `json:"reboot_required"`
+	Findings            int32              `json:"findings"`
+	KernelRunning       string             `json:"kernel_running"`
+	KernelCandidate     string             `json:"kernel_candidate"`
+	KernelCvesRunning   int32              `json:"kernel_cves_running"`
+	KernelCvesCandidate int32              `json:"kernel_cves_candidate"`
+	LastScanAt          pgtype.Timestamptz `json:"last_scan_at"`
+	Unconfirmed         int32              `json:"unconfirmed"`
+	MatchedAt           pgtype.Timestamptz `json:"matched_at"`
+}
+
+type VulnInventory struct {
+	HostID       string             `json:"host_id"`
+	CollectedAt  pgtype.Timestamptz `json:"collected_at"`
+	ReceivedAt   pgtype.Timestamptz `json:"received_at"`
+	AgentVersion string             `json:"agent_version"`
+	Inventory    []byte             `json:"inventory"`
+}
+
+type VulnLookupLog struct {
+	ID        int64              `json:"id"`
+	CveID     string             `json:"cve_id"`
+	FetchedAt pgtype.Timestamptz `json:"fetched_at"`
+}
+
+type VulnManualRequest struct {
+	HostID      string             `json:"host_id"`
+	RequestedAt pgtype.Timestamptz `json:"requested_at"`
+}
+
+type VulnMatchCache struct {
+	ItemKey   string             `json:"item_key"`
+	Kind      string             `json:"kind"`
+	Status    string             `json:"status"`
+	Hits      []byte             `json:"hits"`
+	Total     int32              `json:"total"`
+	FetchedAt pgtype.Timestamptz `json:"fetched_at"`
+	Truncated bool               `json:"truncated"`
+}
+
+type VulnRiskHistory struct {
+	Day      pgtype.Date `json:"day"`
+	HostID   string      `json:"host_id"`
+	Risk     float32     `json:"risk"`
+	Critical int32       `json:"critical"`
+	High     int32       `json:"high"`
+}
+
+type VulnScan struct {
+	ID              string             `json:"id"`
+	HostID          string             `json:"host_id"`
+	Trigger         string             `json:"trigger"`
+	Status          string             `json:"status"`
+	StartedAt       pgtype.Timestamptz `json:"started_at"`
+	FinishedAt      pgtype.Timestamptz `json:"finished_at"`
+	ItemsTotal      int32              `json:"items_total"`
+	ItemsSent       int32              `json:"items_sent"`
+	CacheHits       int32              `json:"cache_hits"`
+	CvesFound       int32              `json:"cves_found"`
+	Error           *string            `json:"error"`
+	ItemsUnanswered int32              `json:"items_unanswered"`
+	TouchedAt       pgtype.Timestamptz `json:"touched_at"`
+	RunningSince    pgtype.Timestamptz `json:"running_since"`
+}
+
+type VulnScanRequest struct {
+	HostID string      `json:"host_id"`
+	Day    pgtype.Date `json:"day"`
+	Count  int32       `json:"count"`
 }

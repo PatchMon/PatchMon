@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -13,8 +14,9 @@ import (
 const dashboardCacheTTL = 45 * time.Second
 
 type dashboardCacheEntry struct {
-	data *ComplianceDashboard
-	exp  time.Time
+	data     *ComplianceDashboard
+	exp      time.Time
+	identity string
 }
 
 // Keyed by context.
@@ -166,8 +168,10 @@ type ComplianceDashboardHost struct {
 	DockerEnabled     bool       `json:"docker_enabled"`
 	// Per-scanner flags. docker_enabled is the Docker integration, not Docker
 	// Bench scanning, so the benchmark filter needs these to be accurate.
-	OpenscapEnabled    bool `json:"compliance_openscap_enabled"`
-	DockerBenchEnabled bool `json:"compliance_docker_bench_enabled"`
+	OpenscapEnabled    bool   `json:"compliance_openscap_enabled"`
+	DockerBenchEnabled bool   `json:"compliance_docker_bench_enabled"`
+	OSType             string `json:"os_type"`
+	IsMacOS            bool   `json:"is_macos"`
 }
 
 type ComplianceDashboardWorstHost struct {
@@ -233,10 +237,10 @@ type ComplianceDashboardProfileTypeStat struct {
 func (s *ComplianceStore) GetDashboard(ctx context.Context, hostIDs []string) (*ComplianceDashboard, error) {
 	d := s.db.DB(ctx)
 	scoped := hostIDs != nil
-	cacheKey := hostctx.TenantHostKey(ctx)
+	cacheKey, identity := hostctx.TenantHostKey(ctx), hostctx.Identity(ctx)
 	if !scoped {
 		dashboardCacheMu.Lock()
-		if e, ok := dashboardCache[cacheKey]; ok && e.data != nil && time.Now().Before(e.exp) {
+		if e, ok := dashboardCache[cacheKey]; ok && e.data != nil && e.identity == identity && time.Now().Before(e.exp) {
 			data := e.data
 			dashboardCacheMu.Unlock()
 			return data, nil
@@ -311,9 +315,9 @@ func (s *ComplianceStore) GetDashboard(ctx context.Context, hostIDs []string) (*
 	hostsWarning := 0
 	hostsCritical := 0
 	hostStatusByScanType := map[string]map[string]int{
-		ComplianceStatusCompliant: {"openscap": 0, "docker-bench": 0},
-		ComplianceStatusWarning:   {"openscap": 0, "docker-bench": 0},
-		ComplianceStatusCritical:  {"openscap": 0, "docker-bench": 0},
+		ComplianceStatusCompliant: countByScanType(),
+		ComplianceStatusWarning:   countByScanType(),
+		ComplianceStatusCritical:  countByScanType(),
 	}
 	for _, h := range hostStatuses {
 		switch h.status {
@@ -432,6 +436,8 @@ func (s *ComplianceStore) GetDashboard(ctx context.Context, hostIDs []string) (*
 			DockerEnabled:      h.DockerEnabled,
 			OpenscapEnabled:    h.ComplianceOpenscapEnabled,
 			DockerBenchEnabled: h.ComplianceDockerBenchEnabled,
+			OSType:             h.OsType,
+			IsMacOS:            IsMacOSHost(h.PackageManager, h.OsType),
 		})
 	}
 
@@ -517,7 +523,7 @@ func (s *ComplianceStore) GetDashboard(ctx context.Context, hostIDs []string) (*
 		totalRules += int(sc.TotalRules)
 	}
 
-	// Profile type stats (openscap, docker-bench) - aggregate from latestScans
+	// Profile type stats - aggregate from latestScans
 	profileTypeStatsMap := make(map[string]struct {
 		hostsScanned  int
 		totalScore    float64
@@ -528,7 +534,7 @@ func (s *ComplianceStore) GetDashboard(ctx context.Context, hostIDs []string) (*
 	})
 	for _, sc := range latestScans {
 		t := sc.ProfileType
-		if t != "openscap" && t != "docker-bench" {
+		if !slices.Contains(scanTypes, t) {
 			t = "unknown"
 		}
 		p := profileTypeStatsMap[t]
@@ -604,10 +610,10 @@ func (s *ComplianceStore) GetDashboard(ctx context.Context, hostIDs []string) (*
 	oneWeekAgo := scanNow.Add(-7 * 24 * time.Hour)
 	oneMonthAgo := scanNow.Add(-30 * 24 * time.Hour)
 	scanAgeDist := ComplianceDashboardScanAge{
-		Today:     map[string]int{"openscap": 0, "docker-bench": 0},
-		ThisWeek:  map[string]int{"openscap": 0, "docker-bench": 0},
-		ThisMonth: map[string]int{"openscap": 0, "docker-bench": 0},
-		Older:     map[string]int{"openscap": 0, "docker-bench": 0},
+		Today:     countByScanType(),
+		ThisWeek:  countByScanType(),
+		ThisMonth: countByScanType(),
+		Older:     countByScanType(),
 	}
 	hostLastScansByType := make(map[string]db.GetLatestCompletedScansRow)
 	for _, sc := range latestScans {
@@ -618,7 +624,7 @@ func (s *ComplianceStore) GetDashboard(ctx context.Context, hostIDs []string) (*
 		}
 	}
 	for _, sc := range hostLastScansByType {
-		if sc.ProfileType != "openscap" && sc.ProfileType != "docker-bench" {
+		if !slices.Contains(scanTypes, sc.ProfileType) {
 			continue
 		}
 		scanDate := sc.CompletedAt.Time
@@ -698,7 +704,7 @@ func (s *ComplianceStore) GetDashboard(ctx context.Context, hostIDs []string) (*
 
 	if !scoped {
 		dashboardCacheMu.Lock()
-		dashboardCache[cacheKey] = dashboardCacheEntry{data: out, exp: time.Now().Add(dashboardCacheTTL)}
+		dashboardCache[cacheKey] = dashboardCacheEntry{data: out, exp: time.Now().Add(dashboardCacheTTL), identity: identity}
 		dashboardCacheMu.Unlock()
 	}
 

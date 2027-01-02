@@ -10,14 +10,23 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/alerts"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/logref"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
 
 // agentDisconnectDBTimeout bounds the DB calls that happen after a WebSocket
-// drop. The caller's ctx is the WS request context which is already cancelled
-// by the time we run, so we detach to a fresh context for these short queries.
+// drop, when the caller's ctx, the WS request context, is already cancelled.
 const agentDisconnectDBTimeout = 5 * time.Second
+
+// ChainOnAgentDisconnect runs each callback in turn.
+func ChainOnAgentDisconnect(fns ...OnAgentDisconnect) OnAgentDisconnect {
+	return func(ctx context.Context, apiID string) {
+		for _, f := range fns {
+			f(ctx, apiID)
+		}
+	}
+}
 
 // NewAgentDisconnectHandler returns an OnAgentDisconnect callback that:
 //   - creates host_down alerts via alerts.OnDisconnect (immediate alerting in
@@ -40,25 +49,20 @@ func NewAgentDisconnectHandler(
 	emit *notifications.Emitter,
 	log *slog.Logger,
 ) OnAgentDisconnect {
-	reconnected := func(apiID string) bool {
-		return registry != nil && registry.IsConnected(apiID)
+	reconnected := func(ctx context.Context, apiID string) bool {
+		return agentConnectedHere(ctx, registry, apiID)
 	}
 	return func(ctx context.Context, apiID string) {
 		disconnectedAt := time.Now()
-		// The WS-derived ctx is typically cancelled the moment we get here.
-		// context.WithTimeout on a cancelled parent is still short-circuited,
-		// so detach via context.Background and re-thread the tenant DB
-		// explicitly through the resolver to preserve tenant routing.
-		// Both alerts.OnDisconnect and the patch-run cleanup below depend on
-		// this — the previous version passed the cancelled WS ctx to alerts,
-		// silently failing every host_down alert query at boot.
+		// ctx is cancelled by now, but its values must stay: the queued alert is
+		// tied to its context by the entry they hold.
 		resolvedDB := db.DB(ctx)
 		tenantHost := hostctx.TenantHostKey(ctx)
-		dbCtx, cancel := context.WithTimeout(hostctx.WithDB(context.Background(), resolvedDB), agentDisconnectDBTimeout)
+		dbCtx, cancel := context.WithTimeout(hostctx.WithDB(context.WithoutCancel(ctx), resolvedDB), agentDisconnectDBTimeout)
 		defer cancel()
 
-		if reconnected(apiID) {
-			log.Debug("agent disconnect: agent already reconnected, skipping host_down alert", "api_id", apiID)
+		if reconnected(ctx, apiID) {
+			log.Debug("agent disconnect: agent already reconnected, skipping host_down alert", logref.AgentKey, logref.Agent(apiID))
 		} else {
 			alerts.OnDisconnect(dbCtx, resolvedDB, apiID, tenantHost, disconnectedAt, emit, log)
 		}
@@ -70,7 +74,7 @@ func NewAgentDisconnectHandler(
 		host, err := hostsStore.GetByApiID(dbCtx, apiID)
 		if err != nil || host == nil {
 			if err != nil && !errors.Is(err, context.Canceled) {
-				log.Debug("agent disconnect: host lookup failed", "api_id", apiID, "error", err)
+				log.Debug("agent disconnect: host lookup failed", logref.AgentKey, logref.Agent(apiID), "error", err)
 			}
 			return
 		}
@@ -78,17 +82,17 @@ func NewAgentDisconnectHandler(
 		// round-trip's worth of time for a reconnect to land, and marking a run
 		// agent_disconnected while the agent is actively patching discards the
 		// real outcome.
-		if reconnected(apiID) {
-			log.Debug("agent disconnect: agent already reconnected, leaving patch runs running", "api_id", apiID, "host_id", host.ID)
+		if reconnected(ctx, apiID) {
+			log.Debug("agent disconnect: agent already reconnected, leaving patch runs running", "host_id", host.ID)
 			return
 		}
 		count, err := patchRuns.MarkRunsAgentDisconnected(dbCtx, host.ID, "Agent disconnected during patch run")
 		if err != nil {
-			log.Warn("agent disconnect: mark runs agent_disconnected failed", "host_id", host.ID, "api_id", apiID, "error", err)
+			log.Warn("agent disconnect: mark runs agent_disconnected failed", "host_id", host.ID, "error", err)
 			return
 		}
 		if count > 0 {
-			log.Info("patching: marked runs as agent_disconnected", "count", count, "host_id", host.ID, "api_id", apiID)
+			log.Info("patching: marked runs as agent_disconnected", "count", count, "host_id", host.ID)
 		}
 	}
 }

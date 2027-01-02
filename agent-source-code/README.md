@@ -16,6 +16,9 @@ PatchMon's monitoring agent collects and reports package, system, hardware, and 
 **Windows** (amd64, 386):
 - Windows 10 / 11 / Server 2016+ (WinGet, Windows Update API, registry)
 
+**macOS** (arm64, amd64):
+- macOS 13 Ventura or later (Homebrew formulae and casks, `softwareupdate`). Apple silicon is tested; Intel is untested
+
 ## Installation
 
 ### Binary Installation
@@ -29,6 +32,8 @@ sudo mv patchmon-agent-linux-amd64 /usr/local/bin/patchmon-agent
 ```
 
 On **Windows**, download the `.exe` binary and place it in a suitable location (e.g. `C:\Program Files\PatchMon\`).
+
+On **macOS**, install with `PatchMonAgent.pkg` or the install command from your PatchMon server. The binary lives at `/usr/local/libexec/patchmon/patchmon-agent` and runs as the LaunchDaemon `net.patchmon.agent`, managed with `patchmon-agent enroll` and `patchmon-agent service install|uninstall|status`. See `ee/packaging/macos/README.md` for building the package.
 
 ### From Source
 
@@ -121,7 +126,6 @@ integrations:
     openscap_enabled: true
     docker_bench_enabled: false
   ssh-proxy-enabled: false
-  rdp-proxy-enabled: false
 ```
 
 | Field | Description |
@@ -165,6 +169,9 @@ patchmon-agent [command] [flags]
 | `check-version` | Check if an agent update is available | Yes |
 | `update-agent` | Download and install the latest agent version | Yes |
 | `diagnostics` | Show detailed system and agent diagnostics | No |
+| `licences` | Print the licences of the agent and of the software in it | No |
+| `enroll` | Enrol a Mac (macOS only; secrets on stdin) | Yes |
+| `service install\|uninstall\|status` | Manage the launchd service (macOS only) | Yes (`status`: No) |
 
 ### Global Flags
 
@@ -184,7 +191,7 @@ The `serve` command is how the agent is intended to run in production. It:
 - **Syncs configuration** (report interval, integration status) from the server on startup
 - Streams **Docker container events** in real-time when Docker integration is enabled
 - Handles **auto-updates** with SHA256 binary integrity verification
-- Supports **SSH proxy** and **RDP proxy** sessions when enabled in config
+- Supports **SSH proxy** sessions when enabled in config
 
 ### Service Management
 
@@ -194,6 +201,7 @@ The agent supports the following init systems for service restarts during update
 - **OpenRC** (Alpine Linux)
 - **FreeBSD rc.d** (FreeBSD)
 - **Windows Service** (Windows Service Control Manager via `golang.org/x/sys/windows/svc`)
+- **launchd** (macOS, LaunchDaemon `net.patchmon.agent`)
 
 If no init system is detected, it falls back to a helper script for safe restarts.
 
@@ -241,15 +249,6 @@ Enables browser-based SSH sessions through the agent. Must be enabled manually i
 ```yaml
 integrations:
   ssh-proxy-enabled: true
-```
-
-### RDP Proxy
-
-Enables browser-based RDP sessions through the agent (relaying traffic via the `guacd` sidecar on the server). Must be enabled manually in `config.yml`.
-
-```yaml
-integrations:
-  rdp-proxy-enabled: true
 ```
 
 ## Agent Updates
@@ -356,7 +355,9 @@ make build                 # Build for current platform (output: build/patchmon-
 make build-linux           # Build Linux binaries (amd64, 386, arm64, arm)
 make build-freebsd         # Build FreeBSD binaries (amd64, 386, arm64, arm)
 make build-windows         # Build Windows binaries (amd64, 386 — outputs .exe)
-make build-all             # Build Linux + FreeBSD + Windows, copy to agents/
+make build-darwin          # Build macOS binaries (arm64, amd64; ad-hoc signed when built on a Mac)
+make build-darwin-universal # Build a universal macOS binary with lipo (needs macOS)
+make build-all             # Build Linux + FreeBSD + Windows + macOS, copy to agents/
 make build-all-for-docker  # Build all platforms into agents-prebuilt/ for local Docker build
 make test                  # Run tests
 make test-coverage         # Run tests with coverage report
@@ -384,10 +385,22 @@ cmd/patchmon-agent/
     serve.go                    serve command (service mode, WebSocket, integrations)
     service_unix.go             Unix service/restart helpers
     service_windows.go          Windows Service Control Manager integration
+    enroll.go                   enroll command (macOS)
+    launchd*.go                 service install/uninstall/status (macOS launchd)
+    patch_macos_darwin.go       macOS patch run lifecycle (plan runner in ee/macpatch)
+    status_file.go              status.json for the macOS menu bar app
     sysproc_linux.go            Linux process attributes
     sysproc_freebsd.go          FreeBSD process attributes
     sysproc_darwin.go           macOS process attributes
     sysproc_windows.go          Windows process attributes
+ee/
+  macos/                        macOS: softwareupdate, sw_vers, plist, managed preferences, reboot detection
+  homebrew/                     Runs brew as the Homebrew prefix owner with a clean environment
+  macpackages/                  Homebrew, softwareupdate and App Store packages, Homebrew taps
+  macpatch/                     macOS patch runs (Homebrew, softwareupdate, App Store)
+  mscp/                         NIST mSCP compliance scanner for macOS
+  vulninv/                      Software inventory for the vulnerability scan
+  vulnscan/                     Vulnerability scan schedule and upload
 internal/
   config/                       Configuration and credentials management (OS-aware paths)
   client/                       HTTP client for PatchMon API
@@ -400,7 +413,7 @@ internal/
   logutil/                      Log sanitisation utilities
   integrations/
     docker/                     Docker container/image/volume/network monitoring
-    compliance/                 OpenSCAP, Docker Bench, oscap-docker
+    compliance/                 OpenSCAP, Docker Bench, oscap-docker, the embedded NIST mSCP content
   constants/                    Shared constants
   utils/                        Timezone, offset calculation, utilities
   pkgversion/                   Agent version constant
@@ -410,4 +423,4 @@ pkg/models/                     Shared data models and API payloads
 
 ## License
 
-This project is licensed under AGPL v3 (AGPL-3.0). Copyright 9 Technology Group LTD. See the [LICENSE](LICENSE) file for details.
+The agent is open source under the AGPL v3, with Enterprise features under licence: code in `ee/`, and the other files listed in the main [LICENSE](https://github.com/PatchMon/PatchMon/blob/main/LICENSE) file, is under the PatchMon Enterprise Licence. Copyright PatchMon LTD and 9 Technology Group Ltd.

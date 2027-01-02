@@ -20,7 +20,9 @@ type DiscordSessionData struct {
 	State        string `json:"state"`
 	Mode         string `json:"mode"` // "login" or "link"
 	UserID       string `json:"userId,omitempty"`
+	SessionID    string `json:"sessionId,omitempty"` // the session that asked for a link
 	CreatedAt    int64  `json:"createdAt"`
+	ReturnTo     string `json:"returnTo,omitempty"`
 }
 
 // DiscordSessionStore stores Discord OAuth flow state in Redis.
@@ -57,13 +59,12 @@ func (s *DiscordSessionStore) GetAndDelete(ctx context.Context, state string) (*
 		return nil, redis.Nil
 	}
 	key := hostctx.TenantKey(ctx, discordSessionPrefix+state)
-	b, err := rdb.Get(ctx, key).Bytes()
+	raw, err := takeOnce(ctx, rdb, key)
 	if err != nil {
 		return nil, err
 	}
-	_ = rdb.Del(ctx, key)
 	var data DiscordSessionData
-	if err := json.Unmarshal(b, &data); err != nil {
+	if err := json.Unmarshal([]byte(raw), &data); err != nil {
 		return nil, err
 	}
 	return &data, nil

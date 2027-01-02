@@ -21,6 +21,7 @@ type OidcSessionData struct {
 	Nonce        string `json:"nonce"`
 	State        string `json:"state"`
 	CreatedAt    int64  `json:"createdAt"`
+	ReturnTo     string `json:"returnTo,omitempty"`
 }
 
 // OidcSessionStore stores OIDC flow state and ID tokens in Redis.
@@ -54,13 +55,12 @@ func (s *OidcSessionStore) GetAndDelete(ctx context.Context, state string) (*Oid
 		return nil, redis.Nil
 	}
 	key := hostctx.TenantKey(ctx, oidcSessionPrefix+state)
-	b, err := rdb.Get(ctx, key).Bytes()
+	raw, err := takeOnce(ctx, rdb, key)
 	if err != nil {
 		return nil, err
 	}
-	_ = rdb.Del(ctx, key)
 	var data OidcSessionData
-	if err := json.Unmarshal(b, &data); err != nil {
+	if err := json.Unmarshal([]byte(raw), &data); err != nil {
 		return nil, err
 	}
 	return &data, nil
@@ -83,10 +83,9 @@ func (s *OidcSessionStore) GetAndDeleteIDToken(ctx context.Context, userID strin
 		return "", redis.Nil
 	}
 	key := hostctx.TenantKey(ctx, oidcIDTokenPrefix+userID)
-	token, err := rdb.Get(ctx, key).Result()
+	token, err := takeOnce(ctx, rdb, key)
 	if err != nil {
 		return "", err
 	}
-	_ = rdb.Del(ctx, key)
 	return token, nil
 }

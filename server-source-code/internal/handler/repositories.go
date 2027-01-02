@@ -61,6 +61,7 @@ func (h *RepositoriesHandler) List(w http.ResponseWriter, r *http.Request) {
 		Search: search,
 		Status: q.Get("status"),
 		Type:   q.Get("type"),
+		Stale:  parseBoolQuery(q.Get("stale")),
 		Limit:  parseIntQuery(r, "limit", 50),
 		Offset: parseIntQuery(r, "offset", 0),
 		Sort:   q.Get("sort"),
@@ -94,12 +95,17 @@ func (h *RepositoriesHandler) GetByHost(w http.ResponseWriter, r *http.Request) 
 		Error(w, http.StatusBadRequest, "hostId is required")
 		return
 	}
+	place := placeForRows(w, r, h.repos, `SELECT r.* FROM host_repositories hr JOIN repositories r ON r.id = hr.repository_id WHERE hr.host_id = $1`, hostID)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	repos, err := h.repos.GetByHost(r.Context(), hostID)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to fetch host repositories")
 		return
 	}
-	JSON(w, http.StatusOK, repos)
+	place.json(repos)
 }
 
 // GetByID handles GET /repositories/:repositoryId.
@@ -129,13 +135,13 @@ func (h *RepositoriesHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Name          *string     `json:"name"`
-		Description   *string     `json:"description"`
+		Name          *string     `json:"name" max:"1000"`
+		Description   *string     `json:"description" max:"2000"`
 		IsActive      *bool       `json:"isActive"`
 		IsActiveSnake *bool       `json:"is_active"`
 		Priority      optionalInt `json:"priority"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := decodeJSON(r, &body); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
@@ -166,7 +172,7 @@ func (h *RepositoriesHandler) ToggleHostRepository(w http.ResponseWriter, r *htt
 	var body struct {
 		IsEnabled bool `json:"isEnabled"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := decodeJSON(r, &body); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}

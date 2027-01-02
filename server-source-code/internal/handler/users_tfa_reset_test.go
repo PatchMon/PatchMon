@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
@@ -20,6 +19,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store/storetest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/go-chi/chi/v5"
@@ -103,7 +103,7 @@ func (x *tfaResetHarness) mkUser(ctx context.Context, role string, withTfa bool)
 			hashed[i] = string(h)
 		}
 		js := util.EncodeBackupCodesJSON(hashed)
-		if err := x.users.UpdateTfaEnabled(ctx, u.ID, &js); err != nil {
+		if err := x.users.UpdateTfaEnabledRevoking(ctx, u.ID, &js, store.AccessRevocation{}); err != nil {
 			x.t.Fatal(err)
 		}
 		out.secret, out.backupCodes = secret, codes
@@ -113,7 +113,7 @@ func (x *tfaResetHarness) mkUser(ctx context.Context, role string, withTfa bool)
 
 func (x *tfaResetHarness) mkSession(ctx context.Context, userID string) string {
 	x.t.Helper()
-	s, err := x.sessions.Create(ctx, userID, uuid.New().String(), uuid.New().String(), "198.51.100.1", "test", "", "", time.Now().Add(time.Hour), false, nil)
+	s, err := storetest.Session(ctx, x.d, userID)
 	if err != nil {
 		x.t.Fatal(err)
 	}
@@ -122,7 +122,7 @@ func (x *tfaResetHarness) mkSession(ctx context.Context, userID string) string {
 
 func (x *tfaResetHarness) mkTrustedDevice(ctx context.Context, userID string) {
 	x.t.Helper()
-	if _, err := x.trusted.Create(ctx, store.CreateTrustedDeviceParams{UserID: userID, TokenHash: uuid.New().String(), ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+	if _, err := storetest.TrustedDevice(ctx, x.d, userID, uuid.New().String()); err != nil {
 		x.t.Fatal(err)
 	}
 }
@@ -137,10 +137,19 @@ func (x *tfaResetHarness) post(ctx context.Context, actor *tfaTestUser, targetID
 	ctx = context.WithValue(ctx, chi.RouteCtxKey, rctx)
 	ctx = context.WithValue(ctx, middleware.UserIDKey, actor.ID)
 	ctx = context.WithValue(ctx, middleware.UserRoleKey, actor.Role)
+	if x.h.db.DB(ctx).MaxConns() > 0 {
+		ctx = context.WithValue(ctx, middleware.SessionIDKey, liveSession(x.t, ctx, x.h.db, actor.ID))
+	}
 	ctx = context.WithValue(ctx, middleware.RequestIDKey, "req-"+uuid.New().String()[:8])
 	rec := httptest.NewRecorder()
 	x.h.ResetTfa(rec, req.WithContext(ctx))
 	return rec
+}
+
+func (x *tfaResetHarness) failTfa(ctx context.Context, userID string) int {
+	n, _ := x.lockout.Reserve(ctx, userID)
+	x.lockout.Fail(ctx, userID, n)
+	return n
 }
 
 func (x *tfaResetHarness) reload(ctx context.Context, id string) *models.User {
@@ -198,7 +207,7 @@ func TestAdminResetTfa(t *testing.T) {
 		x.mkSession(ctx, target.ID)
 		x.mkSession(ctx, target.ID)
 		x.mkTrustedDevice(ctx, target.ID)
-		x.lockout.RecordFailedAttempt(ctx, target.ID)
+		x.failTfa(ctx, target.ID)
 
 		rec := x.post(ctx, admin, target.ID, pw)
 		if rec.Code != http.StatusOK {
@@ -215,7 +224,7 @@ func TestAdminResetTfa(t *testing.T) {
 			t.Fatalf("response does not report enrolment: %s", rec.Body.String())
 		}
 		js := `[]`
-		if err := x.users.UpdateTfaEnabled(ctx, target.ID, &js); err != nil {
+		if err := x.users.UpdateTfaEnabledRevoking(ctx, target.ID, &js, store.AccessRevocation{}); err != nil {
 			t.Fatal(err)
 		}
 		if x.reload(ctx, target.ID).TfaEnrolmentRequired {
@@ -233,7 +242,7 @@ func TestAdminResetTfa(t *testing.T) {
 		if n := x.count(ctx, `SELECT count(*) FROM audit_logs WHERE event='user_tfa_reset' AND user_id=$1 AND target_user_id=$2 AND success AND request_id LIKE 'req-%'`, admin.ID, target.ID); n != 1 {
 			t.Fatalf("want one success audit row, got %d", n)
 		}
-		if attempts, _ := x.lockout.RecordFailedAttempt(ctx, target.ID); attempts != 1 {
+		if attempts := x.failTfa(ctx, target.ID); attempts != 1 {
 			t.Fatalf("target failed-attempt counter not cleared, now %d", attempts)
 		}
 	})
@@ -242,7 +251,7 @@ func TestAdminResetTfa(t *testing.T) {
 		admin := x.mkUser(ctx, "admin", false)
 		target := x.mkUser(ctx, "user", true)
 		for range 3 {
-			x.lockout.RecordFailedAttempt(ctx, target.ID)
+			x.failTfa(ctx, target.ID)
 		}
 		if locked, _ := x.lockout.IsTFALocked(ctx, target.ID); !locked {
 			t.Fatal("setup: target should be locked")
@@ -316,7 +325,7 @@ func TestAdminResetTfa(t *testing.T) {
 		if n := x.count(ctx, `SELECT count(*) FROM audit_logs WHERE target_user_id=$1 AND success AND details LIKE '%"temporary_password":true%'`, target.ID); n != 1 {
 			t.Fatalf("want an audit row recording the temporary password, got %d", n)
 		}
-		if err := x.users.UpdatePassword(ctx, target.ID, *u.PasswordHash); err != nil {
+		if err := x.users.UpdatePasswordRevoking(ctx, target.ID, *u.PasswordHash, store.AccessRevocation{}); err != nil {
 			t.Fatal(err)
 		}
 		if x.reload(ctx, target.ID).PasswordChangeRequired {
@@ -440,7 +449,19 @@ func TestAdminResetTfa(t *testing.T) {
 		auditor, other := *readonly, *readonly
 		auditor.Role, auditor.CanViewUsers = "custom_auditor", true
 		other.Role, other.CanManageAlerts = "custom_other", true
-		for _, p := range []*models.RolePermission{&auditor, &other} {
+		// The route needs can_manage_users, which is checked again under the lock, so each acting role also has a copy that holds it.
+		managing := func(role string) *models.RolePermission {
+			p, err := x.perms.GetByRole(ctx, role)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := *p
+			m.Role, m.CanManageUsers = "managing_"+role, true
+			return &m
+		}
+		managingAuditor := auditor
+		managingAuditor.Role, managingAuditor.CanManageUsers = "managing_auditor", true
+		for _, p := range []*models.RolePermission{&auditor, &other, &managingAuditor, managing("host_manager"), managing("user")} {
 			if err := x.perms.UpsertRole(ctx, p); err != nil {
 				t.Fatal(err)
 			}
@@ -454,8 +475,17 @@ func TestAdminResetTfa(t *testing.T) {
 			{"admin", "host_manager", http.StatusOK},
 			{"admin", "user", http.StatusOK},
 			{"admin", "custom_auditor", http.StatusOK},
-			{"host_manager", "user", http.StatusOK},
-			{"custom_auditor", "readonly", http.StatusOK},
+			{"managing_host_manager", "user", http.StatusOK},
+			{"managing_auditor", "readonly", http.StatusOK},
+			{"managing_user", "readonly", http.StatusOK},
+			{"managing_host_manager", "managing_host_manager", http.StatusForbidden},
+			{"managing_host_manager", "admin", http.StatusForbidden},
+			{"managing_auditor", "custom_other", http.StatusForbidden},
+			{"managing_auditor", "user", http.StatusForbidden},
+			{"managing_user", "managing_user", http.StatusForbidden},
+			{"host_manager", "user", http.StatusConflict},
+			{"custom_auditor", "readonly", http.StatusConflict},
+			{"user", "readonly", http.StatusConflict},
 			{"admin", "admin", http.StatusForbidden},
 			{"admin", "superadmin", http.StatusForbidden},
 			{"host_manager", "host_manager", http.StatusForbidden},
@@ -463,7 +493,6 @@ func TestAdminResetTfa(t *testing.T) {
 			{"custom_auditor", "custom_other", http.StatusForbidden},
 			{"custom_auditor", "user", http.StatusForbidden},
 			{"user", "user", http.StatusForbidden},
-			{"user", "readonly", http.StatusOK},
 		}
 		for _, tc := range cases {
 			t.Run(tc.actor+"->"+tc.target, func(t *testing.T) {
@@ -522,8 +551,7 @@ func TestAdminResetTfa(t *testing.T) {
 	t.Run("inactive target can be reset", func(t *testing.T) {
 		admin := x.mkUser(ctx, "admin", false)
 		target := x.mkUser(ctx, "user", true)
-		target.IsActive = false
-		if err := x.users.Update(ctx, target.User); err != nil {
+		if _, err := d.Exec(ctx, `UPDATE users SET is_active = false WHERE id = $1`, target.ID); err != nil {
 			t.Fatal(err)
 		}
 		if rec := x.post(ctx, admin, target.ID, pw); rec.Code != http.StatusOK {
@@ -577,8 +605,7 @@ func TestAdminResetTfa(t *testing.T) {
 	t.Run("deactivated actor is refused", func(t *testing.T) {
 		admin := x.mkUser(ctx, "admin", false)
 		target := x.mkUser(ctx, "user", true)
-		admin.IsActive = false
-		if err := x.users.Update(ctx, admin.User); err != nil {
+		if _, err := d.Exec(ctx, `UPDATE users SET is_active = false WHERE id = $1`, admin.ID); err != nil {
 			t.Fatal(err)
 		}
 		if rec := x.post(ctx, admin, target.ID, pw); rec.Code != http.StatusUnauthorized {
@@ -664,7 +691,7 @@ func openSecondTestDB(t *testing.T) *database.DB {
 	admin := *u
 	admin.Path = "/postgres"
 	exec := func(sql string) {
-		conn, err := pgx.Connect(context.Background(), admin.String())
+		conn, err := pgtest.Conn(context.Background(), admin.String())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -678,7 +705,7 @@ func openSecondTestDB(t *testing.T) *database.DB {
 	if err := migrate.Run(u.String(), slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
 		t.Fatal(err)
 	}
-	d, err := database.NewFromURL(context.Background(), u.String(), 2, 1, &config.Config{DBConnectTimeout: 5})
+	d, err := pgtest.Connect(context.Background(), u.String(), 2, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -736,6 +763,7 @@ func TestResetPasswordDuringTfaResetWindow(t *testing.T) {
 		c := context.WithValue(req.Context(), chi.RouteCtxKey, rctx)
 		c = context.WithValue(c, middleware.UserIDKey, actor.ID)
 		c = context.WithValue(c, middleware.UserRoleKey, actor.Role)
+		c = context.WithValue(c, middleware.SessionIDKey, liveSession(t, c, d, actor.ID))
 		rec := httptest.NewRecorder()
 		x.h.ResetPassword(rec, req.WithContext(c))
 		return rec.Code
@@ -755,9 +783,9 @@ func TestResetPasswordDuringTfaResetWindow(t *testing.T) {
 		if got := resetPassword(adminy, adminx.ID); got != http.StatusForbidden {
 			t.Fatalf("temp=%v: equal-rank admin reset the password mid-window: got %d", temp, got)
 		}
-		forged := *adminy
-		forged.Role = "superadmin"
-		if got := resetPassword(&forged, adminx.ID); got != http.StatusForbidden {
+		withClaim := *adminy.User
+		withClaim.Role = "superadmin"
+		if got := resetPassword(&tfaTestUser{User: &withClaim}, adminx.ID); got != http.StatusForbidden {
 			t.Fatalf("temp=%v: token role trusted over the database: got %d", temp, got)
 		}
 		if got := resetPassword(super, adminx.ID); got != http.StatusOK {
@@ -772,6 +800,28 @@ func TestResetPasswordDuringTfaResetWindow(t *testing.T) {
 		}
 		if got := resetPassword(super, other.ID); got != http.StatusOK {
 			t.Fatalf("superadmin on superadmin: got %d", got)
+		}
+	})
+
+	t.Run("only the target's account link ends", func(t *testing.T) {
+		peer := x.mkUser(ctx, "admin", false)
+		linked := func(id string) (n int) {
+			t.Helper()
+			if err := d.RawQueryRow(ctx, `SELECT count(*) FROM account_link_users WHERE user_id = $1`, id).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			return n
+		}
+		for _, id := range []string{peer.ID, adminy.ID} {
+			if _, err := d.Exec(ctx, `INSERT INTO account_link_users (user_id, client_id, grant_id, status, origin, contact_email, linked_user_email, scopes) VALUES ($1,'c','g','linked','assertion','e','e','plan')`, id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := resetPassword(adminy, peer.ID); got != http.StatusOK {
+			t.Fatalf("reset: %d", got)
+		}
+		if linked(peer.ID) != 0 || linked(adminy.ID) != 1 {
+			t.Errorf("linked: target %d, caller %d", linked(peer.ID), linked(adminy.ID))
 		}
 	})
 

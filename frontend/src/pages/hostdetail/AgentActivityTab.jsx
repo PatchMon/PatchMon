@@ -1,6 +1,10 @@
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import {
-	AlertTriangle,
+	keepPreviousData,
+	useMutation,
+	useQuery,
+	useQueryClient,
+} from "@tanstack/react-query";
+import {
 	ChevronLeft,
 	ChevronRight,
 	RefreshCw,
@@ -12,7 +16,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import AgentActivityTable from "../../components/host/AgentActivityTable";
 import QueueStatCards from "../../components/host/QueueStatCards";
+import LoadError from "../../components/LoadError";
+import { useToast } from "../../contexts/ToastContext";
 import { dashboardAPI } from "../../utils/api";
+import { failedToLoad } from "../../utils/loadErrors";
+import { rebootAPI } from "../../utils/rebootApi";
 
 const PAGE_SIZE = 50;
 
@@ -23,7 +31,7 @@ const PARAM_KEYS = ["direction", "type", "status", "since", "q", "page"];
 const DIRECTION_OPTIONS = [
 	{ value: "", label: "All directions" },
 	{ value: "in", label: "Inbound (reports)" },
-	{ value: "out", label: "Outbound (jobs)" },
+	{ value: "out", label: "Outbound (jobs and reboots)" },
 ];
 
 const TIME_RANGE_OPTIONS = [
@@ -39,6 +47,7 @@ const REPORT_TYPE_OPTIONS = [
 	{ value: "partial", label: "Partial" },
 	{ value: "docker", label: "Docker" },
 	{ value: "compliance", label: "Compliance" },
+	{ value: "reboot", label: "Reboot" },
 ];
 
 const COMMON_JOB_OPTIONS = [
@@ -75,7 +84,33 @@ const STATUS_OPTIONS = [
 	{ value: "delayed", label: "Delayed" },
 	{ value: "failed", label: "Failed" },
 	{ value: "error", label: "Error" },
+	{ value: "queued", label: "Queued" },
+	{ value: "sent", label: "Sent" },
+	{ value: "rebooting", label: "Rebooting" },
+	{ value: "refused", label: "Refused" },
+	{ value: "timed_out", label: "Timed out" },
+	{ value: "cancelled", label: "Cancelled" },
 ];
+
+export const markRebootCancelled = (data, rebootId) => {
+	if (!data || !Array.isArray(data.items)) return data;
+	return {
+		...data,
+		items: data.items.map((item) => {
+			if (item.kind !== "reboot" || item.id !== rebootId) return item;
+			const queued = item.status === "queued";
+			return {
+				...item,
+				status: queued ? "cancelled" : item.status,
+				reboot: {
+					...item.reboot,
+					cancellable: !queued,
+					cancel_requested: !queued,
+				},
+			};
+		}),
+	};
+};
 
 const DEFAULT_TIME_RANGE = "7d";
 
@@ -137,8 +172,10 @@ const ChipMultiSelect = ({ label, options, values, onChange }) => {
 	);
 };
 
-const AgentActivityTab = ({ hostId }) => {
+const AgentActivityTab = ({ hostId, canReboot = false }) => {
 	const [searchParams, setSearchParams] = useSearchParams();
+	const queryClient = useQueryClient();
+	const toast = useToast();
 
 	// Read filter values straight off the URL — single source of truth so deep
 	// links and browser back/forward "just work".
@@ -240,13 +277,7 @@ const AgentActivityTab = ({ hostId }) => {
 		[direction, typeFilter, statusFilter, timeRange, urlSearch, page],
 	);
 
-	const {
-		data: response,
-		isLoading,
-		isFetching,
-		error,
-		refetch,
-	} = useQuery({
+	const activityQuery = useQuery({
 		queryKey: ["host-activity", hostId, queryParams],
 		queryFn: () => {
 			const { timeRange: range, ...rest } = queryParams;
@@ -262,6 +293,13 @@ const AgentActivityTab = ({ hostId }) => {
 		refetchInterval: 30 * 1000,
 		placeholderData: keepPreviousData,
 	});
+	const {
+		data: response,
+		isLoading,
+		isFetching,
+		isPlaceholderData,
+		refetch,
+	} = activityQuery;
 
 	// HostActivity returns the body at the top level (no {success, data}
 	// wrapper). The queryFn already unwraps the axios envelope via .data, so
@@ -273,6 +311,17 @@ const AgentActivityTab = ({ hostId }) => {
 	const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 	const start = total === 0 ? 0 : (page - 1) * PAGE_SIZE + 1;
 	const end = total === 0 ? 0 : Math.min(page * PAGE_SIZE, total);
+	const pastEnd = !!response && page > totalPages;
+	const showPager =
+		!failedToLoad(activityQuery) &&
+		!!response &&
+		(items.length > 0 || total > 0 || page > 1);
+	const loadingPage = isFetching && total > 0 && items.length === 0;
+
+	useEffect(() => {
+		if (!pastEnd || isFetching || isPlaceholderData) return;
+		updateParams({ page: totalPages === 1 ? null : totalPages });
+	}, [pastEnd, isFetching, isPlaceholderData, totalPages, updateParams]);
 
 	const typeOptions = useMemo(
 		() => [...REPORT_TYPE_OPTIONS, ...COMMON_JOB_OPTIONS],
@@ -300,6 +349,38 @@ const AgentActivityTab = ({ hostId }) => {
 		timeRange !== DEFAULT_TIME_RANGE ||
 		urlSearch.trim() !== "";
 
+	const activityKey = ["host-activity", hostId];
+	const cancelMutation = useMutation({
+		mutationFn: (item) => rebootAPI.cancel(item.id),
+		onMutate: async (item) => {
+			await queryClient.cancelQueries({ queryKey: activityKey });
+			const snapshot = queryClient.getQueriesData({ queryKey: activityKey });
+			queryClient.setQueriesData({ queryKey: activityKey }, (old) =>
+				markRebootCancelled(old, item.id),
+			);
+			return { snapshot };
+		},
+		onSuccess: (data) => {
+			toast.success(
+				data?.cancel_requested
+					? "Cancel requested. The row changes once the agent confirms."
+					: "Reboot cancelled",
+			);
+		},
+		onError: (err, _item, ctx) => {
+			for (const [key, value] of ctx?.snapshot || []) {
+				queryClient.setQueryData(key, value);
+			}
+			toast.error(err?.response?.data?.error || "Failed to cancel the reboot");
+		},
+		onSettled: () => {
+			queryClient.invalidateQueries({ queryKey: activityKey });
+			queryClient.invalidateQueries({ queryKey: ["host", hostId] });
+			queryClient.invalidateQueries({ queryKey: ["host-reboots", hostId] });
+			queryClient.invalidateQueries({ queryKey: ["patching-runs", hostId] });
+		},
+	});
+
 	const setPage = (next) => {
 		const clamped = Math.min(Math.max(1, next), totalPages);
 		updateParams({ page: clamped === 1 ? null : clamped });
@@ -307,7 +388,7 @@ const AgentActivityTab = ({ hostId }) => {
 
 	return (
 		<div className="space-y-4">
-			<QueueStatCards stats={stats} />
+			<QueueStatCards stats={stats} failed={failedToLoad(activityQuery)} />
 
 			<div className="card p-4 sm:p-6 space-y-4">
 				<div className="flex flex-col sm:flex-row gap-3 sm:items-center sm:justify-between">
@@ -425,30 +506,9 @@ const AgentActivityTab = ({ hostId }) => {
 					</div>
 				)}
 
-				{error ? (
-					<div className="bg-danger-50 dark:bg-danger-900/30 border border-danger-200 dark:border-danger-700 rounded-md p-4">
-						<div className="flex">
-							<AlertTriangle className="h-5 w-5 text-danger-500 dark:text-danger-400 flex-shrink-0" />
-							<div className="ml-3">
-								<h3 className="text-sm font-medium text-danger-800 dark:text-danger-200">
-									Failed to load agent activity
-								</h3>
-								<p className="text-sm text-danger-700 dark:text-danger-300 mt-1">
-									{error?.response?.data?.error ||
-										error?.message ||
-										"Unknown error"}
-								</p>
-								<button
-									type="button"
-									onClick={() => refetch()}
-									className="mt-2 btn-danger text-xs"
-								>
-									Try again
-								</button>
-							</div>
-						</div>
-					</div>
-				) : isLoading ? (
+				{failedToLoad(activityQuery) ? (
+					<LoadError query={activityQuery} what="the agent activity" />
+				) : isLoading || loadingPage ? (
 					<div className="flex items-center justify-center h-32">
 						<RefreshCw className="h-8 w-8 animate-spin text-primary-600" />
 					</div>
@@ -456,46 +516,59 @@ const AgentActivityTab = ({ hostId }) => {
 					<div className="text-center py-8">
 						<Server className="h-12 w-12 text-secondary-400 mx-auto mb-4" />
 						<p className="text-secondary-500 dark:text-white">
-							No activity to show
+							{total > 0 ? "No activity on this page" : "No activity to show"}
 						</p>
-						<p className="text-sm text-secondary-400 dark:text-white mt-2">
-							{hasActiveFilters
-								? "Try adjusting your search terms or filters"
-								: "The agent has not reported in this time range yet"}
-						</p>
+						{total === 0 && (
+							<p className="text-sm text-secondary-400 dark:text-white mt-2">
+								{hasActiveFilters
+									? "Try adjusting your search terms or filters"
+									: "The agent has not reported in this time range yet"}
+							</p>
+						)}
 					</div>
 				) : (
-					<>
-						<AgentActivityTable items={items} />
-						<div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pt-3 border-t border-secondary-200 dark:border-secondary-600">
-							<p className="text-sm text-secondary-700 dark:text-white">
-								{total > 0 ? `${start}-${end} of ${total}` : "0 of 0"}
-							</p>
-							<div className="flex items-center gap-2">
-								<button
-									type="button"
-									onClick={() => setPage(page - 1)}
-									disabled={page === 1 || isFetching}
-									className="p-2 rounded hover:bg-secondary-100 dark:hover:bg-secondary-600 disabled:opacity-50 disabled:cursor-not-allowed min-h-[44px] min-w-[44px] flex items-center justify-center"
-									title="Previous page"
-								>
-									<ChevronLeft className="h-4 w-4" />
-								</button>
-								<span className="text-sm text-secondary-700 dark:text-white whitespace-nowrap">
-									Page {page} of {totalPages}
-								</span>
-								<button
-									type="button"
-									onClick={() => setPage(page + 1)}
-									disabled={page >= totalPages || isFetching}
-									className="p-2 rounded hover:bg-secondary-100 dark:hover:bg-secondary-600 disabled:opacity-50 disabled:cursor-not-allowed min-h-[44px] min-w-[44px] flex items-center justify-center"
-									title="Next page"
-								>
-									<ChevronRight className="h-4 w-4" />
-								</button>
-							</div>
+					<AgentActivityTable
+						items={items}
+						onCancelReboot={
+							canReboot ? (item) => cancelMutation.mutate(item) : undefined
+						}
+						cancellingId={
+							cancelMutation.isPending ? cancelMutation.variables?.id : null
+						}
+					/>
+				)}
+
+				{showPager && (
+					<div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pt-3 border-t border-secondary-200 dark:border-secondary-600">
+						<p className="text-sm text-secondary-700 dark:text-white">
+							{items.length > 0
+								? `${start}-${end} of ${total}`
+								: `0 of ${total}`}
+						</p>
+						<div className="flex items-center gap-2">
+							<button
+								type="button"
+								onClick={() => setPage(page - 1)}
+								disabled={page === 1 || isFetching}
+								className="p-2 rounded hover:bg-secondary-100 dark:hover:bg-secondary-600 disabled:opacity-50 disabled:cursor-not-allowed min-h-[44px] min-w-[44px] flex items-center justify-center"
+								title="Previous page"
+							>
+								<ChevronLeft className="h-4 w-4" />
+							</button>
+							<span className="text-sm text-secondary-700 dark:text-white whitespace-nowrap">
+								Page {page} of {totalPages}
+							</span>
+							<button
+								type="button"
+								onClick={() => setPage(page + 1)}
+								disabled={page >= totalPages || isFetching}
+								className="p-2 rounded hover:bg-secondary-100 dark:hover:bg-secondary-600 disabled:opacity-50 disabled:cursor-not-allowed min-h-[44px] min-w-[44px] flex items-center justify-center"
+								title="Next page"
+							>
+								<ChevronRight className="h-4 w-4" />
+							</button>
 						</div>
-					</>
+					</div>
 				)}
 			</div>
 		</div>

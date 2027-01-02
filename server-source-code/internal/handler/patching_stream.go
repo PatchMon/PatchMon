@@ -2,22 +2,26 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/patchstream"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/go-chi/chi/v5"
 	"github.com/gorilla/websocket"
 )
 
 // patchStreamUpgrader is the WebSocket upgrader used for patch-run live streams.
-// CheckOrigin returns true because CORS enforcement is handled by the router
-// middleware before this handler is reached.
 var patchStreamUpgrader = websocket.Upgrader{
 	ReadBufferSize:  1024,
 	WriteBufferSize: 4096,
-	CheckOrigin:     func(r *http.Request) bool { return true },
+	CheckOrigin:     middleware.SameOrigin,
 }
 
 // patchStreamWriteTimeout bounds any single write to a connected browser so a
@@ -51,7 +55,12 @@ func (h *PatchingHandler) ServeRunStream(w http.ResponseWriter, r *http.Request)
 
 	// Tenant-scoped lookup. If the run doesn't exist in this tenant's DB we
 	// reject the upgrade instead of completing it.
-	run, err := h.patchRuns.GetByID(r.Context(), patchRunID)
+	place := placeForRun(w, r, h.patchRuns, patchRunID)
+	if place == nil {
+		return
+	}
+	defer place.done()
+	run, err := h.patchRuns.GetWithOutput(r.Context(), patchRunID)
 	if err != nil || run == nil {
 		http.Error(w, "Patch run not found", http.StatusNotFound)
 		return
@@ -68,6 +77,19 @@ func (h *PatchingHandler) ServeRunStream(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	defer func() { _ = conn.Close() }()
+
+	userID, _ := r.Context().Value(middleware.UserIDKey).(string)
+	remove := h.outputStreams.add(r.Context(), userID, requestSessionID(r), func(reason string) {
+		_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, reason), time.Now().Add(time.Second))
+		_ = conn.Close()
+	})
+	defer remove()
+	// The account may have changed between the session check and add.
+	if h.streamSessions != nil {
+		if st, err := h.streamSessions.GetAuthState(r.Context(), requestSessionID(r), userID); err != nil || st == nil {
+			return
+		}
+	}
 
 	// Close the connection as soon as the client goes away. We don't parse
 	// incoming frames (the client is read-only for live output today), but
@@ -94,13 +116,16 @@ func (h *PatchingHandler) ServeRunStream(w http.ResponseWriter, r *http.Request)
 		"shell_output":  run.ShellOutput,
 		"error_message": stringPtrValue(run.ErrorMessage),
 	}
-	if err := writeJSONWithDeadline(conn, snapshot); err != nil {
+	place.send(func() { err = writeJSONWithDeadline(conn, snapshot) })
+	if err != nil {
 		return
 	}
+	place.done()
 
 	// If the run is already in a terminal state when the client connects,
 	// there is nothing live to wait for; emit a synthetic done and return.
-	if isTerminalPatchStatus(run.Status) {
+	// A run that is stopping still sends output until its agent reports the end.
+	if isTerminalPatchStatus(run.Status) && !runStopping(run.Status, run.AgentEndPending, run.DryRun) {
 		_ = writeJSONWithDeadline(conn, map[string]any{
 			"type":         "done",
 			"patch_run_id": patchRunID,
@@ -173,7 +198,15 @@ func (h *PatchingHandler) StopRun(w http.ResponseWriter, r *http.Request) {
 	// query has a status guard, so a zero-row result means another path
 	// (sweeper, agent disconnect handler, late agent message) already
 	// terminated this run since we read it above.
-	rows, err := h.patchRuns.Cancel(r.Context(), patchRunID, "Cancelled by user")
+	reason := "Cancelled by user"
+	if key := middleware.GetApiToken(r.Context()); key != nil {
+		reason = "Stopped by API credential " + strconv.Quote(key.TokenName)
+	}
+	rows, err := h.patchRuns.Cancel(r.Context(), patchRunID, reason)
+	if errors.Is(err, clientscope.ErrAccessChanged) {
+		writeRunRequestError(w, accessChanged())
+		return
+	}
 	if err != nil {
 		h.log.Error("patching: failed to mark run cancelled", "patch_run_id", patchRunID, "error", err)
 		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to cancel run"})
@@ -184,8 +217,10 @@ func (h *PatchingHandler) StopRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	h.advanceRunSteps(r.Context(), hostFromRequest(r), run)
+
 	cancelledVia := "db_only"
-	if h.registry.IsConnected(host.ApiID) {
+	if agentConnectedHere(r.Context(), h.registry, host.ApiID) {
 		msg, mErr := json.Marshal(map[string]any{
 			"type":         "patch_run_stop",
 			"patch_run_id": patchRunID,
@@ -197,15 +232,15 @@ func (h *PatchingHandler) StopRun(w http.ResponseWriter, r *http.Request) {
 		} else {
 			// Serialised write with a bounded deadline that is reset automatically
 			// so we don't poison subsequent writers on this shared agent connection.
-			if sendErr := h.registry.SendMessageWithTimeout(host.ApiID, websocket.TextMessage, msg, patchStreamWriteTimeout); sendErr != nil {
-				h.log.Warn("patching: failed to send patch_run_stop to agent (cancel still applied DB-side)", "api_id", host.ApiID, "patch_run_id", patchRunID, "error", sendErr)
+			if sendErr := h.registry.SendMessageScopedWithTimeout(host.ApiID, hostctx.TenantHostKey(r.Context()), websocket.TextMessage, msg, patchStreamWriteTimeout); sendErr != nil {
+				h.log.Warn("patching: failed to send patch_run_stop to agent (cancel still applied DB-side)", "host_id", host.ID, "patch_run_id", patchRunID, "error", sendErr)
 			} else {
 				cancelledVia = "agent_signal"
-				h.log.Info("patching: patch_run_stop sent", "patch_run_id", patchRunID, "api_id", host.ApiID)
+				h.log.Info("patching: patch_run_stop sent", "patch_run_id", patchRunID, "host_id", host.ID)
 			}
 		}
 	} else {
-		h.log.Info("patching: cancel applied DB-only, agent not connected", "patch_run_id", patchRunID, "api_id", host.ApiID)
+		h.log.Info("patching: cancel applied DB-only, agent not connected", "patch_run_id", patchRunID, "host_id", host.ID)
 	}
 
 	JSON(w, http.StatusOK, map[string]any{"ok": true, "cancelled_via": cancelledVia})
@@ -221,7 +256,7 @@ func writeJSONWithDeadline(conn *websocket.Conn, v any) error {
 // isTerminalPatchStatus reports whether a run has already reached a final state.
 func isTerminalPatchStatus(status string) bool {
 	switch status {
-	case "completed", "failed", "cancelled", "timed_out", "agent_disconnected", "validated", "dry_run_completed":
+	case "completed", "failed", "cancelled", "timed_out", "agent_disconnected", "validated", "dry_run_completed", "declined", "approved":
 		return true
 	default:
 		return false
@@ -242,4 +277,11 @@ func stringPtrValue(s *string) string {
 func (h *PatchingHandler) SetStreamDependencies(hub *patchstream.Hub, registry *agentregistry.Registry) {
 	h.hub = hub
 	h.registry = registry
+}
+
+// WithOutputStreams lets a change to a user's account close the output streams they have open.
+func (h *PatchingHandler) WithOutputStreams(streams *TerminalConns, sessions *store.SessionsStore) *PatchingHandler {
+	h.outputStreams = streams
+	h.streamSessions = sessions
+	return h
 }

@@ -1,0 +1,7 @@
+{
+	"error": "cover_unknown",
+	"error_description": "The support cover cannot be read right now.",
+	"reason": null,
+	"fields": null,
+	"retry_after": 60
+}

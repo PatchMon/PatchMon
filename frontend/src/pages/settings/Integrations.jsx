@@ -14,12 +14,41 @@ import {
 	Trash2,
 	X,
 } from "lucide-react";
-import { useEffect, useId, useState } from "react";
-import { Link } from "react-router-dom";
+import { useId, useRef, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import LoadError from "../../components/LoadError";
+import PageHeader, {
+	HeaderActionButton,
+	HeaderTabs,
+} from "../../components/layout/PageHeader";
+import NoLicenceBadge from "../../components/licence/NoLicenceBadge";
+import ScopedCredentialFields, {
+	scopedCredentialProblem,
+} from "../../components/settings/ScopedCredentialFields";
+import ScopedCredentialSummary from "../../components/settings/ScopedCredentialSummary";
 import ModalPortal from "../../components/ui/ModalPortal";
+import Toggle from "../../components/ui/Toggle";
+import { useDialogFocus } from "../../components/ui/useDialogFocus";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useToast } from "../../contexts/ToastContext";
+import { MacOSProfileDownload } from "../../ee/macos/lazy";
+import MacLicenceNotice from "../../ee/macos/MacLicenceNotice";
+import { useMacLicenceGate } from "../../ee/macos/useMacLicenceGate";
+import { hostGroupsQuery } from "../../queries/pageQueries";
 import api, { dashboardAPI, formatDate, settingsAPI } from "../../utils/api";
+import {
+	canCreateHosts,
+	canPatchOrReboot,
+	orderedScopes,
+	readCatalogue,
+	widensLimit,
+} from "../../utils/apiScopes";
+import {
+	GETHOMEPAGE_MAPPINGS,
+	gethomepageConfig,
+} from "../../utils/gethomepage";
+import { failedToLoad } from "../../utils/loadErrors";
+import { toLocalInputValue } from "../../utils/localDateTime";
 
 // Checkmk CSV export: format per https://docs.checkmk.com/latest/en/hosts_setup.html#import
 const CHECKMK_CSV_DELIMITER = ";";
@@ -146,20 +175,66 @@ function CheckmkExportButton({ include_additional_fields }) {
 	);
 }
 
+const INTEGRATION_TABS = [
+	{ id: "proxmox", label: "Proxmox" },
+	{ id: "auto-enrollment-direct", label: "Auto-enrolment (direct)" },
+	{ id: "scoped-credentials", label: "Scoped credentials" },
+	{ id: "gethomepage", label: "GetHomepage" },
+	{ id: "docker", label: "Docker" },
+	{ id: "checkmk", label: "Checkmk" },
+];
+
+const NEW_CREDENTIAL_LABELS = {
+	proxmox: "New Token",
+	"auto-enrollment-direct": "New Token",
+	"scoped-credentials": "New Credential",
+	gethomepage: "New API Key",
+};
+
+const EMPTY_FORM = {
+	token_name: "",
+	max_hosts_per_day: 100,
+	default_host_group_id: "",
+	allowed_ip_ranges: "",
+	expires_at: "",
+	scopes: {},
+	limit_to_groups: null,
+	allowed_host_group_ids: [],
+	limit_error: "",
+};
+
+const WAITING_JOBS_WARNING =
+	"Runs and reboots this credential started and that are still waiting will be cancelled. Runs a second person approved go on.";
+
+const SaveProblem = ({ id, problem }) =>
+	problem ? (
+		<p
+			id={id}
+			role="status"
+			className="text-sm text-secondary-600 dark:text-secondary-300"
+		>
+			{problem}
+		</p>
+	) : null;
+
 const Integrations = () => {
 	const confirm = useConfirm();
 	const toast = useToast();
+	const macGate = useMacLicenceGate();
 	// Generate unique IDs for form elements
 	const token_name_id = useId();
 	const token_key_id = useId();
 	const token_secret_id = useId();
 	const token_base64_id = useId();
 	const gethomepage_config_id = useId();
+	const save_problem_id = useId();
 
-	const [activeTab, setActiveTab] = useState("proxmox");
-	const [tokens, setTokens] = useState([]);
-	const [host_groups, setHostGroups] = useState([]);
-	const [loading, setLoading] = useState(true);
+	const [searchParams, setSearchParams] = useSearchParams();
+	const [activeTab, setActiveTab] = useState(() => {
+		const tab = searchParams.get("tab");
+		return INTEGRATION_TABS.some((t) => t.id === tab) ? tab : "proxmox";
+	});
+	const [macos_profile_token_id, setMacosProfileTokenId] = useState(null);
 	const [show_create_modal, setShowCreateModal] = useState(false);
 	const [show_edit_modal, setShowEditModal] = useState(false);
 	const [edit_token, setEditToken] = useState(null);
@@ -173,16 +248,7 @@ const Integrations = () => {
 	const _queryClient = useQueryClient();
 
 	// Form state
-	const [form_data, setFormData] = useState({
-		token_name: "",
-		max_hosts_per_day: 100,
-		default_host_group_id: "",
-		allowed_ip_ranges: "",
-		expires_at: "",
-		scopes: {
-			host: [],
-		},
-	});
+	const [form_data, setFormData] = useState(EMPTY_FORM);
 
 	const [copy_success, setCopySuccess] = useState({});
 	const [checkmk_additional_fields, setCheckmkAdditionalFields] =
@@ -196,25 +262,15 @@ const Integrations = () => {
 
 	const handleTabChange = (tabName) => {
 		setActiveTab(tabName);
-	};
-
-	const toggle_scope_action = (resource, action) => {
-		setFormData((prev) => {
-			const current_scopes = prev.scopes || { [resource]: [] };
-			const resource_scopes = current_scopes[resource] || [];
-
-			const updated_scopes = resource_scopes.includes(action)
-				? resource_scopes.filter((a) => a !== action)
-				: [...resource_scopes, action];
-
-			return {
-				...prev,
-				scopes: {
-					...current_scopes,
-					[resource]: updated_scopes,
-				},
-			};
-		});
+		setSearchParams(
+			(prev) => {
+				const next = new URLSearchParams(prev);
+				if (tabName === "proxmox") next.delete("tab");
+				else next.set("tab", tabName);
+				return next;
+			},
+			{ replace: true },
+		);
 	};
 
 	const { data: settings } = useQuery({
@@ -229,36 +285,74 @@ const Integrations = () => {
 
 	const server_url = serverUrlData?.server_url || window.location.origin;
 	const curl_flags = settings?.ignore_ssl_self_signed ? "-sk" : "-s";
+	const gethomepage_config =
+		new_token &&
+		gethomepageConfig(
+			server_url,
+			btoa(`${new_token.token_key}:${new_token.token_secret}`),
+		);
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: Only run on mount
-	useEffect(() => {
-		load_tokens();
-		load_host_groups();
-	}, []);
-
-	const load_tokens = async () => {
-		try {
-			setLoading(true);
-			const response = await api.get("/auto-enrollment/tokens");
-			setTokens(response.data);
-		} catch (error) {
-			console.error("Failed to load tokens:", error);
-		} finally {
-			setLoading(false);
-		}
-	};
-
-	const load_host_groups = async () => {
-		try {
-			const response = await api.get("/host-groups");
-			setHostGroups(response.data);
-		} catch (error) {
-			console.error("Failed to load host groups:", error);
-		}
-	};
+	const tokensQuery = useQuery({
+		queryKey: ["auto-enrollment-tokens"],
+		queryFn: () => api.get("/auto-enrollment/tokens").then((res) => res.data),
+		staleTime: 0,
+	});
+	const tokens = tokensQuery.data ?? [];
+	const loading = tokensQuery.isLoading;
+	const load_tokens = () => tokensQuery.refetch();
+	const groupsQuery = useQuery({
+		queryKey: hostGroupsQuery.queryKey,
+		queryFn: () => api.get("/host-groups").then((res) => res.data ?? []),
+		refetchOnMount: "always",
+	});
+	const host_groups = groupsQuery.data ?? [];
+	const catalogueQuery = useQuery({
+		queryKey: ["api-credential-scopes"],
+		queryFn: () =>
+			api.get("/auto-enrollment/scopes").then((res) => readCatalogue(res.data)),
+		enabled: activeTab === "scoped-credentials",
+		refetchOnMount: "always",
+	});
+	const save_problem =
+		activeTab === "scoped-credentials"
+			? scopedCredentialProblem({
+					catalogueQuery,
+					scopes: form_data.scopes,
+					limited: form_data.limit_to_groups,
+					groupIds: form_data.allowed_host_group_ids,
+					requireScope: show_create_modal,
+				})
+			: null;
+	const scoped_fields = (stored) => (
+		<ScopedCredentialFields
+			catalogueQuery={catalogueQuery}
+			groupsQuery={groupsQuery}
+			scopes={form_data.scopes}
+			storedScopes={stored?.scopes}
+			storedGroupIds={stored?.allowed_host_group_ids}
+			limited={form_data.limit_to_groups}
+			groupIds={form_data.allowed_host_group_ids}
+			maxHostsPerDay={form_data.max_hosts_per_day}
+			limitError={form_data.limit_error}
+			onChange={(change) =>
+				setFormData((prev) => ({ ...prev, ...change, limit_error: "" }))
+			}
+			required={show_create_modal}
+		/>
+	);
+	const scoped_payload = (stored) => ({
+		max_hosts_per_day: canCreateHosts(form_data.scopes)
+			? Number.parseInt(form_data.max_hosts_per_day, 10)
+			: stored?.max_hosts_per_day || EMPTY_FORM.max_hosts_per_day,
+		scopes: form_data.scopes,
+		...(form_data.limit_to_groups
+			? { allowed_host_group_ids: form_data.allowed_host_group_ids }
+			: { all_hosts: true }),
+	});
 
 	const create_token = async (e) => {
 		e.preventDefault();
+		if (save_problem) return;
 
 		try {
 			// Determine integration type based on active tab
@@ -289,31 +383,23 @@ const Integrations = () => {
 				data.default_host_group_id = form_data.default_host_group_id;
 			}
 			if (form_data.expires_at) {
-				data.expires_at = form_data.expires_at;
+				data.expires_at = new Date(form_data.expires_at).toISOString();
 			}
 
-			// Add scopes for API credentials
-			if (integration_type === "api" && form_data.scopes) {
-				data.scopes = form_data.scopes;
-			}
+			if (integration_type === "api") Object.assign(data, scoped_payload());
 
 			const response = await api.post("/auto-enrollment/tokens", data);
-			setNewToken(response.data.token);
+			setNewToken({
+				...response.data.token,
+				allowed_ip_ranges: data.allowed_ip_ranges,
+				allowed_host_group_ids: data.allowed_host_group_ids ?? [],
+			});
 			setShowCreateModal(false);
 			load_tokens();
 			// Keep usage_type so the success modal can use it
 
 			// Reset form
-			setFormData({
-				token_name: "",
-				max_hosts_per_day: 100,
-				default_host_group_id: "",
-				allowed_ip_ranges: "",
-				expires_at: "",
-				scopes: {
-					host: [],
-				},
-			});
+			setFormData(EMPTY_FORM);
 		} catch (error) {
 			console.error("Failed to create token:", error);
 			console.error("Server response:", error.response?.data);
@@ -324,10 +410,19 @@ const Integrations = () => {
 		}
 	};
 
+	const waiting_jobs_warning = (id) => {
+		const token = tokens.find((t) => t.id === id);
+		return token?.metadata?.integration_type === "api" &&
+			canPatchOrReboot(token.scopes)
+			? WAITING_JOBS_WARNING
+			: undefined;
+	};
+
 	const delete_token = async (id, name) => {
 		const confirmed = await confirm({
 			title: "Delete token",
 			message: `Are you sure you want to delete the token "${name}"?`,
+			warning: waiting_jobs_warning(id),
 			confirmLabel: "Delete token",
 		});
 		if (!confirmed) return;
@@ -335,14 +430,35 @@ const Integrations = () => {
 		try {
 			await api.delete(`/auto-enrollment/tokens/${id}`);
 			toast.success(`Token "${name}" deleted`);
-			load_tokens();
+			await load_tokens();
 		} catch (error) {
 			console.error("Failed to delete token:", error);
 			toast.error(error.response?.data?.error || "Failed to delete token");
 		}
 	};
 
+	const tokens_error = (
+		<LoadError
+			query={tokensQuery}
+			what="the tokens and API keys"
+			onDelete={({ id, name }) => delete_token(id, name)}
+		/>
+	);
+
 	const toggle_token_active = async (id, current_status) => {
+		const warning = current_status ? waiting_jobs_warning(id) : undefined;
+		if (warning) {
+			const name = tokens.find((t) => t.id === id).token_name;
+			const confirmed = await confirm({
+				title: "Disable credential",
+				subtitle: null,
+				message: `Are you sure you want to disable the credential "${name}"?`,
+				warning,
+				confirmLabel: "Disable credential",
+			});
+			if (!confirmed) return;
+		}
+
 		try {
 			await api.patch(`/auto-enrollment/tokens/${id}`, {
 				is_active: !current_status,
@@ -354,6 +470,9 @@ const Integrations = () => {
 		}
 	};
 
+	const expiry_input = (token) =>
+		token.expires_at ? toLocalInputValue(new Date(token.expires_at)) : "";
+
 	const open_edit_modal = (token) => {
 		setEditToken(token);
 		setFormData({
@@ -361,16 +480,17 @@ const Integrations = () => {
 			max_hosts_per_day: token.max_hosts_per_day || 100,
 			default_host_group_id: token.default_host_group_id || "",
 			allowed_ip_ranges: token.allowed_ip_ranges?.join(", ") || "",
-			expires_at: token.expires_at
-				? new Date(token.expires_at).toISOString().slice(0, 16)
-				: "",
-			scopes: token.scopes || { host: [] },
+			expires_at: expiry_input(token),
+			scopes: token.scopes || {},
+			limit_to_groups: token.allowed_host_group_ids?.length > 0,
+			allowed_host_group_ids: token.allowed_host_group_ids || [],
 		});
 		setShowEditModal(true);
 	};
 
 	const update_token = async (e) => {
 		e.preventDefault();
+		if (save_problem) return;
 
 		try {
 			const data = {
@@ -379,27 +499,17 @@ const Integrations = () => {
 				allowed_ip_ranges: form_data.allowed_ip_ranges
 					? form_data.allowed_ip_ranges.split(",").map((ip) => ip.trim())
 					: [],
+				default_host_group_id: form_data.default_host_group_id,
 			};
 
-			// Add default host group if provided
-			if (form_data.default_host_group_id) {
-				data.default_host_group_id = form_data.default_host_group_id;
-			} else {
-				data.default_host_group_id = null;
+			if (form_data.expires_at !== expiry_input(edit_token)) {
+				data.expires_at = form_data.expires_at
+					? new Date(form_data.expires_at).toISOString()
+					: "";
 			}
 
-			// Add expiration if provided
-			if (form_data.expires_at) {
-				data.expires_at = form_data.expires_at;
-			}
-
-			// Add scopes for API credentials
-			if (
-				edit_token?.metadata?.integration_type === "api" &&
-				form_data.scopes
-			) {
-				data.scopes = form_data.scopes;
-			}
+			if (edit_token?.metadata?.integration_type === "api")
+				Object.assign(data, scoped_payload(edit_token));
 
 			await api.patch(`/auto-enrollment/tokens/${edit_token.id}`, data);
 			setShowEditModal(false);
@@ -407,21 +517,23 @@ const Integrations = () => {
 			load_tokens();
 
 			// Reset form
-			setFormData({
-				token_name: "",
-				max_hosts_per_day: 100,
-				default_host_group_id: "",
-				allowed_ip_ranges: "",
-				expires_at: "",
-				scopes: {
-					host: [],
-				},
-			});
+			setFormData(EMPTY_FORM);
 		} catch (error) {
 			console.error("Failed to update token:", error);
 			const error_message = error.response?.data?.errors
 				? error.response.data.errors.map((e) => e.msg).join(", ")
 				: error.response?.data?.error || "Failed to update token";
+			if (
+				error.response?.status === 403 &&
+				edit_token?.metadata?.integration_type === "api" &&
+				widensLimit(
+					edit_token.allowed_host_group_ids,
+					scoped_payload(edit_token).allowed_host_group_ids ?? [],
+				)
+			) {
+				setFormData((prev) => ({ ...prev, limit_error: error_message }));
+				return;
+			}
 			toast.error(error_message);
 		}
 	};
@@ -471,186 +583,64 @@ const Integrations = () => {
 		}
 	};
 
+	const closeCreateModal = () => {
+		setShowCreateModal(false);
+		setUsageType("proxmox-lxc");
+		setSelectedScriptType("proxmox-lxc");
+	};
+	const closeNewTokenModal = () => {
+		setNewToken(null);
+		setShowSecret(false);
+		setSelectedScriptType("proxmox-lxc");
+	};
+	const closeEditModal = () => {
+		setShowEditModal(false);
+		setEditToken(null);
+		setFormData(EMPTY_FORM);
+	};
+	const createPanelRef = useRef(null);
+	const newTokenPanelRef = useRef(null);
+	const editPanelRef = useRef(null);
+	useDialogFocus(createPanelRef, {
+		isOpen: show_create_modal,
+		onClose: closeCreateModal,
+	});
+	useDialogFocus(newTokenPanelRef, {
+		isOpen: Boolean(new_token),
+		onClose: closeNewTokenModal,
+	});
+	useDialogFocus(editPanelRef, {
+		isOpen: Boolean(show_edit_modal && edit_token),
+		onClose: closeEditModal,
+	});
+
 	return (
 		<div className="space-y-6">
-			{/* Header */}
+			<PageHeader
+				tabs={
+					<HeaderTabs
+						tabs={INTEGRATION_TABS}
+						active={activeTab}
+						onChange={handleTabChange}
+						label="Integration sections"
+					/>
+				}
+				actions={
+					NEW_CREDENTIAL_LABELS[activeTab] ? (
+						<HeaderActionButton
+							icon={Plus}
+							label={NEW_CREDENTIAL_LABELS[activeTab]}
+							onClick={() => setShowCreateModal(true)}
+							primary
+						/>
+					) : null
+				}
+			/>
 			<div>
-				<h1 className="text-xl md:text-2xl font-bold text-secondary-900 dark:text-white">
-					API integrations
-				</h1>
-				<p className="mt-1 text-xs md:text-sm text-secondary-600 dark:text-white">
-					Manage auto-enrollment tokens for Proxmox and other integrations
-				</p>
-			</div>
-
-			{/* Tabs Navigation */}
-			<div className="bg-white dark:bg-secondary-800 border border-secondary-200 dark:border-secondary-600 rounded-lg overflow-hidden">
-				{/* Mobile Button Navigation */}
-				<div className="md:hidden space-y-2 p-4">
-					<button
-						type="button"
-						onClick={() => handleTabChange("proxmox")}
-						className={`w-full flex items-center justify-between px-4 py-3 rounded-md font-medium text-sm transition-colors ${
-							activeTab === "proxmox"
-								? "bg-primary-50 dark:bg-primary-900/20 text-primary-600 dark:text-primary-400 border border-primary-200 dark:border-primary-800"
-								: "bg-secondary-50 dark:bg-secondary-700 text-secondary-700 dark:text-white border border-secondary-200 dark:border-secondary-600 hover:bg-secondary-100 dark:hover:bg-secondary-600"
-						}`}
-					>
-						<span>Proxmox</span>
-						{activeTab === "proxmox" && (
-							<CheckCircle className="h-5 w-5 text-primary-600 dark:text-primary-400" />
-						)}
-					</button>
-					<button
-						type="button"
-						onClick={() => handleTabChange("auto-enrollment-direct")}
-						className={`w-full flex items-center justify-between px-4 py-3 rounded-md font-medium text-sm transition-colors ${
-							activeTab === "auto-enrollment-direct"
-								? "bg-primary-50 dark:bg-primary-900/20 text-primary-600 dark:text-primary-400 border border-primary-200 dark:border-primary-800"
-								: "bg-secondary-50 dark:bg-secondary-700 text-secondary-700 dark:text-white border border-secondary-200 dark:border-secondary-600 hover:bg-secondary-100 dark:hover:bg-secondary-600"
-						}`}
-					>
-						<span>Auto-Enrollment (Direct)</span>
-						{activeTab === "auto-enrollment-direct" && (
-							<CheckCircle className="h-5 w-5 text-primary-600 dark:text-primary-400" />
-						)}
-					</button>
-					<button
-						type="button"
-						onClick={() => handleTabChange("scoped-credentials")}
-						className={`w-full flex items-center justify-between px-4 py-3 rounded-md font-medium text-sm transition-colors ${
-							activeTab === "scoped-credentials"
-								? "bg-primary-50 dark:bg-primary-900/20 text-primary-600 dark:text-primary-400 border border-primary-200 dark:border-primary-800"
-								: "bg-secondary-50 dark:bg-secondary-700 text-secondary-700 dark:text-white border border-secondary-200 dark:border-secondary-600 hover:bg-secondary-100 dark:hover:bg-secondary-600"
-						}`}
-					>
-						<span>Scoped Credentials</span>
-						{activeTab === "scoped-credentials" && (
-							<CheckCircle className="h-5 w-5 text-primary-600 dark:text-primary-400" />
-						)}
-					</button>
-					<button
-						type="button"
-						onClick={() => handleTabChange("gethomepage")}
-						className={`w-full flex items-center justify-between px-4 py-3 rounded-md font-medium text-sm transition-colors ${
-							activeTab === "gethomepage"
-								? "bg-primary-50 dark:bg-primary-900/20 text-primary-600 dark:text-primary-400 border border-primary-200 dark:border-primary-800"
-								: "bg-secondary-50 dark:bg-secondary-700 text-secondary-700 dark:text-white border border-secondary-200 dark:border-secondary-600 hover:bg-secondary-100 dark:hover:bg-secondary-600"
-						}`}
-					>
-						<span>GetHomepage</span>
-						{activeTab === "gethomepage" && (
-							<CheckCircle className="h-5 w-5 text-primary-600 dark:text-primary-400" />
-						)}
-					</button>
-					<button
-						type="button"
-						onClick={() => handleTabChange("docker")}
-						className={`w-full flex items-center justify-between px-4 py-3 rounded-md font-medium text-sm transition-colors ${
-							activeTab === "docker"
-								? "bg-primary-50 dark:bg-primary-900/20 text-primary-600 dark:text-primary-400 border border-primary-200 dark:border-primary-800"
-								: "bg-secondary-50 dark:bg-secondary-700 text-secondary-700 dark:text-white border border-secondary-200 dark:border-secondary-600 hover:bg-secondary-100 dark:hover:bg-secondary-600"
-						}`}
-					>
-						<span>Docker</span>
-						{activeTab === "docker" && (
-							<CheckCircle className="h-5 w-5 text-primary-600 dark:text-primary-400" />
-						)}
-					</button>
-					<button
-						type="button"
-						onClick={() => handleTabChange("checkmk")}
-						className={`w-full flex items-center justify-between px-4 py-3 rounded-md font-medium text-sm transition-colors ${
-							activeTab === "checkmk"
-								? "bg-primary-50 dark:bg-primary-900/20 text-primary-600 dark:text-primary-400 border border-primary-200 dark:border-primary-800"
-								: "bg-secondary-50 dark:bg-secondary-700 text-secondary-700 dark:text-white border border-secondary-200 dark:border-secondary-600 hover:bg-secondary-100 dark:hover:bg-secondary-600"
-						}`}
-					>
-						<span>Checkmk</span>
-						{activeTab === "checkmk" && (
-							<CheckCircle className="h-5 w-5 text-primary-600 dark:text-primary-400" />
-						)}
-					</button>
-				</div>
-
-				{/* Desktop Tab Navigation */}
-				<div className="hidden md:block border-b border-secondary-200 dark:border-secondary-600">
-					<div className="flex">
-						<button
-							type="button"
-							onClick={() => handleTabChange("proxmox")}
-							className={`px-6 py-3 text-sm font-medium ${
-								activeTab === "proxmox"
-									? "text-primary-600 dark:text-primary-400 border-b-2 border-primary-500 bg-primary-50 dark:bg-primary-900/20"
-									: "text-secondary-500 dark:text-white hover:text-secondary-700 dark:hover:text-secondary-300 hover:bg-secondary-50 dark:hover:bg-secondary-700/50"
-							}`}
-						>
-							Proxmox
-						</button>
-						<button
-							type="button"
-							onClick={() => handleTabChange("auto-enrollment-direct")}
-							className={`px-6 py-3 text-sm font-medium ${
-								activeTab === "auto-enrollment-direct"
-									? "text-primary-600 dark:text-primary-400 border-b-2 border-primary-500 bg-primary-50 dark:bg-primary-900/20"
-									: "text-secondary-500 dark:text-white hover:text-secondary-700 dark:hover:text-secondary-300 hover:bg-secondary-50 dark:hover:bg-secondary-700/50"
-							}`}
-						>
-							Auto-Enrollment (Direct)
-						</button>
-						<button
-							type="button"
-							onClick={() => handleTabChange("scoped-credentials")}
-							className={`px-6 py-3 text-sm font-medium ${
-								activeTab === "scoped-credentials"
-									? "text-primary-600 dark:text-primary-400 border-b-2 border-primary-500 bg-primary-50 dark:bg-primary-900/20"
-									: "text-secondary-500 dark:text-white hover:text-secondary-700 dark:hover:text-secondary-300 hover:bg-secondary-50 dark:hover:bg-secondary-700/50"
-							}`}
-						>
-							Scoped Credentials
-						</button>
-						<button
-							type="button"
-							onClick={() => handleTabChange("gethomepage")}
-							className={`px-6 py-3 text-sm font-medium ${
-								activeTab === "gethomepage"
-									? "text-primary-600 dark:text-primary-400 border-b-2 border-primary-500 bg-primary-50 dark:bg-primary-900/20"
-									: "text-secondary-500 dark:text-white hover:text-secondary-700 dark:hover:text-secondary-300 hover:bg-secondary-50 dark:hover:bg-secondary-700/50"
-							}`}
-						>
-							GetHomepage
-						</button>
-						<button
-							type="button"
-							onClick={() => handleTabChange("docker")}
-							className={`px-6 py-3 text-sm font-medium ${
-								activeTab === "docker"
-									? "text-primary-600 dark:text-primary-400 border-b-2 border-primary-500 bg-primary-50 dark:bg-primary-900/20"
-									: "text-secondary-500 dark:text-white hover:text-secondary-700 dark:hover:text-secondary-300 hover:bg-secondary-50 dark:hover:bg-secondary-700/50"
-							}`}
-						>
-							Docker
-						</button>
-						<button
-							type="button"
-							onClick={() => handleTabChange("checkmk")}
-							className={`px-6 py-3 text-sm font-medium ${
-								activeTab === "checkmk"
-									? "text-primary-600 dark:text-primary-400 border-b-2 border-primary-500 bg-primary-50 dark:bg-primary-900/20"
-									: "text-secondary-500 dark:text-white hover:text-secondary-700 dark:hover:text-secondary-300 hover:bg-secondary-50 dark:hover:bg-secondary-700/50"
-							}`}
-						>
-							Checkmk
-						</button>
-					</div>
-				</div>
-
-				{/* Tab Content */}
-				<div className="p-4 md:p-6">
+				<div>
 					{/* Proxmox Tab */}
 					{activeTab === "proxmox" && (
 						<div className="space-y-6">
-							{/* Header with New Token Button */}
 							<div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
 								<div className="flex items-center gap-3 flex-1 min-w-0">
 									<div className="w-10 h-10 bg-primary-100 dark:bg-primary-900 rounded-lg flex items-center justify-center flex-shrink-0">
@@ -665,18 +655,11 @@ const Integrations = () => {
 										</p>
 									</div>
 								</div>
-								<button
-									type="button"
-									onClick={() => setShowCreateModal(true)}
-									className="btn-primary flex items-center gap-2 w-full sm:w-auto justify-center sm:justify-start"
-								>
-									<Plus className="h-4 w-4" />
-									New Token
-								</button>
 							</div>
 
 							{/* Token List */}
-							{loading ? (
+							{tokens_error}
+							{failedToLoad(tokensQuery) ? null : loading ? (
 								<div className="text-center py-8">
 									<div className="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-primary-600" />
 								</div>
@@ -702,8 +685,8 @@ const Integrations = () => {
 												key={token.id}
 												className="border border-secondary-200 dark:border-secondary-600 rounded-lg p-4 hover:border-primary-300 dark:hover:border-primary-700 transition-colors"
 											>
-												<div className="flex justify-between items-start">
-													<div className="flex-1">
+												<div className="flex flex-col sm:flex-row justify-between items-start gap-3">
+													<div className="flex-1 min-w-0 w-full">
 														<div className="flex items-center gap-2 flex-wrap">
 															<h4 className="font-medium text-secondary-900 dark:text-white">
 																{token.token_name}
@@ -730,7 +713,7 @@ const Integrations = () => {
 														</div>
 														<div className="mt-2 space-y-1 text-sm text-secondary-600 dark:text-white">
 															<div className="flex items-center gap-2">
-																<span className="font-mono text-xs bg-secondary-100 dark:bg-secondary-700 px-2 py-1 rounded">
+																<span className="min-w-0 break-all font-mono text-xs bg-secondary-100 dark:bg-secondary-700 px-2 py-1 rounded">
 																	{token.token_key}
 																</span>
 																<button
@@ -777,7 +760,10 @@ const Integrations = () => {
 																token.scopes && (
 																	<p>
 																		Scopes:{" "}
-																		{Object.entries(token.scopes)
+																		{orderedScopes(
+																			token.scopes,
+																			catalogueQuery.data,
+																		)
 																			.map(
 																				([resource, actions]) =>
 																					`${resource}: ${Array.isArray(actions) ? actions.join(", ") : actions}`,
@@ -813,7 +799,7 @@ const Integrations = () => {
 														<button
 															type="button"
 															onClick={() => open_edit_modal(token)}
-															className="px-3 py-1 text-xs md:text-sm rounded bg-blue-100 text-blue-700 hover:bg-blue-200 dark:bg-blue-900 dark:text-blue-300 dark:hover:bg-blue-800"
+															className="px-3 py-1 min-h-[44px] md:min-h-0 text-xs md:text-sm rounded bg-blue-100 text-blue-700 hover:bg-blue-200 dark:bg-blue-900 dark:text-blue-300 dark:hover:bg-blue-800"
 														>
 															Edit
 														</button>
@@ -822,7 +808,7 @@ const Integrations = () => {
 															onClick={() =>
 																toggle_token_active(token.id, token.is_active)
 															}
-															className={`px-3 py-1 text-xs md:text-sm rounded ${
+															className={`px-3 py-1 min-h-[44px] md:min-h-0 text-xs md:text-sm rounded ${
 																token.is_active
 																	? "bg-secondary-100 text-secondary-700 hover:bg-secondary-200 dark:bg-secondary-700 dark:text-white"
 																	: "bg-green-100 text-green-700 hover:bg-green-200 dark:bg-green-900 dark:text-green-300"
@@ -835,7 +821,8 @@ const Integrations = () => {
 															onClick={() =>
 																delete_token(token.id, token.token_name)
 															}
-															className="text-red-600 hover:text-red-800 dark:text-red-400 p-2"
+															aria-label={`Delete ${token.token_name}`}
+															className="flex items-center justify-center min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 text-red-600 hover:text-red-800 dark:text-red-400 p-2"
 														>
 															<Trash2 className="h-4 w-4" />
 														</button>
@@ -866,7 +853,7 @@ const Integrations = () => {
 										href="https://patchmon.net/docs/patchmon-api-integrations-guide#proxmox-lxc-auto-enrollment-guide"
 										target="_blank"
 										rel="noopener noreferrer"
-										className="inline-flex items-center gap-2 px-3 py-2 bg-primary-600 hover:bg-primary-700 dark:bg-primary-500 dark:hover:bg-primary-600 text-white rounded-lg text-sm transition-colors"
+										className="btn-primary gap-2"
 									>
 										<BookOpen className="h-4 w-4" />
 										View Guide
@@ -879,7 +866,6 @@ const Integrations = () => {
 					{/* Auto-Enrollment (Direct) Tab */}
 					{activeTab === "auto-enrollment-direct" && (
 						<div className="space-y-6">
-							{/* Header with New Token Button */}
 							<div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
 								<div className="flex items-center gap-3 flex-1 min-w-0">
 									<div className="w-10 h-10 bg-primary-100 dark:bg-primary-900 rounded-lg flex items-center justify-center flex-shrink-0">
@@ -894,18 +880,11 @@ const Integrations = () => {
 										</p>
 									</div>
 								</div>
-								<button
-									type="button"
-									onClick={() => setShowCreateModal(true)}
-									className="btn-primary flex items-center gap-2 w-full sm:w-auto justify-center sm:justify-start"
-								>
-									<Plus className="h-4 w-4" />
-									New Token
-								</button>
 							</div>
 
 							{/* Token List */}
-							{loading ? (
+							{tokens_error}
+							{failedToLoad(tokensQuery) ? null : loading ? (
 								<div className="text-center py-8">
 									<div className="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-primary-600" />
 								</div>
@@ -930,8 +909,8 @@ const Integrations = () => {
 												key={token.id}
 												className="border border-secondary-200 dark:border-secondary-600 rounded-lg p-4 hover:border-primary-300 dark:hover:border-primary-700 transition-colors"
 											>
-												<div className="flex justify-between items-start">
-													<div className="flex-1">
+												<div className="flex flex-col sm:flex-row justify-between items-start gap-3">
+													<div className="flex-1 min-w-0 w-full">
 														<div className="flex items-center gap-2 flex-wrap">
 															<h4 className="font-medium text-secondary-900 dark:text-white">
 																{token.token_name}
@@ -951,7 +930,7 @@ const Integrations = () => {
 														</div>
 														<div className="mt-2 space-y-1 text-sm text-secondary-600 dark:text-white">
 															<div className="flex items-center gap-2">
-																<span className="font-mono text-xs bg-secondary-100 dark:bg-secondary-700 px-2 py-1 rounded">
+																<span className="min-w-0 break-all font-mono text-xs bg-secondary-100 dark:bg-secondary-700 px-2 py-1 rounded">
 																	{token.token_key}
 																</span>
 																<button
@@ -1022,7 +1001,7 @@ const Integrations = () => {
 														<button
 															type="button"
 															onClick={() => open_edit_modal(token)}
-															className="px-3 py-1 text-xs md:text-sm rounded bg-blue-100 text-blue-700 hover:bg-blue-200 dark:bg-blue-900 dark:text-blue-300 dark:hover:bg-blue-800"
+															className="px-3 py-1 min-h-[44px] md:min-h-0 text-xs md:text-sm rounded bg-blue-100 text-blue-700 hover:bg-blue-200 dark:bg-blue-900 dark:text-blue-300 dark:hover:bg-blue-800"
 														>
 															Edit
 														</button>
@@ -1031,7 +1010,7 @@ const Integrations = () => {
 															onClick={() =>
 																toggle_token_active(token.id, token.is_active)
 															}
-															className={`px-3 py-1 text-xs md:text-sm rounded ${
+															className={`px-3 py-1 min-h-[44px] md:min-h-0 text-xs md:text-sm rounded ${
 																token.is_active
 																	? "bg-secondary-100 text-secondary-700 hover:bg-secondary-200 dark:bg-secondary-700 dark:text-white"
 																	: "bg-green-100 text-green-700 hover:bg-green-200 dark:bg-green-900 dark:text-green-300"
@@ -1041,15 +1020,55 @@ const Integrations = () => {
 														</button>
 														<button
 															type="button"
+															onClick={() => {
+																if (macGate.locked) {
+																	macGate.redirect();
+																	return;
+																}
+																setMacosProfileTokenId(
+																	macos_profile_token_id === token.id
+																		? null
+																		: token.id,
+																);
+															}}
+															aria-expanded={
+																macGate.locked
+																	? undefined
+																	: macos_profile_token_id === token.id
+															}
+															className="inline-flex items-center gap-2 px-3 py-1 min-h-[44px] md:min-h-0 text-xs md:text-sm rounded bg-secondary-100 text-secondary-700 hover:bg-secondary-200 dark:bg-secondary-700 dark:text-white"
+														>
+															macOS profile
+															{macGate.locked && <NoLicenceBadge />}
+														</button>
+														<button
+															type="button"
 															onClick={() =>
 																delete_token(token.id, token.token_name)
 															}
-															className="text-red-600 hover:text-red-800 dark:text-red-400 p-2"
+															aria-label={`Delete ${token.token_name}`}
+															className="flex items-center justify-center min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 text-red-600 hover:text-red-800 dark:text-red-400 p-2"
 														>
 															<Trash2 className="h-4 w-4" />
 														</button>
 													</div>
 												</div>
+												{!macGate.locked &&
+													macos_profile_token_id === token.id && (
+														<div className="mt-4 pt-4 border-t border-secondary-200 dark:border-secondary-600">
+															<div className="flex items-center gap-2 mb-2">
+																<h5 className="text-sm font-medium text-secondary-900 dark:text-white">
+																	macOS configuration profile
+																</h5>
+															</div>
+															<MacOSProfileDownload
+																tokenId={token.id}
+																tokenName={token.token_name}
+																restrictions={token}
+																onEditToken={() => open_edit_modal(token)}
+															/>
+														</div>
+													)}
 											</div>
 										))}
 								</div>
@@ -1075,7 +1094,7 @@ const Integrations = () => {
 										href="https://patchmon.net/docs/patchmon-api-integrations-guide#auto-enrolment-api-docs"
 										target="_blank"
 										rel="noopener noreferrer"
-										className="inline-flex items-center gap-2 px-3 py-2 bg-primary-600 hover:bg-primary-700 dark:bg-primary-500 dark:hover:bg-primary-600 text-white rounded-lg text-sm transition-colors"
+										className="btn-primary gap-2"
 									>
 										<BookOpen className="h-4 w-4" />
 										View Guide
@@ -1088,7 +1107,6 @@ const Integrations = () => {
 					{/* Scoped Credentials Tab */}
 					{activeTab === "scoped-credentials" && (
 						<div className="space-y-6">
-							{/* Header with New Token Button */}
 							<div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
 								<div className="flex items-center gap-3 flex-1 min-w-0">
 									<div className="w-10 h-10 bg-primary-100 dark:bg-primary-900 rounded-lg flex items-center justify-center flex-shrink-0">
@@ -1104,18 +1122,11 @@ const Integrations = () => {
 										</p>
 									</div>
 								</div>
-								<button
-									type="button"
-									onClick={() => setShowCreateModal(true)}
-									className="btn-primary flex items-center gap-2 w-full sm:w-auto justify-center sm:justify-start"
-								>
-									<Plus className="h-4 w-4" />
-									New Credential
-								</button>
 							</div>
 
 							{/* Token List */}
-							{loading ? (
+							{tokens_error}
+							{failedToLoad(tokensQuery) ? null : loading ? (
 								<div className="text-center py-8">
 									<div className="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-primary-600" />
 								</div>
@@ -1140,8 +1151,8 @@ const Integrations = () => {
 												key={token.id}
 												className="border border-secondary-200 dark:border-secondary-600 rounded-lg p-4 hover:border-primary-300 dark:hover:border-primary-700 transition-colors"
 											>
-												<div className="flex justify-between items-start">
-													<div className="flex-1">
+												<div className="flex flex-col sm:flex-row justify-between items-start gap-3">
+													<div className="flex-1 min-w-0 w-full">
 														<div className="flex items-center gap-2 flex-wrap">
 															<h4 className="font-medium text-secondary-900 dark:text-white">
 																{token.token_name}
@@ -1161,7 +1172,7 @@ const Integrations = () => {
 														</div>
 														<div className="mt-2 space-y-1 text-sm text-secondary-600 dark:text-white">
 															<div className="flex items-center gap-2">
-																<span className="font-mono text-xs bg-secondary-100 dark:bg-secondary-700 px-2 py-1 rounded">
+																<span className="min-w-0 break-all font-mono text-xs bg-secondary-100 dark:bg-secondary-700 px-2 py-1 rounded">
 																	{token.token_key}
 																</span>
 																<button
@@ -1172,7 +1183,8 @@ const Integrations = () => {
 																			`key-${token.id}`,
 																		)
 																	}
-																	className="text-primary-600 hover:text-primary-700 dark:text-primary-400"
+																	aria-label={`Copy the key of ${token.token_name}`}
+																	className="flex flex-shrink-0 items-center justify-center min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 text-primary-600 hover:text-primary-700 dark:text-primary-400"
 																>
 																	{copy_success[`key-${token.id}`] ? (
 																		<CheckCircle className="h-4 w-4" />
@@ -1181,18 +1193,12 @@ const Integrations = () => {
 																	)}
 																</button>
 															</div>
-															{token.metadata?.integration_type === "api" &&
-																token.scopes && (
-																	<p>
-																		Scopes:{" "}
-																		{Object.entries(token.scopes)
-																			.map(
-																				([resource, actions]) =>
-																					`${resource}: ${Array.isArray(actions) ? actions.join(", ") : actions}`,
-																			)
-																			.join(" | ")}
-																	</p>
-																)}
+															<ScopedCredentialSummary
+																scopes={token.scopes}
+																groupIds={token.allowed_host_group_ids}
+																catalogue={catalogueQuery.data}
+																groupsQuery={groupsQuery}
+															/>
 															{token.allowed_ip_ranges?.length > 0 && (
 																<p>
 																	Allowed IPs:{" "}
@@ -1221,7 +1227,7 @@ const Integrations = () => {
 														<button
 															type="button"
 															onClick={() => open_edit_modal(token)}
-															className="px-3 py-1 text-xs md:text-sm rounded bg-blue-100 text-blue-700 hover:bg-blue-200 dark:bg-blue-900 dark:text-blue-300 dark:hover:bg-blue-800"
+															className="px-3 py-1 min-h-[44px] md:min-h-0 text-xs md:text-sm rounded bg-blue-100 text-blue-700 hover:bg-blue-200 dark:bg-blue-900 dark:text-blue-300 dark:hover:bg-blue-800"
 														>
 															Edit
 														</button>
@@ -1230,7 +1236,7 @@ const Integrations = () => {
 															onClick={() =>
 																toggle_token_active(token.id, token.is_active)
 															}
-															className={`px-3 py-1 text-xs md:text-sm rounded ${
+															className={`px-3 py-1 min-h-[44px] md:min-h-0 text-xs md:text-sm rounded ${
 																token.is_active
 																	? "bg-secondary-100 text-secondary-700 hover:bg-secondary-200 dark:bg-secondary-700 dark:text-white"
 																	: "bg-green-100 text-green-700 hover:bg-green-200 dark:bg-green-900 dark:text-green-300"
@@ -1243,7 +1249,8 @@ const Integrations = () => {
 															onClick={() =>
 																delete_token(token.id, token.token_name)
 															}
-															className="text-red-600 hover:text-red-800 dark:text-red-400 p-2"
+															aria-label={`Delete ${token.token_name}`}
+															className="flex items-center justify-center min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 text-danger-600 hover:text-danger-800 dark:text-danger-400 p-2"
 														>
 															<Trash2 className="h-4 w-4" />
 														</button>
@@ -1275,7 +1282,7 @@ const Integrations = () => {
 											href="https://patchmon.net/docs/patchmon-api-integrations-guide#integration-api-documentation"
 											target="_blank"
 											rel="noopener noreferrer"
-											className="inline-flex items-center gap-2 px-3 py-2 bg-primary-600 hover:bg-primary-700 dark:bg-primary-500 dark:hover:bg-primary-600 text-white rounded-lg text-sm transition-colors"
+											className="btn-primary gap-2"
 										>
 											<BookOpen className="h-4 w-4" />
 											View Guide
@@ -1284,7 +1291,7 @@ const Integrations = () => {
 											href="/api/v1/api-docs"
 											target="_blank"
 											rel="noopener noreferrer"
-											className="inline-flex items-center gap-2 px-3 py-2 bg-secondary-600 hover:bg-secondary-700 dark:bg-secondary-500 dark:hover:bg-secondary-600 text-white rounded-lg text-sm transition-colors"
+											className="btn-secondary gap-2"
 										>
 											<BookOpen className="h-4 w-4" />
 											Swagger documentation
@@ -1298,7 +1305,6 @@ const Integrations = () => {
 					{/* GetHomepage Tab */}
 					{activeTab === "gethomepage" && (
 						<div className="space-y-6">
-							{/* Header with New API Key Button */}
 							<div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
 								<div className="flex items-center gap-3 flex-1 min-w-0">
 									<div className="w-10 h-10 bg-primary-100 dark:bg-primary-900 rounded-lg flex items-center justify-center flex-shrink-0">
@@ -1314,18 +1320,11 @@ const Integrations = () => {
 										</p>
 									</div>
 								</div>
-								<button
-									type="button"
-									onClick={() => setShowCreateModal(true)}
-									className="btn-primary flex items-center gap-2 w-full sm:w-auto justify-center sm:justify-start"
-								>
-									<Plus className="h-4 w-4" />
-									New API Key
-								</button>
 							</div>
 
 							{/* API Keys List */}
-							{loading ? (
+							{tokens_error}
+							{failedToLoad(tokensQuery) ? null : loading ? (
 								<div className="text-center py-8">
 									<div className="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-primary-600" />
 								</div>
@@ -1415,7 +1414,7 @@ const Integrations = () => {
 															onClick={() =>
 																toggle_token_active(token.id, token.is_active)
 															}
-															className={`px-3 py-1 text-xs md:text-sm rounded ${
+															className={`px-3 py-1 min-h-[44px] md:min-h-0 text-xs md:text-sm rounded ${
 																token.is_active
 																	? "bg-secondary-100 text-secondary-700 hover:bg-secondary-200 dark:bg-secondary-700 dark:text-white"
 																	: "bg-green-100 text-green-700 hover:bg-green-200 dark:bg-green-900 dark:text-green-300"
@@ -1428,7 +1427,8 @@ const Integrations = () => {
 															onClick={() =>
 																delete_token(token.id, token.token_name)
 															}
-															className="text-red-600 hover:text-red-800 dark:text-red-400 p-2"
+															aria-label={`Delete ${token.token_name}`}
+															className="flex items-center justify-center min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 text-red-600 hover:text-red-800 dark:text-red-400 p-2"
 														>
 															<Trash2 className="h-4 w-4" />
 														</button>
@@ -1449,19 +1449,21 @@ const Integrations = () => {
 										href="https://patchmon.net/docs/patchmon-api-integrations-guide#gethomepage-dashboard-card"
 										target="_blank"
 										rel="noopener noreferrer"
-										className="px-4 py-2 bg-primary-600 hover:bg-primary-700 dark:bg-primary-500 dark:hover:bg-primary-600 text-white rounded-lg flex items-center gap-2 transition-colors w-full sm:w-auto justify-center sm:justify-start"
+										className="btn-primary gap-2 w-full sm:w-auto"
 									>
 										<BookOpen className="h-4 w-4" />
 										Documentation
 									</a>
 								</div>
 								<ol className="list-decimal list-inside space-y-2 text-sm text-primary-800 dark:text-primary-300">
-									<li>Create a new API key using the button above</li>
+									<li>
+										Create a new API key using the button at the top right
+									</li>
 									<li>Copy the API key and secret from the success dialog</li>
 									<li>
 										Add the following widget configuration to your GetHomepage{" "}
 										<code className="bg-primary-100 dark:bg-primary-900/40 px-1 py-0.5 rounded text-xs">
-											services.yml
+											services.yaml
 										</code>{" "}
 										file:
 									</li>
@@ -1469,22 +1471,10 @@ const Integrations = () => {
 
 								<div className="mt-4 p-3 bg-primary-100 dark:bg-primary-900/40 rounded border border-primary-200 dark:border-primary-700">
 									<pre className="text-xs text-primary-800 dark:text-primary-300 whitespace-pre-wrap overflow-x-auto font-mono">
-										{`- PatchMon:
-    href: ${server_url}
-    description: PatchMon Statistics
-    icon: ${server_url}/assets/logo_square_default.svg
-    widget:
-      type: customapi
-      url: ${server_url}/api/v1/gethomepage/stats
-      headers:
-        Authorization: Basic BASE64_ENCODED_CREDENTIALS
-      mappings:
-       - field: total_hosts
-          label: Total Hosts
-       - field: hosts_needing_updates
-          label: Needs Updates
-       - field: security_updates
-          label: Security Updates`}
+										{gethomepageConfig(
+											server_url,
+											"BASE64_ENCODED_CREDENTIALS",
+										)}
 									</pre>
 								</div>
 
@@ -1493,7 +1483,7 @@ const Integrations = () => {
 										<strong>How to generate BASE64_ENCODED_CREDENTIALS:</strong>
 									</p>
 									<pre className="text-xs text-blue-800 dark:text-blue-300 font-mono bg-blue-100 dark:bg-blue-900/40 p-2 rounded overflow-x-auto">
-										{`echo -n "YOUR_API_KEY:YOUR_API_SECRET" | base64`}
+										{`echo -n "YOUR_API_KEY:YOUR_API_SECRET" | base64 | tr -d '\\n'`}
 									</pre>
 									<p className="text-xs text-blue-800 dark:text-blue-300 mt-2">
 										Replace YOUR_API_KEY and YOUR_API_SECRET with your actual
@@ -1506,43 +1496,21 @@ const Integrations = () => {
 										Additional Widget Examples
 									</h4>
 									<p className="text-xs text-blue-800 dark:text-blue-300 mb-2">
-										You can create multiple widgets to display different
-										statistics:
+										To show other statistics, replace the mappings of the widget
+										above:
 									</p>
-									<div className="space-y-2 text-xs text-blue-800 dark:text-blue-300 font-mono">
-										<div className="bg-blue-100 dark:bg-blue-900/40 p-2 rounded">
-											<strong>Security Updates Widget:</strong>
-											<br />
-											type: customapi
-											<br />
-											key: security_updates
-											<br />
-											value: hosts_with_security_updates
-											<br />
-											label: Security Updates
-										</div>
-										<div className="bg-blue-100 dark:bg-blue-900/40 p-2 rounded">
-											<strong>Up-to-Date Hosts Widget:</strong>
-											<br />
-											type: customapi
-											<br />
-											key: up_to_date_hosts
-											<br />
-											value: total_hosts
-											<br />
-											label: Up-to-Date Hosts
-										</div>
-										<div className="bg-blue-100 dark:bg-blue-900/40 p-2 rounded">
-											<strong>Recent Activity Widget:</strong>
-											<br />
-											type: customapi
-											<br />
-											key: recent_updates_24h
-											<br />
-											value: total_hosts
-											<br />
-											label: Updates (24h)
-										</div>
+									<div className="space-y-2 text-xs text-blue-800 dark:text-blue-300">
+										{GETHOMEPAGE_MAPPINGS.map(({ title, yaml }) => (
+											<div
+												key={title}
+												className="bg-blue-100 dark:bg-blue-900/40 p-2 rounded"
+											>
+												<strong>{title}</strong>
+												<pre className="mt-1 font-mono overflow-x-auto">
+													{yaml}
+												</pre>
+											</div>
+										))}
 									</div>
 								</div>
 							</div>
@@ -1724,34 +1692,13 @@ const Integrations = () => {
 										? "Full set of Checkmk import attributes (Host name, Alias, Monitored on site, IPv4, IPv6, SNMP community, Tag: Criticality, Tag: Networking Segment, Tag: Checkmk agent / API integrations, Tag: Piggyback, Tag: SNMP, Tag: IP address family). Empty columns can be filled in Checkmk or in the CSV before import."
 										: "Columns: hostname, IPv4 address, alias, and Checkmk agent tag (cmk-agent). Hostnames are limited to 240 characters per Checkmk."}
 								</p>
-								<div className="flex items-center gap-3 mb-4">
-									<button
-										id="checkmk-additional-fields"
-										type="button"
-										role="switch"
-										aria-checked={checkmk_additional_fields}
-										onClick={() => setCheckmkAdditionalFields((prev) => !prev)}
-										className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-md border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 dark:focus:ring-offset-secondary-900 ${
-											checkmk_additional_fields
-												? "bg-primary-600"
-												: "bg-secondary-200 dark:bg-secondary-600"
-										}`}
-									>
-										<span
-											className={`pointer-events-none inline-block h-5 w-5 transform rounded-md bg-white shadow ring-0 transition duration-200 ease-in-out ${
-												checkmk_additional_fields
-													? "translate-x-5"
-													: "translate-x-1"
-											}`}
-										/>
-									</button>
-									<label
-										htmlFor="checkmk-additional-fields"
-										className="text-sm font-medium text-secondary-700 dark:text-white cursor-pointer"
-									>
-										Add additional fields
-									</label>
-								</div>
+								<Toggle
+									id="checkmk-additional-fields"
+									checked={checkmk_additional_fields}
+									onChange={setCheckmkAdditionalFields}
+									label="Add additional fields"
+									className="mb-4 max-w-md"
+								/>
 								<p className="text-xs text-secondary-500 dark:text-white mb-4">
 									When enabled, the CSV includes all attributes from the Checkmk
 									import docs (section 6.1). PatchMon only fills hostname,
@@ -1771,10 +1718,19 @@ const Integrations = () => {
 			{show_create_modal && (
 				<ModalPortal>
 					<div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[120] p-4">
-						<div className="bg-white dark:bg-secondary-800 rounded-lg max-w-2xl w-full max-h-[90vh] overflow-y-auto">
+						<div
+							ref={createPanelRef}
+							role="dialog"
+							aria-modal="true"
+							aria-labelledby="integrations-create-token-title"
+							className="bg-white dark:bg-secondary-800 rounded-lg max-w-2xl w-full max-h-[90vh] overflow-y-auto"
+						>
 							<div className="p-4 md:p-6">
 								<div className="flex items-center justify-between mb-4">
-									<h2 className="text-lg md:text-xl font-bold text-secondary-900 dark:text-white">
+									<h2
+										id="integrations-create-token-title"
+										className="text-lg md:text-xl font-bold text-secondary-900 dark:text-white"
+									>
 										{activeTab === "gethomepage"
 											? "Create GetHomepage API Key"
 											: activeTab === "proxmox"
@@ -1787,12 +1743,9 @@ const Integrations = () => {
 									</h2>
 									<button
 										type="button"
-										onClick={() => {
-											setShowCreateModal(false);
-											setUsageType("proxmox-lxc");
-											setSelectedScriptType("proxmox-lxc");
-										}}
-										className="text-secondary-400 hover:text-secondary-600 dark:hover:text-secondary-200"
+										onClick={closeCreateModal}
+										aria-label="Close"
+										className="flex items-center justify-center min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 text-secondary-400 hover:text-secondary-600 dark:hover:text-secondary-200"
 									>
 										<X className="h-5 w-5 md:h-6 md:w-6" />
 									</button>
@@ -1878,61 +1831,16 @@ const Integrations = () => {
 												<p className="mt-1 text-xs text-secondary-500 dark:text-white">
 													Auto-enrolled hosts will be assigned to this group
 												</p>
+												<LoadError
+													query={groupsQuery}
+													what="the host groups"
+													compact
+												/>
 											</label>
 										</>
 									)}
 
-									{activeTab === "scoped-credentials" && (
-										<div className="block">
-											<span className="block text-sm font-medium text-secondary-700 dark:text-white mb-2">
-												Scopes *
-											</span>
-											<div className="border border-secondary-300 dark:border-secondary-600 rounded-md p-4 bg-secondary-50 dark:bg-secondary-900">
-												<div className="mb-3">
-													<p className="text-xs font-semibold text-secondary-700 dark:text-white mb-2">
-														Host Permissions
-													</p>
-													<div className="space-y-2">
-														{["get", "put", "patch", "update", "delete"].map(
-															(action) => (
-																<label
-																	key={action}
-																	className="flex items-center gap-2"
-																>
-																	<input
-																		type="checkbox"
-																		checked={
-																			form_data.scopes?.host?.includes(
-																				action,
-																			) || false
-																		}
-																		onChange={() =>
-																			toggle_scope_action("host", action)
-																		}
-																		className="rounded border-secondary-300 dark:border-secondary-600 text-primary-600 focus:ring-primary-500 dark:focus:ring-primary-400"
-																	/>
-																	<span className="text-sm text-secondary-700 dark:text-white uppercase">
-																		{action}
-																	</span>
-																	<span className="text-xs text-secondary-500 dark:text-white">
-																		{action === "get" && "- Read host data"}
-																		{action === "put" && "- Replace host data"}
-																		{action === "patch" && "- Update host data"}
-																		{action === "update" &&
-																			"- Modify host data"}
-																		{action === "delete" && "- Delete hosts"}
-																	</span>
-																</label>
-															),
-														)}
-													</div>
-												</div>
-											</div>
-											<p className="mt-1 text-xs text-secondary-500 dark:text-white">
-												Select the permissions this API credential should have
-											</p>
-										</div>
-									)}
+									{activeTab === "scoped-credentials" && scoped_fields()}
 
 									<label className="block">
 										<span className="block text-sm font-medium text-secondary-700 dark:text-white mb-1">
@@ -1971,12 +1879,20 @@ const Integrations = () => {
 											}
 											className="w-full px-3 py-2 border border-secondary-300 dark:border-secondary-600 rounded-md bg-white dark:bg-secondary-700 text-secondary-900 dark:text-white"
 										/>
+										<p className="mt-1 text-xs text-secondary-500 dark:text-white">
+											Your local time
+										</p>
 									</label>
 
+									<SaveProblem id={save_problem_id} problem={save_problem} />
 									<div className="flex flex-col sm:flex-row gap-3 pt-4">
 										<button
 											type="submit"
-											className="flex-1 btn-primary py-2 px-4 rounded-md w-full sm:w-auto"
+											disabled={Boolean(save_problem)}
+											aria-describedby={
+												save_problem ? save_problem_id : undefined
+											}
+											className="flex-1 btn-primary py-2 px-4 rounded-md w-full sm:w-auto min-h-[44px] md:min-h-0 disabled:opacity-50 disabled:cursor-not-allowed"
 										>
 											Create Token
 										</button>
@@ -1985,7 +1901,7 @@ const Integrations = () => {
 											onClick={() => {
 												setShowCreateModal(false);
 											}}
-											className="flex-1 bg-secondary-100 dark:bg-secondary-700 text-secondary-700 dark:text-white py-2 px-4 rounded-md hover:bg-secondary-200 dark:hover:bg-secondary-600 w-full sm:w-auto"
+											className="flex-1 min-h-[44px] md:min-h-0 bg-secondary-100 dark:bg-secondary-700 text-secondary-700 dark:text-white py-2 px-4 rounded-md hover:bg-secondary-200 dark:hover:bg-secondary-600 w-full sm:w-auto"
 										>
 											Cancel
 										</button>
@@ -2001,12 +1917,21 @@ const Integrations = () => {
 			{new_token && (
 				<ModalPortal>
 					<div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[120] p-4">
-						<div className="bg-white dark:bg-secondary-800 rounded-lg max-w-4xl w-full max-h-[90vh] overflow-y-auto">
+						<div
+							ref={newTokenPanelRef}
+							role="dialog"
+							aria-modal="true"
+							aria-labelledby="integrations-new-token-title"
+							className="bg-white dark:bg-secondary-800 rounded-lg max-w-4xl w-full max-h-[90vh] overflow-y-auto"
+						>
 							<div className="p-4 md:p-6">
 								<div className="flex items-center justify-between mb-4 gap-3">
 									<div className="flex items-center gap-2 min-w-0">
 										<CheckCircle className="h-5 w-5 md:h-6 md:w-6 text-green-600 dark:text-green-400 flex-shrink-0" />
-										<h2 className="text-base md:text-lg font-bold text-secondary-900 dark:text-white truncate">
+										<h2
+											id="integrations-new-token-title"
+											className="text-base md:text-lg font-bold text-secondary-900 dark:text-white truncate"
+										>
 											{new_token.metadata?.integration_type === "gethomepage" ||
 											activeTab === "gethomepage"
 												? "API Key Created Successfully"
@@ -2022,11 +1947,8 @@ const Integrations = () => {
 									</div>
 									<button
 										type="button"
-										onClick={() => {
-											setNewToken(null);
-											setShowSecret(false);
-											setSelectedScriptType("proxmox-lxc");
-										}}
+										onClick={closeNewTokenModal}
+										aria-label="Close"
 										className="text-secondary-400 hover:text-secondary-600 dark:hover:text-secondary-200 flex-shrink-0"
 									>
 										<X className="h-5 w-5" />
@@ -2145,24 +2067,13 @@ const Integrations = () => {
 										activeTab === "scoped-credentials") &&
 										new_token.scopes && (
 											<div className="mt-4">
-												<div className="block text-xs font-medium text-secondary-700 dark:text-white mb-2">
-													Granted Scopes
-												</div>
 												<div className="bg-secondary-50 dark:bg-secondary-900 border border-secondary-300 dark:border-secondary-600 rounded-md p-3">
-													{Object.entries(new_token.scopes).map(
-														([resource, actions]) => (
-															<div key={resource} className="text-sm">
-																<span className="font-semibold text-secondary-800 dark:text-secondary-200 capitalize">
-																	{resource}:
-																</span>{" "}
-																<span className="text-secondary-600 dark:text-white">
-																	{Array.isArray(actions)
-																		? actions.join(", ").toUpperCase()
-																		: actions}
-																</span>
-															</div>
-														),
-													)}
+													<ScopedCredentialSummary
+														scopes={new_token.scopes}
+														groupIds={new_token.allowed_host_group_ids}
+														catalogue={catalogueQuery.data}
+														groupsQuery={groupsQuery}
+													/>
 												</div>
 											</div>
 										)}
@@ -2256,23 +2167,12 @@ const Integrations = () => {
 
 											{/* Force Install Toggle */}
 											<div className="mb-3">
-												<label className="flex items-center gap-2 text-sm">
-													<input
-														type="checkbox"
-														checked={force_proxmox_install}
-														onChange={(e) =>
-															setForceProxmoxInstall(e.target.checked)
-														}
-														className="rounded border-secondary-300 dark:border-secondary-600 text-primary-600 focus:ring-primary-500 dark:focus:ring-primary-400 dark:bg-secondary-700"
-													/>
-													<span className="text-secondary-800 dark:text-secondary-200">
-														Force install (bypass broken packages)
-													</span>
-												</label>
-												<p className="text-xs text-secondary-600 dark:text-white mt-1">
-													Enable this if hosts have broken packages (CloudPanel,
-													WHM, etc.) that block apt-get operations
-												</p>
+												<Toggle
+													checked={force_proxmox_install}
+													onChange={setForceProxmoxInstall}
+													label="Force install (bypass broken packages)"
+													description="Enable this if hosts have broken packages (CloudPanel, WHM, etc.) that block apt-get operations"
+												/>
 											</div>
 
 											<div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
@@ -2322,23 +2222,12 @@ const Integrations = () => {
 
 											{/* Force Install Toggle */}
 											<div className="mb-3">
-												<label className="flex items-center gap-2 text-sm">
-													<input
-														type="checkbox"
-														checked={force_proxmox_install}
-														onChange={(e) =>
-															setForceProxmoxInstall(e.target.checked)
-														}
-														className="rounded border-secondary-300 dark:border-secondary-600 text-primary-600 focus:ring-primary-500 dark:focus:ring-primary-400 dark:bg-secondary-700"
-													/>
-													<span className="text-secondary-800 dark:text-secondary-200">
-														Force install (bypass broken packages)
-													</span>
-												</label>
-												<p className="text-xs text-secondary-600 dark:text-white mt-1">
-													Enable this if hosts have broken packages (CloudPanel,
-													WHM, etc.) that block apt-get operations
-												</p>
+												<Toggle
+													checked={force_proxmox_install}
+													onChange={setForceProxmoxInstall}
+													label="Force install (bypass broken packages)"
+													description="Enable this if hosts have broken packages (CloudPanel, WHM, etc.) that block apt-get operations"
+												/>
 											</div>
 
 											<div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
@@ -2378,6 +2267,29 @@ const Integrations = () => {
 													FRIENDLY_NAME="My Server" sh
 												</code>
 											</p>
+
+											<div className="mt-6">
+												<div className="flex items-center gap-2 mb-2">
+													<span className="block text-sm font-medium text-secondary-700 dark:text-white">
+														macOS configuration profile
+													</span>
+													{macGate.locked && <NoLicenceBadge />}
+												</div>
+												{macGate.locked ? (
+													<MacLicenceNotice
+														destination={macGate.destination}
+														message={macGate.message}
+														onOpen={macGate.redirect}
+													/>
+												) : (
+													<MacOSProfileDownload
+														tokenId={new_token.id}
+														tokenName={new_token.token_name}
+														secret={new_token.token_secret}
+														restrictions={new_token}
+													/>
+												)}
+											</div>
 										</div>
 									)}
 
@@ -2434,26 +2346,10 @@ const Integrations = () => {
 													<button
 														type="button"
 														onClick={() => {
-															const base64Creds = btoa(
-																`${new_token.token_key}:${new_token.token_secret}`,
+															copy_to_clipboard(
+																gethomepage_config,
+																"gethomepage-config",
 															);
-															const config = `- PatchMon:
-    href: ${server_url}
-    description: PatchMon Statistics
-    icon: ${server_url}/assets/logo_square_default.svg
-    widget:
-      type: customapi
-      url: ${server_url}/api/v1/gethomepage/stats
-      headers:
-        Authorization: Basic ${base64Creds}
-      mappings:
-       - field: total_hosts
-          label: Total Hosts
-       - field: hosts_needing_updates
-          label: Needs Updates
-       - field: security_updates
-          label: Security Updates`;
-															copy_to_clipboard(config, "gethomepage-config");
 														}}
 														className="btn-primary flex items-center gap-1 px-2 py-1 text-xs"
 													>
@@ -2472,27 +2368,7 @@ const Integrations = () => {
 												</div>
 												<textarea
 													id={gethomepage_config_id}
-													value={(() => {
-														const base64Creds = btoa(
-															`${new_token.token_key}:${new_token.token_secret}`,
-														);
-														return `- PatchMon:
-    href: ${server_url}
-    description: PatchMon Statistics
-    icon: ${server_url}/assets/logo_square_default.svg
-    widget:
-      type: customapi
-      url: ${server_url}/api/v1/gethomepage/stats
-      headers:
-        Authorization: Basic ${base64Creds}
-      mappings:
-       - field: total_hosts
-          label: Total Hosts
-       - field: hosts_needing_updates
-          label: Needs Updates
-       - field: security_updates
-          label: Security Updates`;
-													})()}
+													value={gethomepage_config}
 													readOnly
 													rows={12}
 													className="w-full px-3 py-2 border border-secondary-300 dark:border-secondary-600 rounded-md bg-secondary-50 dark:bg-secondary-900 text-secondary-900 dark:text-white font-mono text-xs resize-none"
@@ -2500,7 +2376,7 @@ const Integrations = () => {
 												<p className="text-xs text-secondary-500 dark:text-white mt-1">
 													💡 Paste into your GetHomepage{" "}
 													<code className="bg-secondary-100 dark:bg-secondary-700 px-1 rounded">
-														services.yml
+														services.yaml
 													</code>
 												</p>
 											</div>
@@ -2531,19 +2407,26 @@ const Integrations = () => {
 			{show_edit_modal && edit_token && (
 				<ModalPortal>
 					<div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[120] p-4">
-						<div className="bg-white dark:bg-secondary-800 rounded-lg max-w-2xl w-full max-h-[90vh] overflow-y-auto">
+						<div
+							ref={editPanelRef}
+							role="dialog"
+							aria-modal="true"
+							aria-labelledby="integrations-edit-token-title"
+							className="bg-white dark:bg-secondary-800 rounded-lg max-w-2xl w-full max-h-[90vh] overflow-y-auto"
+						>
 							<div className="p-4 md:p-6">
 								<div className="flex items-center justify-between mb-4 md:mb-6 gap-3">
-									<h2 className="text-lg md:text-xl font-bold text-secondary-900 dark:text-white">
+									<h2
+										id="integrations-edit-token-title"
+										className="text-lg md:text-xl font-bold text-secondary-900 dark:text-white"
+									>
 										Edit Token
 									</h2>
 									<button
 										type="button"
-										onClick={() => {
-											setShowEditModal(false);
-											setEditToken(null);
-										}}
-										className="text-secondary-400 hover:text-secondary-600 dark:hover:text-secondary-200 flex-shrink-0"
+										onClick={closeEditModal}
+										aria-label="Close"
+										className="flex items-center justify-center min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 text-secondary-400 hover:text-secondary-600 dark:hover:text-secondary-200 flex-shrink-0"
 									>
 										<X className="h-5 w-5 md:h-6 md:w-6" />
 									</button>
@@ -2572,29 +2455,31 @@ const Integrations = () => {
 										</p>
 									</label>
 
-									<label className="block">
-										<span className="block text-sm font-medium text-secondary-700 dark:text-white mb-1">
-											Max Hosts Per Day
-										</span>
-										<input
-											type="number"
-											min="1"
-											max="1000"
-											value={form_data.max_hosts_per_day}
-											onChange={(e) =>
-												setFormData({
-													...form_data,
-													max_hosts_per_day:
-														parseInt(e.target.value, 10) || 100,
-												})
-											}
-											className="w-full px-3 py-2 border border-secondary-300 dark:border-secondary-600 rounded-md bg-white dark:bg-secondary-700 text-secondary-900 dark:text-white"
-										/>
-										<p className="mt-1 text-xs text-secondary-500 dark:text-white">
-											Maximum number of hosts that can be enrolled per day with
-											this token
-										</p>
-									</label>
+									{edit_token?.metadata?.integration_type !== "api" && (
+										<label className="block">
+											<span className="block text-sm font-medium text-secondary-700 dark:text-white mb-1">
+												Max Hosts Per Day
+											</span>
+											<input
+												type="number"
+												min="1"
+												max="1000"
+												value={form_data.max_hosts_per_day}
+												onChange={(e) =>
+													setFormData({
+														...form_data,
+														max_hosts_per_day:
+															parseInt(e.target.value, 10) || 100,
+													})
+												}
+												className="w-full px-3 py-2 border border-secondary-300 dark:border-secondary-600 rounded-md bg-white dark:bg-secondary-700 text-secondary-900 dark:text-white"
+											/>
+											<p className="mt-1 text-xs text-secondary-500 dark:text-white">
+												Maximum number of hosts that can be enrolled per day
+												with this token
+											</p>
+										</label>
+									)}
 
 									{(edit_token?.metadata?.integration_type === "proxmox-lxc" ||
 										edit_token?.metadata?.integration_type ===
@@ -2623,60 +2508,21 @@ const Integrations = () => {
 											<p className="mt-1 text-xs text-secondary-500 dark:text-white">
 												Auto-enrolled hosts will be assigned to this group
 											</p>
+											<LoadError
+												query={groupsQuery}
+												what="the host groups"
+												note={
+													form_data.default_host_group_id
+														? "The group chosen before stays."
+														: ""
+												}
+												compact
+											/>
 										</label>
 									)}
 
-									{edit_token?.metadata?.integration_type === "api" && (
-										<div className="block">
-											<span className="block text-sm font-medium text-secondary-700 dark:text-white mb-2">
-												Scopes
-											</span>
-											<div className="border border-secondary-300 dark:border-secondary-600 rounded-md p-4 bg-secondary-50 dark:bg-secondary-900">
-												<div className="mb-3">
-													<p className="text-xs font-semibold text-secondary-700 dark:text-white mb-2">
-														Host Permissions
-													</p>
-													<div className="space-y-2">
-														{["get", "put", "patch", "update", "delete"].map(
-															(action) => (
-																<label
-																	key={action}
-																	className="flex items-center gap-2"
-																>
-																	<input
-																		type="checkbox"
-																		checked={
-																			form_data.scopes?.host?.includes(
-																				action,
-																			) || false
-																		}
-																		onChange={() =>
-																			toggle_scope_action("host", action)
-																		}
-																		className="rounded border-secondary-300 dark:border-secondary-600 text-primary-600 focus:ring-primary-500 dark:focus:ring-primary-400"
-																	/>
-																	<span className="text-sm text-secondary-700 dark:text-white uppercase">
-																		{action}
-																	</span>
-																	<span className="text-xs text-secondary-500 dark:text-white">
-																		{action === "get" && "- Read host data"}
-																		{action === "put" && "- Replace host data"}
-																		{action === "patch" && "- Update host data"}
-																		{action === "update" &&
-																			"- Modify host data"}
-																		{action === "delete" && "- Delete hosts"}
-																	</span>
-																</label>
-															),
-														)}
-													</div>
-												</div>
-											</div>
-											<p className="mt-1 text-xs text-secondary-500 dark:text-white">
-												Update the permissions for this API credential
-											</p>
-										</div>
-									)}
+									{edit_token?.metadata?.integration_type === "api" &&
+										scoped_fields(edit_token)}
 
 									<label className="block">
 										<span className="block text-sm font-medium text-secondary-700 dark:text-white mb-1">
@@ -2715,22 +2561,27 @@ const Integrations = () => {
 											}
 											className="w-full px-3 py-2 border border-secondary-300 dark:border-secondary-600 rounded-md bg-white dark:bg-secondary-700 text-secondary-900 dark:text-white"
 										/>
+										<p className="mt-1 text-xs text-secondary-500 dark:text-white">
+											Your local time
+										</p>
 									</label>
 
+									<SaveProblem id={save_problem_id} problem={save_problem} />
 									<div className="flex flex-col sm:flex-row gap-3 pt-4">
 										<button
 											type="submit"
-											className="flex-1 btn-primary py-2 px-4 rounded-md w-full sm:w-auto"
+											disabled={Boolean(save_problem)}
+											aria-describedby={
+												save_problem ? save_problem_id : undefined
+											}
+											className="flex-1 btn-primary py-2 px-4 rounded-md w-full sm:w-auto min-h-[44px] md:min-h-0 disabled:opacity-50 disabled:cursor-not-allowed"
 										>
 											Update Credential
 										</button>
 										<button
 											type="button"
-											onClick={() => {
-												setShowEditModal(false);
-												setEditToken(null);
-											}}
-											className="flex-1 bg-secondary-100 dark:bg-secondary-700 text-secondary-700 dark:text-white py-2 px-4 rounded-md hover:bg-secondary-200 dark:hover:bg-secondary-600 w-full sm:w-auto"
+											onClick={closeEditModal}
+											className="flex-1 min-h-[44px] md:min-h-0 bg-secondary-100 dark:bg-secondary-700 text-secondary-700 dark:text-white py-2 px-4 rounded-md hover:bg-secondary-200 dark:hover:bg-secondary-600 w-full sm:w-auto"
 										>
 											Cancel
 										</button>

@@ -1,0 +1,3 @@
+Welcome to the PatchMon Agent installer.
+
+This package installs the PatchMon agent, which reports installed software and available updates on this Mac to your PatchMon server, and the PatchMon Agent menu bar app.

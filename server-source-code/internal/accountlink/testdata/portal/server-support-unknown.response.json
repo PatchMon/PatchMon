@@ -1,0 +1,9 @@
+{
+	"status": "active",
+	"deployment": "cloud",
+	"company": "Example Ltd",
+	"proof_due_at": "2026-12-28T23:30:00Z",
+	"support": {
+		"unknown": true
+	}
+}

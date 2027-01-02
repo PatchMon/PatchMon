@@ -12,7 +12,7 @@ import (
 func TestMain(m *testing.M) { os.Exit(pgtest.Main(m)) }
 
 func TestDecodeEncodedRoleNames(t *testing.T) {
-	d := pgtest.Open(t)
+	d := pgtest.OpenEmpty(t)
 	ctx := context.Background()
 	sfx := "-" + uuid.New().String()[:8]
 	exec := func(sql string, args ...interface{}) {

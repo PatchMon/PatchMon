@@ -39,7 +39,7 @@ describe("RunItemsCard", () => {
 		expect(cards).toHaveLength(2);
 
 		const table = rows[0].closest("table");
-		expect(table.parentElement).toHaveClass("hidden", "md:block");
+		expect(table.closest(".table-frame")).toHaveClass("hidden", "md:block");
 		expect(cards[0].parentElement).toHaveClass("md:hidden");
 
 		for (const view of [rows[0], cards[0]]) {
@@ -68,7 +68,7 @@ describe("RunItemsCard", () => {
 		render(<RunItemsCard items={ITEMS} />);
 		const table = screen.getAllByTestId("run-item-row")[0].closest("table");
 		expect(table).toHaveClass("table-fixed");
-		expect(table.parentElement).toHaveClass("overflow-x-auto");
+		expect(table.parentElement).toHaveClass("table-shell");
 		const name = within(screen.getAllByTestId("run-item-row")[0]).getByTitle(
 			ITEMS[0].title,
 		);

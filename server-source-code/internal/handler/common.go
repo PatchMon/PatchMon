@@ -1,20 +1,21 @@
 package handler
 
 import (
-	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
-	"strings"
 	"unicode"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/jsonlimit"
 )
 
-// hostFromRequest returns the X-Forwarded-Host value for use in job payloads,
-// so queue workers can resolve the correct database for the request.
+// hostFromRequest returns the context host for use in job payloads, so queue workers can resolve
+// the correct database for the request. Every hostname of a context yields its sign-up hostname.
 func hostFromRequest(r *http.Request) string {
-	return strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
+	return hostctx.JobHost(r)
 }
 
 // passwordPolicy is the client-side validation shape shared with the login and
@@ -84,7 +85,17 @@ func ValidatePasswordPolicy(resolved *config.ResolvedConfig, password string) er
 }
 
 func decodeJSON(r *http.Request, v interface{}) error {
-	return json.NewDecoder(r.Body).Decode(v)
+	return DecodeJSON(r, v)
+}
+
+// refusedBody answers a body over the JSON limits or without a place, for a handler that goes on without a body it cannot read.
+func refusedBody(w http.ResponseWriter, err error) bool {
+	var refused *jsonlimit.RequestError
+	if !errors.As(err, &refused) {
+		return false
+	}
+	refused.Answer(w)
+	return true
 }
 
 func parseIntQuery(r *http.Request, key string, def int) int {
@@ -123,4 +134,9 @@ func clampPageForLimit(page, limit int) int {
 		return maxPage
 	}
 	return page
+}
+
+func parseBoolQuery(s string) bool {
+	b, err := strconv.ParseBool(s)
+	return err == nil && b
 }

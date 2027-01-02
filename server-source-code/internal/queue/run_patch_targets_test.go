@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -89,5 +90,25 @@ func TestNoTargetsMessage(t *testing.T) {
 		if got := noTargetsMessage(n); got != want {
 			t.Errorf("noTargetsMessage(%d) = %q, want %q", n, got, want)
 		}
+	}
+}
+
+func TestBuildRunPatchMessageMacOSScope(t *testing.T) {
+	scope := []byte(`{"formulae":true,"casks":false,"app_store":true,"system_updates":false}`)
+	msg := buildRunPatchMessage(RunPatchPayload{PatchRunID: "r", PatchType: "patch_all", DryRun: true}, &db.GetPatchRunByIDRow{MacosScope: scope}, false, nil)
+	b, err := json.Marshal(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"macos_scope":{"formulae":true,"casks":false,"app_store":true,"system_updates":false}`) {
+		t.Errorf("message = %s", b)
+	}
+	none := buildRunPatchMessage(RunPatchPayload{PatchRunID: "r", PatchType: "patch_all"}, &db.GetPatchRunByIDRow{}, false, nil)
+	if _, ok := none["macos_scope"]; ok {
+		t.Error("macos_scope sent for a run without one")
+	}
+	pkg := buildRunPatchMessage(RunPatchPayload{PatchRunID: "r", PatchType: "patch_package", PackageNames: []string{"jq"}}, &db.GetPatchRunByIDRow{MacosScope: scope}, false, nil)
+	if _, ok := pkg["macos_scope"]; ok {
+		t.Error("macos_scope sent for patch_package")
 	}
 }

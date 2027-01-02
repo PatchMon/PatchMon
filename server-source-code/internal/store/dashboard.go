@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -11,6 +13,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtime"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/safeconv"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -28,6 +31,19 @@ func NewDashboardStore(db database.DBProvider) *DashboardStore {
 // dashboard call sites (s.withWorkMem(...)) keep compiling.
 func (s *DashboardStore) withWorkMem(ctx context.Context, fn func(q *db.Queries) error) error {
 	return withWorkMemTx(ctx, s.db, fn)
+}
+
+func setCustomPlans(ctx context.Context, tx pgx.Tx) {
+	sp, err := tx.Begin(ctx)
+	if err != nil {
+		return
+	}
+	if _, err := sp.Exec(ctx, "SET LOCAL plan_cache_mode = force_custom_plan"); err != nil {
+		slog.Warn("store: SET LOCAL plan_cache_mode failed", "error", err)
+		_ = sp.Rollback(ctx)
+		return
+	}
+	_ = sp.Commit(ctx)
 }
 
 // updateStatusSegments builds the update-status chart's segments.
@@ -325,11 +341,15 @@ type dashboardHostRow struct {
 	TotalPackagesCount     int32
 	// ReportingState is one of "reporting", "overdue", "stale" — derived from
 	// last_update vs the configured update interval. Independent of WS status.
-	ReportingState     string
-	ConfigVersion      *string
-	ReportedHostID     *string
-	HostIDMismatch     bool
-	IdentityConflictAt pgtype.Timestamp
+	ReportingState       string
+	ConfigVersion        *string
+	ReportedHostID       *string
+	HostIDMismatch       bool
+	IdentityConflictAt   pgtype.Timestamp
+	ReportRejectedAt     pgtype.Timestamp
+	ReportRejectedReason *string
+	ReadOnlyAt           pgtype.Timestamp
+	AgentPermissions     []byte
 	// UpdateState is one of "up_to_date", "updates_pending", "security_required"
 	// — derived from per-host package counts.
 	UpdateState string
@@ -357,10 +377,67 @@ type HostsListParams struct {
 	SelectedIDs []string
 	RebootOnly  bool
 	HideStale   bool
-	Sort        string // whitelisted public sort key
-	Order       string // "asc" | "desc"
-	Limit       int    // page size (1..HostsListMaxLimit; default 100)
-	Offset      int    // starting row (>= 0)
+	LastPatch   bool // return last_patched_at and last_patch_run; sorting by either implies it
+	Columns     HostColumnFilters
+	// ConnectedAPIIDs must come only from the requesting context's registry scope.
+	Connection      string
+	Reporting       string
+	ConnectedAPIIDs []string
+	Hypervisor      string // node host ID
+	GuestKind       string // "vm" | "container" | "none"
+	Sort            string // whitelisted public sort key
+	Order           string // "asc" | "desc"
+	Limit           int    // page size (1..HostsListMaxLimit; default 100)
+	Offset          int    // starting row (>= 0)
+}
+
+// HostColumnFilters are the Hosts table column filters. "" in a list matches
+// NULL or empty; text fields arrive LIKE-escaped and "" matches blanks.
+type HostColumnFilters struct {
+	OS            []string
+	OSVersion     []string
+	AgentVersion  []string
+	ConfigVersion []string
+	SSGVersion    []string
+	Group         []string
+	Integrations  []string
+	AutoUpdate    []bool
+	NeedsReboot   []bool
+	Name          *string
+	Hostname      *string
+	IP            *string
+	Notes         *string
+}
+
+// HostFacetColumns lists the columns GetHostColumnFacet can count.
+var HostFacetColumns = map[string]bool{
+	"os": true, "os_version": true, "agent_version": true, "config_version": true,
+	"ssg_version": true, "auto_update": true, "needs_reboot": true, "group": true, "integrations": true,
+	"connection": true, "reporting": true,
+}
+
+func (c HostColumnFilters) without(column string) HostColumnFilters {
+	switch column {
+	case "os":
+		c.OS = nil
+	case "os_version":
+		c.OSVersion = nil
+	case "agent_version":
+		c.AgentVersion = nil
+	case "config_version":
+		c.ConfigVersion = nil
+	case "ssg_version":
+		c.SSGVersion = nil
+	case "auto_update":
+		c.AutoUpdate = nil
+	case "needs_reboot":
+		c.NeedsReboot = nil
+	case "group":
+		c.Group = nil
+	case "integrations":
+		c.Integrations = nil
+	}
+	return c
 }
 
 // HostsListMaxLimit is the absolute upper bound on rows returned by
@@ -383,23 +460,25 @@ type HostsListResult struct {
 // used in the SQL CASE statements. Keep in sync with the ORDER BY clause
 // in queries/dashboard.sql:GetHostsWithCounts.
 var hostsListSortWhitelist = map[string]string{
-	"agent_version":    "agent_version",
-	"config_version":   "config_version",
-	"friendly_name":    "friendly_name",
-	"group":            "group",
-	"hostname":         "hostname",
-	"integrations":     "integrations",
-	"ip":               "ip",
-	"last_update":      "last_update",
-	"needs_reboot":     "needs_reboot",
-	"notes":            "notes",
-	"os_type":          "os_type",
-	"os_version":       "os_version",
-	"security_updates": "security_updates",
-	"ssg_version":      "ssg_version",
-	"status":           "status",
-	"updates":          "updates",
-	"uptime":           "uptime",
+	"agent_version":     "agent_version",
+	"config_version":    "config_version",
+	"friendly_name":     "friendly_name",
+	"group":             "group",
+	"hostname":          "hostname",
+	"integrations":      "integrations",
+	"ip":                "ip",
+	"last_patch_status": "last_patch_status",
+	"last_patched":      "last_patched",
+	"last_update":       "last_update",
+	"needs_reboot":      "needs_reboot",
+	"notes":             "notes",
+	"os_type":           "os_type",
+	"os_version":        "os_version",
+	"security_updates":  "security_updates",
+	"ssg_version":       "ssg_version",
+	"status":            "status",
+	"updates":           "updates",
+	"uptime":            "uptime",
 }
 
 // HostsListSortKey normalises a public sort key to the identifier used by
@@ -411,6 +490,12 @@ func HostsListSortKey(sort string) (string, bool) {
 	}
 	key, ok := hostsListSortWhitelist[sort]
 	return key, ok
+}
+
+// HostListSize returns how many hosts a list of up to most can have, in any state, and the bytes of the longest notes it can have.
+func (s *DashboardStore) HostListSize(ctx context.Context, most int) (hosts, notes int64, err error) {
+	err = s.db.DB(ctx).RawQueryRow(ctx, `SELECT COUNT(*), COALESCE(SUM(n), 0)::bigint FROM (SELECT COALESCE(octet_length(notes), 0) AS n FROM hosts ORDER BY 1 DESC LIMIT $1) longest`, most).Scan(&hosts, &notes)
+	return hosts, notes, err
 }
 
 // GetHostsWithCounts returns a page of hosts with package counts plus the
@@ -433,6 +518,7 @@ func (s *DashboardStore) GetHostsWithCounts(ctx context.Context, params HostsLis
 	if !ok {
 		sortKey = "last_update"
 	}
+	withLastPatch := params.LastPatch || sortKey == "last_patched" || sortKey == "last_patch_status"
 	order := strings.ToLower(params.Order)
 	if order != "asc" && order != "desc" {
 		order = "desc"
@@ -483,30 +569,66 @@ func (s *DashboardStore) GetHostsWithCounts(ctx context.Context, params HostsLis
 		arg.Filter = &params.Filter
 		countArg.Filter = &params.Filter
 	}
+	cf := params.Columns
+	arg.FOs, arg.FOsVersion, arg.FAgentVersion, arg.FConfigVersion, arg.FSsgVersion = cf.OS, cf.OSVersion, cf.AgentVersion, cf.ConfigVersion, cf.SSGVersion
+	arg.FAutoUpdate, arg.FNeedsReboot, arg.FGroup, arg.FIntegrations = cf.AutoUpdate, cf.NeedsReboot, cf.Group, cf.Integrations
+	arg.FName, arg.FHostname, arg.FIp, arg.FNotes = cf.Name, cf.Hostname, cf.IP, cf.Notes
+	countArg.FOs, countArg.FOsVersion, countArg.FAgentVersion, countArg.FConfigVersion, countArg.FSsgVersion = cf.OS, cf.OSVersion, cf.AgentVersion, cf.ConfigVersion, cf.SSGVersion
+	countArg.FAutoUpdate, countArg.FNeedsReboot, countArg.FGroup, countArg.FIntegrations = cf.AutoUpdate, cf.NeedsReboot, cf.Group, cf.Integrations
+	countArg.FName, countArg.FHostname, countArg.FIp, countArg.FNotes = cf.Name, cf.Hostname, cf.IP, cf.Notes
+	arg.ConnectedApiIds = params.ConnectedAPIIDs
+	arg.UpdateIntervalMinutes = safeconv.ClampToInt32(updateIntervalMinutes)
+	arg.LiveConnection, arg.LiveReporting = optionalString(params.Connection), optionalString(params.Reporting)
+	countArg.ConnectedApiIds, countArg.UpdateIntervalMinutes = arg.ConnectedApiIds, arg.UpdateIntervalMinutes
+	countArg.LiveConnection, countArg.LiveReporting = arg.LiveConnection, arg.LiveReporting
+	arg.Hypervisor, arg.GuestKind = optionalString(params.Hypervisor), optionalString(params.GuestKind)
+	countArg.Hypervisor, countArg.GuestKind = arg.Hypervisor, arg.GuestKind
 	pageArg := db.GetHostsWithPageCountsParams{
-		SelectedIds:      arg.SelectedIds,
-		StaleThreshold:   arg.StaleThreshold,
-		OverdueThreshold: arg.OverdueThreshold,
-		RebootOnly:       arg.RebootOnly,
-		HideStale:        arg.HideStale,
-		SortKey:          arg.SortKey,
-		SortDir:          arg.SortDir,
-		RowLimit:         arg.RowLimit,
-		RowOffset:        arg.RowOffset,
-		Search:           arg.Search,
-		Group:            arg.Group,
-		Status:           arg.Status,
-		Os:               arg.Os,
-		OsVersion:        arg.OsVersion,
-		Filter:           arg.Filter,
+		SelectedIds:           arg.SelectedIds,
+		StaleThreshold:        arg.StaleThreshold,
+		OverdueThreshold:      arg.OverdueThreshold,
+		RebootOnly:            arg.RebootOnly,
+		HideStale:             arg.HideStale,
+		SortKey:               arg.SortKey,
+		SortDir:               arg.SortDir,
+		RowLimit:              arg.RowLimit,
+		RowOffset:             arg.RowOffset,
+		Search:                arg.Search,
+		Group:                 arg.Group,
+		Status:                arg.Status,
+		Os:                    arg.Os,
+		OsVersion:             arg.OsVersion,
+		Filter:                arg.Filter,
+		FOs:                   arg.FOs,
+		FOsVersion:            arg.FOsVersion,
+		FAgentVersion:         arg.FAgentVersion,
+		FConfigVersion:        arg.FConfigVersion,
+		FSsgVersion:           arg.FSsgVersion,
+		FAutoUpdate:           arg.FAutoUpdate,
+		FNeedsReboot:          arg.FNeedsReboot,
+		FGroup:                arg.FGroup,
+		FIntegrations:         arg.FIntegrations,
+		FName:                 arg.FName,
+		FHostname:             arg.FHostname,
+		FIp:                   arg.FIp,
+		FNotes:                arg.FNotes,
+		LiveConnection:        arg.LiveConnection,
+		ConnectedApiIds:       arg.ConnectedApiIds,
+		LiveReporting:         arg.LiveReporting,
+		UpdateIntervalMinutes: arg.UpdateIntervalMinutes,
+		Hypervisor:            arg.Hypervisor,
+		GuestKind:             arg.GuestKind,
 	}
 
 	var (
 		rows      []dashboardHostRow
 		total     int32
 		groupsMap = make(map[string][]map[string]interface{})
+		hvMap     map[string]*HostHypervisor
+		patchMap  map[string]hostLastPatch
 	)
-	if err := s.withWorkMem(ctx, func(q *db.Queries) error {
+	if err := withWorkMemTxRaw(ctx, s.db, func(q *db.Queries, tx pgx.Tx) error {
+		setCustomPlans(ctx, tx)
 		var err error
 		if sortKey == "updates" || sortKey == "security_updates" {
 			fullRows, fullErr := q.GetHostsWithCounts(ctx, arg)
@@ -527,6 +649,9 @@ func (s *DashboardStore) GetHostsWithCounts(ctx context.Context, params HostsLis
 					SecurityUpdatesCount: r.SecurityUpdatesCount, TotalPackagesCount: r.TotalPackagesCount,
 					ReportingState: r.ReportingState, UpdateState: r.UpdateState,
 					ConfigVersion: r.ConfigVersion, ReportedHostID: r.ReportedHostID, HostIDMismatch: r.HostIDMismatch, IdentityConflictAt: r.IdentityConflictAt,
+					ReportRejectedAt: r.ReportRejectedAt, ReportRejectedReason: r.ReportRejectedReason,
+					ReadOnlyAt:       r.ReadOnlyAt,
+					AgentPermissions: r.AgentPermissions,
 				}
 			}
 		} else {
@@ -548,6 +673,9 @@ func (s *DashboardStore) GetHostsWithCounts(ctx context.Context, params HostsLis
 					SecurityUpdatesCount: r.SecurityUpdatesCount, TotalPackagesCount: r.TotalPackagesCount,
 					ReportingState: r.ReportingState, UpdateState: r.UpdateState,
 					ConfigVersion: r.ConfigVersion, ReportedHostID: r.ReportedHostID, HostIDMismatch: r.HostIDMismatch, IdentityConflictAt: r.IdentityConflictAt,
+					ReportRejectedAt: r.ReportRejectedAt, ReportRejectedReason: r.ReportRejectedReason,
+					ReadOnlyAt:       r.ReadOnlyAt,
+					AgentPermissions: r.AgentPermissions,
 				}
 			}
 		}
@@ -569,7 +697,13 @@ func (s *DashboardStore) GetHostsWithCounts(ctx context.Context, params HostsLis
 			}
 			groupsMap[r.HostID] = append(groupsMap[r.HostID], m)
 		}
-		return nil
+		if hvMap, err = hostHypervisors(ctx, q, hostIDs); err != nil {
+			return err
+		}
+		if withLastPatch {
+			patchMap, err = hostsLastPatch(ctx, q, hostIDs)
+		}
+		return err
 	}); err != nil {
 		return nil, err
 	}
@@ -600,7 +734,7 @@ func (s *DashboardStore) GetHostsWithCounts(ctx context.Context, params HostsLis
 			hostGroups = []map[string]interface{}{}
 		}
 		result[i] = map[string]interface{}{
-			"id": h.ID, "machine_id": h.MachineID, "friendly_name": h.FriendlyName, "hostname": h.Hostname,
+			"id": h.ID, "friendly_name": h.FriendlyName, "hostname": h.Hostname,
 			"ip": h.IP, "os_type": h.OSType, "os_version": h.OSVersion,
 			"status": h.Status, "agent_version": h.AgentVersion, "auto_update": h.AutoUpdate,
 			"notes": h.Notes, "api_id": h.ApiID, "needs_reboot": h.NeedsReboot, "reboot_reason": h.RebootReason,
@@ -608,8 +742,9 @@ func (s *DashboardStore) GetHostsWithCounts(ctx context.Context, params HostsLis
 			// boot_time is the host's boot instant (UTC ISO 8601). When non-null
 			// the frontend should compute live uptime as now() - boot_time and
 			// fall back to system_uptime only for older agents that left it null.
-			"boot_time":      pgtime.PtrTz(h.BootTime),
-			"docker_enabled": h.DockerEnabled, "compliance_enabled": h.ComplianceEnabled,
+			"boot_time":         pgtime.PtrTz(h.BootTime),
+			"agent_permissions": models.JSON(h.AgentPermissions),
+			"docker_enabled":    h.DockerEnabled, "compliance_enabled": h.ComplianceEnabled,
 			"compliance_on_demand_only": h.ComplianceOnDemandOnly,
 			"last_update":               lastUpdateStr, "isStale": isStale, "effectiveStatus": effectiveStatus,
 			"host_group_memberships": hostGroups,
@@ -618,12 +753,19 @@ func (s *DashboardStore) GetHostsWithCounts(ctx context.Context, params HostsLis
 			"totalPackagesCount": h.TotalPackagesCount,
 			// New independent host-status pills (additive, see backend/host-status redesign).
 			// Existing isStale / effectiveStatus / updatesCount remain byte-identical for back-compat.
-			"reportingState":       h.ReportingState,
-			"updateState":          h.UpdateState,
-			"config_version":       h.ConfigVersion,
-			"reported_host_id":     h.ReportedHostID,
-			"host_id_mismatch":     h.HostIDMismatch,
-			"identity_conflict_at": pgTimePtr(h.IdentityConflictAt),
+			"reportingState":         h.ReportingState,
+			"updateState":            h.UpdateState,
+			"config_version":         h.ConfigVersion,
+			"reported_host_id":       h.ReportedHostID,
+			"host_id_mismatch":       h.HostIDMismatch,
+			"identity_conflict_at":   pgTimePtr(h.IdentityConflictAt),
+			"report_rejected_at":     pgTimePtr(h.ReportRejectedAt),
+			"report_rejected_reason": h.ReportRejectedReason,
+			"read_only_at":           pgTimePtr(h.ReadOnlyAt),
+			"hypervisor":             hvMap[h.ID],
+		}
+		if withLastPatch {
+			result[i]["last_patched_at"], result[i]["last_patch_run"] = patchMap[h.ID].PatchedAt, patchMap[h.ID].Run
 		}
 	}
 	return &HostsListResult{
@@ -632,6 +774,129 @@ func (s *DashboardStore) GetHostsWithCounts(ctx context.Context, params HostsLis
 		Limit:  limit,
 		Offset: offset,
 	}, nil
+}
+
+// HostPatchRun is the newest real patch run of a host, whatever its outcome.
+type HostPatchRun struct {
+	ID          string     `json:"id"`
+	Status      string     `json:"status"`
+	ScheduledAt *time.Time `json:"scheduled_at"`
+	Stopping    bool       `json:"stopping"`
+}
+
+type hostLastPatch struct {
+	PatchedAt *time.Time
+	Run       *HostPatchRun
+}
+
+func hostsLastPatch(ctx context.Context, q *db.Queries, hostIDs []string) (map[string]hostLastPatch, error) {
+	rows, err := q.GetHostsLastPatch(ctx, hostIDs)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]hostLastPatch, len(rows))
+	for _, r := range rows {
+		out[r.HostID] = hostLastPatch{
+			PatchedAt: pgTimePtr(r.LastPatchedAt),
+			Run:       &HostPatchRun{ID: r.RunID, Status: r.Status, ScheduledAt: pgTimePtr(r.ScheduledAt), Stopping: r.Stopping},
+		}
+	}
+	return out, nil
+}
+
+// HostFacetValue is one distinct value of a host column and how many hosts
+// carry it.
+type HostFacetValue struct {
+	Value string `json:"value"`
+	Count int    `json:"count"`
+}
+
+// HostFacetResult is the value list behind one column header filter.
+type HostFacetResult struct {
+	Column    string           `json:"column"`
+	Values    []HostFacetValue `json:"values"`
+	Distinct  int              `json:"distinct"`
+	Truncated bool             `json:"truncated"`
+}
+
+// HostFacetMaxLimit caps the number of values one facet call returns.
+const HostFacetMaxLimit = 100
+
+// GetHostColumnFacet counts one column's values over the hosts matching params,
+// minus that column's own filter.
+func (s *DashboardStore) GetHostColumnFacet(ctx context.Context, column, search string, limit int, params HostsListParams) (*HostFacetResult, error) {
+	if !HostFacetColumns[column] {
+		return nil, fmt.Errorf("unsupported facet column %q", column)
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > HostFacetMaxLimit {
+		limit = HostFacetMaxLimit
+	}
+	cf := params.Columns.without(column)
+	switch column {
+	case "connection":
+		params.Connection = ""
+	case "reporting":
+		params.Reporting = ""
+	}
+	updateIntervalMinutes := UpdateIntervalMinutes(ctx, s)
+	arg := db.GetHostColumnFacetParams{
+		FacetColumn:           column,
+		FacetLimit:            safeconv.ClampToInt32(limit),
+		SelectedIds:           params.SelectedIDs,
+		StaleThreshold:        pgtime.From(StaleCutoff(time.Now(), updateIntervalMinutes)),
+		ConnectedApiIds:       params.ConnectedAPIIDs,
+		UpdateIntervalMinutes: safeconv.ClampToInt32(updateIntervalMinutes),
+		LiveConnection:        optionalString(params.Connection),
+		LiveReporting:         optionalString(params.Reporting),
+		Hypervisor:            optionalString(params.Hypervisor),
+		GuestKind:             optionalString(params.GuestKind),
+		RebootOnly:            params.RebootOnly,
+		HideStale:             params.HideStale,
+		FOs:                   cf.OS,
+		FOsVersion:            cf.OSVersion,
+		FAgentVersion:         cf.AgentVersion,
+		FConfigVersion:        cf.ConfigVersion,
+		FSsgVersion:           cf.SSGVersion,
+		FAutoUpdate:           cf.AutoUpdate,
+		FNeedsReboot:          cf.NeedsReboot,
+		FGroup:                cf.Group,
+		FIntegrations:         cf.Integrations,
+		FName:                 cf.Name,
+		FHostname:             cf.Hostname,
+		FIp:                   cf.IP,
+		FNotes:                cf.Notes,
+	}
+	if search != "" {
+		arg.FacetSearch = &search
+	}
+	for _, p := range []struct {
+		dst **string
+		val string
+	}{{&arg.Search, params.Search}, {&arg.Group, params.Group}, {&arg.Status, params.Status}, {&arg.Os, params.OS}, {&arg.OsVersion, params.OSVersion}, {&arg.Filter, params.Filter}} {
+		if p.val != "" {
+			v := p.val
+			*p.dst = &v
+		}
+	}
+	var rows []db.GetHostColumnFacetRow
+	if err := withWorkMemTxRaw(ctx, s.db, func(q *db.Queries, tx pgx.Tx) error {
+		setCustomPlans(ctx, tx)
+		var err error
+		rows, err = q.GetHostColumnFacet(ctx, arg)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	res := &HostFacetResult{Column: column, Values: make([]HostFacetValue, len(rows))}
+	for i, r := range rows {
+		res.Values[i] = HostFacetValue{Value: r.Value, Count: int(r.Count)}
+		res.Distinct = int(r.DistinctCount)
+	}
+	res.Truncated = res.Distinct > len(res.Values)
+	return res, nil
 }
 
 // HostCountsResult is the wire shape for the cheap host-counts endpoint.
@@ -687,7 +952,15 @@ func (s *DashboardStore) GetHostFilterOptions(ctx context.Context) (map[string]i
 			"os_version": r.OsVersion,
 		}
 	}
-	return map[string]interface{}{"osDistribution": osDistribution}, nil
+	nodes, err := d.Queries.ListHypervisorFilterOptions(ctx)
+	if err != nil {
+		return nil, err
+	}
+	hypervisors := make([]map[string]string, len(nodes))
+	for i, n := range nodes {
+		hypervisors[i] = map[string]string{"node_host_id": n.HostID, "node_name": n.NodeLabel, "platform": n.Platform}
+	}
+	return map[string]interface{}{"osDistribution": osDistribution, "hypervisors": hypervisors}, nil
 }
 
 // GetNavigationStats returns cheap sidebar/header counters without running
@@ -726,11 +999,19 @@ func UpdateIntervalMinutes(ctx context.Context, s *DashboardStore) int {
 	return UpdateIntervalMinutesFromDB(ctx, s.db)
 }
 
+// StoredList passes a JSON list from the database on as it is, without decoding it. Anything else is null.
+func StoredList(list models.JSON) json.RawMessage {
+	if len(list) == 0 || list[0] != '[' {
+		return nil
+	}
+	return json.RawMessage(list)
+}
+
 // GetHostDetail returns host detail with packages and history for dashboard (matches Node structure).
 func (s *DashboardStore) GetHostDetail(ctx context.Context, hostID string, historyLimit, historyOffset int) (map[string]interface{}, error) {
 	d := s.db.DB(ctx)
 	hostsStore := NewHostsStore(s.db)
-	host, err := hostsStore.GetByID(ctx, hostID)
+	host, err := hostsStore.GetWithInventory(ctx, hostID)
 	if err != nil || host == nil {
 		return nil, err
 	}
@@ -746,14 +1027,6 @@ func (s *DashboardStore) GetHostDetail(ctx context.Context, hostID string, histo
 	var dnsServers []string
 	if len(host.DNSServers) > 0 {
 		_ = json.Unmarshal(host.DNSServers, &dnsServers)
-	}
-	var networkInterfaces []interface{}
-	if len(host.NetworkInterfaces) > 0 {
-		_ = json.Unmarshal(host.NetworkInterfaces, &networkInterfaces)
-	}
-	var diskDetails interface{}
-	if len(host.DiskDetails) > 0 {
-		_ = json.Unmarshal(host.DiskDetails, &diskDetails)
 	}
 	var loadAverage interface{}
 	if len(host.LoadAverage) > 0 {
@@ -771,22 +1044,29 @@ func (s *DashboardStore) GetHostDetail(ctx context.Context, hostID string, histo
 		"agent_version": host.AgentVersion, "auto_update": host.AutoUpdate, "notes": host.Notes,
 		"config_version": host.ConfigVersion, "reported_host_id": host.ReportedHostID, "host_id_mismatch": host.HostIDMismatch(),
 		"identity_conflict_at": host.IdentityConflictAt, "credentials_reissued_at": host.CredentialsReissuedAt,
-		"system_uptime": host.SystemUptime, "boot_time": host.BootTime, "needs_reboot": host.NeedsReboot,
-		"reboot_reason":  host.RebootReason,
-		"docker_enabled": host.DockerEnabled, "compliance_enabled": host.ComplianceEnabled,
+		"report_rejected_at": host.ReportRejectedAt, "report_rejected_reason": host.ReportRejectedReason, "report_rejected_message": host.ReportRejectedMessage,
+		"read_only_at":        host.ReadOnlyAt,
+		"last_full_report_at": host.LastFullReportAt,
+		"system_uptime":       host.SystemUptime, "boot_time": host.BootTime, "needs_reboot": host.NeedsReboot,
+		"reboot_reason":   host.RebootReason,
+		"install_warning": host.InstallWarning,
+		"docker_enabled":  host.DockerEnabled, "compliance_enabled": host.ComplianceEnabled,
 		"compliance_on_demand_only": host.ComplianceOnDemandOnly,
 		"host_down_alerts_enabled":  host.HostDownAlertsEnabled,
 		"kernel_version":            host.KernelVersion, "installed_kernel_version": host.InstalledKernelVersion,
 		"cpu_cores": host.CPUCores, "cpu_model": host.CPUModel,
 		"ram_installed": host.RamInstalled, "swap_size": host.SwapSize,
 		"selinux_status": host.SelinuxStatus, "created_at": host.CreatedAt, "updated_at": host.UpdatedAt,
-		"dns_servers": dnsServers, "network_interfaces": networkInterfaces,
-		"disk_details": diskDetails, "load_average": loadAverage,
+		"dns_servers": dnsServers, "network_interfaces": StoredList(host.NetworkInterfaces),
+		"disk_details": host.DiskDetails, "load_average": loadAverage,
 		"host_group_memberships": hg, "primary_interface": host.PrimaryInterface,
+		"package_manager": host.PackageManager,
 		// Until the agent checks in, os_type is "unknown", so the install
 		// command the UI offers can only come from the platform picked at
 		// creation time.
-		"expected_platform": host.ExpectedPlatform,
+		"expected_platform":            host.ExpectedPlatform,
+		"agent_permissions":            host.AgentPermissions,
+		"agent_permissions_updated_at": host.AgentPermissionsUpdatedAt,
 	}
 
 	stats, _ := d.Queries.GetHostPackageStats(ctx, hostID)
@@ -794,6 +1074,9 @@ func (s *DashboardStore) GetHostDetail(ctx context.Context, hostID string, histo
 		"total_packages":    stats.Column1,
 		"outdated_packages": stats.Column2,
 		"security_updates":  stats.Column3,
+	}
+	if plan, err := patchAllPlan(ctx, d.Queries, hostID, host.OSType); err == nil && plan != nil {
+		res["patch_all"] = plan
 	}
 
 	hostPackages, _ := s.getHostPackagesWithPackages(ctx, hostID)
@@ -905,24 +1188,18 @@ func (s *DashboardStore) GetJobHistoryByApiID(ctx context.Context, apiID string,
 }
 
 // GetRecentCollection returns recent hosts by last_update.
-func (s *DashboardStore) GetRecentCollection(ctx context.Context, limit int) ([]map[string]interface{}, error) {
+func (s *DashboardStore) GetRecentCollection(ctx context.Context, limit int) ([]HostSummary, error) {
 	d := s.db.DB(ctx)
 	rows, err := d.Queries.GetRecentHosts(ctx, safeconv.ClampToInt32(limit))
 	if err != nil {
 		return nil, err
 	}
-	result := make([]map[string]interface{}, len(rows))
-	for i, h := range rows {
-		var lastUpdate interface{}
-		if h.LastUpdate.Valid {
-			lastUpdate = h.LastUpdate.Time
-		}
-		result[i] = map[string]interface{}{
-			"id": h.ID, "friendly_name": h.FriendlyName, "hostname": h.Hostname,
-			"last_update": lastUpdate, "status": h.Status,
-		}
+	out := make([]HostSummary, len(rows))
+	for i := range rows {
+		h := listedHost(db.ListHostsRow(rows[i]))
+		out[i] = NewHostSummary(&h)
 	}
-	return result, nil
+	return out, nil
 }
 
 // packageTrendPoint holds one data point for the package trends chart.
@@ -1229,4 +1506,11 @@ func (s *DashboardStore) buildPackageTrendsResponse(ctx context.Context, filled 
 		"hostId":              hostIDOut,
 		"currentPackageState": currentPackageState,
 	}, nil
+}
+
+func optionalString(v string) *string {
+	if v == "" {
+		return nil
+	}
+	return &v
 }

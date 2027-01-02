@@ -16,6 +16,14 @@ describe("normalisePageSize", () => {
 		}
 	});
 
+	it("accepts All in any case and rejects look-alikes", () => {
+		expect(normalisePageSize("all")).toBe("all");
+		expect(normalisePageSize("ALL")).toBe("all");
+		expect(normalisePageSize(" All ")).toBe("all");
+		expect(normalisePageSize("everything")).toBe(DEFAULT);
+		expect(normalisePageSize("al")).toBe(DEFAULT);
+	});
+
 	it("falls back to the default for values that are not offered", () => {
 		expect(normalisePageSize(10)).toBe(DEFAULT);
 		expect(normalisePageSize(51)).toBe(DEFAULT);

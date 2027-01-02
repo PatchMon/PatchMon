@@ -9,6 +9,7 @@ import (
 
 	"log/slog"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/authfail"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -21,6 +22,10 @@ const tokenTypeAccess = "access"
 const UserIDKey contextKey = "user_id"
 const UserRoleKey contextKey = "user_role"
 const SessionIDKey contextKey = "session_id"
+const TokenIssuedAtKey contextKey = "token_iat"
+
+// RefreshedClaim marks an access token that a refresh issued.
+const RefreshedClaim = "refreshed"
 
 // UserActivityHeader marks a request as the direct result of a person using the
 // UI. Only these requests slide the inactivity window. The frontend polls several
@@ -55,6 +60,10 @@ func AuthWithSessionCheck(cfg *config.Config, sessionsStore *store.SessionsStore
 					log.Debug("auth failed: no token", "path", r.URL.Path, "method", r.Method)
 				}
 				http.Error(w, `{"error":"Unauthorized"}`, http.StatusUnauthorized)
+				return
+			}
+			if source == "cookie" && changesState(r.Method) && !sameOrigin(r) {
+				WriteOriginMismatch(w)
 				return
 			}
 
@@ -100,6 +109,10 @@ func AuthWithSessionCheck(cfg *config.Config, sessionsStore *store.SessionsStore
 			// setting SESSION_INACTIVITY_TIMEOUT_MINUTES=0.
 			if sessionID != "" && sessionsStore != nil {
 				sess, err := sessionsStore.GetAuthState(r.Context(), sessionID, userID)
+				if authfail.Outage(err) {
+					authfail.WriteUnavailable(w, "auth: session", err, "session_id", sessionID)
+					return
+				}
 				if err != nil || sess == nil {
 					http.Error(w, `{"error":"Session expired"}`, http.StatusUnauthorized)
 					return
@@ -147,6 +160,10 @@ func AuthWithSessionCheck(cfg *config.Config, sessionsStore *store.SessionsStore
 			ctx = context.WithValue(ctx, UserRoleKey, role)
 			if sessionID != "" {
 				ctx = context.WithValue(ctx, SessionIDKey, sessionID)
+			}
+			// A refresh is not a sign-in, so its token never counts as proof of a recent one.
+			if iat, ok := claims["iat"].(float64); ok && claims[RefreshedClaim] != true {
+				ctx = context.WithValue(ctx, TokenIssuedAtKey, int64(iat))
 			}
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
@@ -214,8 +231,12 @@ var passwordChangeRoutes = map[string]bool{
 }
 
 func writeAccountSetupRequired(w http.ResponseWriter, code, msg string) {
+	writeCodedError(w, http.StatusForbidden, code, msg)
+}
+
+func writeCodedError(w http.ResponseWriter, status int, code, msg string) {
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusForbidden)
+	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg, "code": code})
 }
 

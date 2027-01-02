@@ -1,18 +1,53 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle, Copy, Download, RefreshCw, Wifi, X } from "lucide-react";
+import {
+	CheckCircle,
+	Copy,
+	Download,
+	Package,
+	RefreshCw,
+	Server,
+	Terminal,
+	Wifi,
+	X,
+} from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { DiWindows } from "react-icons/di";
-import { SiFreebsd, SiLinux } from "react-icons/si";
-import { useNavigate } from "react-router-dom";
+import { SiApple, SiFreebsd, SiLinux, SiProxmox } from "react-icons/si";
+import { Link, useNavigate } from "react-router-dom";
+import { useAuth } from "../contexts/AuthContext";
+import { MacOSPackageInstall, OptionToggle } from "../ee/macos/lazy";
+import {
+	MAC_TOOLS_HINT,
+	MAC_TOOLS_LABEL,
+	MACOS_PLATFORM,
+} from "../ee/macos/macosAgent";
+import { useMacLicenceGate } from "../ee/macos/useMacLicenceGate";
 import {
 	adminHostsAPI,
 	dashboardAPI,
 	hostGroupsAPI,
 	settingsAPI,
 } from "../utils/api";
+import {
+	MSCP_SCANNER_LABEL,
+	WINDOWS_SCANNER_LABEL,
+} from "../utils/complianceProfiles";
+import { isLicenseLimitError, LICENCE_SETTINGS_PATH } from "../utils/license";
+import { policiesAPI } from "../utils/policiesApi";
 import { invalidateHostScope } from "../utils/queryScopes";
+import { windowsInstallCommand } from "../utils/windowsScript";
+import LoadError from "./LoadError";
+import NoLicenceBadge from "./licence/NoLicenceBadge";
 import ServerUrlCorsWarning from "./ServerUrlCorsWarning";
 import ModalPortal from "./ui/ModalPortal";
+import Toggle from "./ui/Toggle";
+import { useDialogFocus } from "./ui/useDialogFocus";
+
+const COMPLIANCE_START = {
+	off: "Off",
+	on_demand: "On demand",
+	scheduled: "Scheduled",
+};
 
 const STEPS = [
 	{ key: 1, label: "Choose OS" },
@@ -38,32 +73,111 @@ const hasInitialReport = (hostData) => {
 	);
 };
 
+export const installPolicyEnv = ({ platform, allowReboot, allowDocker }) => {
+	if (platform === "windows") return [];
+	return [
+		allowReboot ? "PATCHMON_ALLOW_REBOOT=1" : "PATCHMON_ALLOW_REBOOT=0",
+		allowDocker && "PATCHMON_ALLOW_DOCKER=1",
+	].filter(Boolean);
+};
+
+export const installShellCommand = ({
+	platform,
+	allowReboot,
+	allowDocker,
+	force = false,
+}) => {
+	const env = installPolicyEnv({ platform, allowReboot, allowDocker });
+	const sh = env.length > 0 ? `env ${env.join(" ")} sh` : "sh";
+	const base =
+		platform === "freebsd" || platform === "proxmox" ? sh : `sudo ${sh}`;
+	return force ? `${base} -s -- --force` : base;
+};
+
+const InstallPolicyToggles = ({
+	allowReboot,
+	setAllowReboot,
+	allowDocker,
+	setAllowDocker,
+	commandOnly = false,
+}) => (
+	<section className="border border-secondary-200 dark:border-secondary-600 rounded-lg p-4 space-y-3">
+		<div>
+			<h4 className="text-sm font-semibold text-secondary-900 dark:text-white">
+				Host permissions
+			</h4>
+			<p className="text-xs text-secondary-600 dark:text-secondary-300 mt-1">
+				Written to the host's root-owned policy.yaml by the installer. PatchMon
+				cannot turn these on later; only someone with root on the host can.
+			</p>
+			{commandOnly && (
+				<p className="text-xs text-secondary-600 dark:text-secondary-300 mt-1">
+					These change the Terminal command below only, not the installer
+					package.
+				</p>
+			)}
+		</div>
+		<Toggle
+			size="sm"
+			checked={allowReboot}
+			onChange={setAllowReboot}
+			label="Allow reboot"
+			description={
+				allowReboot
+					? "On: PatchMon can reboot this host (PATCHMON_ALLOW_REBOOT=1)"
+					: "Off: PatchMon cannot reboot this host (PATCHMON_ALLOW_REBOOT=0)"
+			}
+		/>
+		<Toggle
+			size="sm"
+			checked={allowDocker}
+			onChange={setAllowDocker}
+			label="Allow Docker socket"
+			description={
+				allowDocker
+					? "On: the agent can read Docker for the Docker integration (PATCHMON_ALLOW_DOCKER=1)"
+					: "Off: no flag is added, so the host keeps its existing or default setting"
+			}
+		/>
+	</section>
+);
+
 const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 	const [step, setStep] = useState(1);
-	const [platform, setPlatform] = useState("linux"); // linux | freebsd | windows
+	const [platform, setPlatform] = useState("linux"); // linux | proxmox | freebsd | windows | macos
 	const [formData, setFormData] = useState({
 		friendly_name: "",
 		hostGroupIds: [],
 		docker_enabled: false,
-		compliance_enabled: false,
+		compliance_enabled: undefined,
 	});
 	const [isSubmitting, setIsSubmitting] = useState(false);
 	const [error, setError] = useState("");
+	const [licenceLimitHit, setLicenceLimitHit] = useState(false);
+	const { canManageLicense } = useAuth();
 	const [createdHost, setCreatedHost] = useState(null);
 	const [plaintextApiKey, setPlaintextApiKey] = useState(null);
 	const [connectionStage, setConnectionStage] = useState("waiting");
 	const [hasNavigated, setHasNavigated] = useState(false);
 	const [windowsIgnoreSsl, setWindowsIgnoreSsl] = useState(false);
 	const [windowsUseCurl, setWindowsUseCurl] = useState(false);
+	const [macTools, setMacTools] = useState(true);
+	const [allowReboot, setAllowReboot] = useState(true);
+	const [allowDockerChoice, setAllowDocker] = useState(null);
+	const allowDocker = allowDockerChoice ?? Boolean(formData.docker_enabled);
 	const transitionTimeoutRef = useRef(null);
+	const panelRef = useRef(null);
 	const navigate = useNavigate();
 	const queryClient = useQueryClient();
+	const macGate = useMacLicenceGate();
 
-	const { data: hostGroups } = useQuery({
+	const groupsQuery = useQuery({
 		queryKey: ["hostGroups"],
 		queryFn: () => hostGroupsAPI.list().then((res) => res.data),
 		enabled: isOpen,
 	});
+
+	const { data: hostGroups } = groupsQuery;
 
 	const { data: serverUrlData } = useQuery({
 		queryKey: ["serverUrl"],
@@ -96,7 +210,10 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 		const params = new URLSearchParams();
 		if (platform === "freebsd") params.set("os", "freebsd");
 		if (platform === "windows") params.set("os", "windows");
-		if (force && platform !== "windows") params.set("force", "true");
+		if (platform === MACOS_PLATFORM) params.set("os", "darwin");
+		if (platform === MACOS_PLATFORM && macTools) params.set("mac_tools", "1");
+		if (force && platform !== "windows" && platform !== MACOS_PLATFORM)
+			params.set("force", "true");
 		const qs = params.toString();
 		return qs ? `${base}?${qs}` : base;
 	};
@@ -105,30 +222,42 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 		includeSslBypass = false,
 		useCurl = false,
 	) => {
-		const installUrl = buildInstallUrl(false);
-		const sslBlock = includeSslBypass
-			? "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; [Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }; "
-			: "";
-		if (useCurl) {
-			const curlInsecure = includeSslBypass ? " -k" : "";
-			return `${sslBlock}curl.exe${curlInsecure} -s -H "X-API-ID: ${createdHost?.api_id}" -H "X-API-KEY: ${plaintextApiKey}" -o "$env:TEMP\\patchmon-install.ps1" "${installUrl}"; if ($LASTEXITCODE -eq 0) { Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force; & "$env:TEMP\\patchmon-install.ps1" } else { Write-Error "curl failed with exit code $LASTEXITCODE" }`;
-		}
-		// -OutFile writes the response bytes straight to disk. Reading
-		// $r.Content instead makes Windows PowerShell 5.1 decode the body
-		// through the Windows ANSI code page, which corrupts every non-ASCII
-		// character in the script.
-		return `${sslBlock}Invoke-WebRequest -Uri "${installUrl}" -Headers @{"X-API-ID"="${createdHost?.api_id}"; "X-API-KEY"="${plaintextApiKey}"} -UseBasicParsing -OutFile "$env:TEMP\\patchmon-install.ps1"; Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force; & "$env:TEMP\\patchmon-install.ps1"`;
+		return windowsInstallCommand({
+			installUrl: buildInstallUrl(false),
+			apiId: createdHost?.api_id,
+			apiKey: plaintextApiKey,
+			ignoreSsl: includeSslBypass,
+			useCurl,
+		});
 	};
 
-	const getShellCommand = (force) => {
-		const use_sudo = platform !== "freebsd";
-		const base = use_sudo ? "sudo sh" : "sh";
-		return force ? `${base} -s -- --force` : base;
-	};
+	const getShellCommand = (force) =>
+		installShellCommand({ platform, allowReboot, allowDocker, force });
+
+	const policyToggles = (
+		<InstallPolicyToggles
+			allowReboot={allowReboot}
+			setAllowReboot={setAllowReboot}
+			allowDocker={allowDocker}
+			setAllowDocker={setAllowDocker}
+		/>
+	);
+
+	const pollFromStep = platform === MACOS_PLATFORM ? 3 : 4;
+
+	useEffect(() => {
+		if (step === 3 && pollFromStep === 3 && connectionStage !== "waiting")
+			setStep(4);
+	}, [step, pollFromStep, connectionStage]);
 
 	// Poll for connection (steps 4–7)
 	useEffect(() => {
-		if (step < 4 || !createdHost?.api_id || connectionStage === "done") return;
+		if (
+			step < pollFromStep ||
+			!createdHost?.api_id ||
+			connectionStage === "done"
+		)
+			return;
 		let isMounted = true;
 		let pollInterval;
 		const fetchStatus = async () => {
@@ -194,6 +323,7 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 		};
 	}, [
 		step,
+		pollFromStep,
 		createdHost?.api_id,
 		createdHost?.id,
 		connectionStage,
@@ -227,14 +357,27 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 		queryClient,
 	]);
 
+	const { data: newHost } = useQuery({
+		queryKey: ["policies", "new-host", formData.hostGroupIds],
+		queryFn: () => policiesAPI.newHost(formData.hostGroupIds),
+		enabled: isOpen && step === 2,
+	});
+	const policyMode = newHost?.compliance_mode;
+	const groupDecides = newHost?.from_group_policy === true;
+	const complianceChoice = groupDecides
+		? undefined
+		: formData.compliance_enabled;
+
 	const handleStep2Next = async (e) => {
 		e.preventDefault();
 		setIsSubmitting(true);
 		setError("");
+		setLicenceLimitHit(false);
 		try {
 			const response = await adminHostsAPI.create({
 				...formData,
-				expected_platform: platform,
+				compliance_enabled: complianceChoice,
+				expected_platform: platform === "proxmox" ? "linux" : platform,
 			});
 			const data = response.data;
 			setCreatedHost({
@@ -251,6 +394,7 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 			else if (err.response?.data?.error)
 				errorMessage = err.response.data.error;
 			else if (err.message) errorMessage = err.message;
+			setLicenceLimitHit(isLicenseLimitError(err));
 			setError(errorMessage);
 		} finally {
 			setIsSubmitting(false);
@@ -291,7 +435,7 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 			friendly_name: "",
 			hostGroupIds: [],
 			docker_enabled: false,
-			compliance_enabled: false,
+			compliance_enabled: undefined,
 		});
 		setCreatedHost(null);
 		setPlaintextApiKey(null);
@@ -299,10 +443,36 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 		setHasNavigated(false);
 		setWindowsIgnoreSsl(false);
 		setWindowsUseCurl(false);
+		setMacTools(true);
+		setAllowReboot(true);
+		setAllowDocker(null);
 		setError("");
+		setLicenceLimitHit(false);
 	};
 
+	const closeWizard = () => {
+		resetWizard();
+		onClose();
+	};
+
+	useDialogFocus(panelRef, { isOpen, onClose: closeWizard });
+
 	if (!isOpen) return null;
+
+	const sendToMacLicence = () => {
+		if (macGate.redirect()) {
+			resetWizard();
+			onClose();
+		}
+	};
+
+	const chooseMac = () => {
+		if (macGate.locked) {
+			sendToMacLicence();
+			return;
+		}
+		setPlatform(MACOS_PLATFORM);
+	};
 
 	const currentStepKey = Math.min(step, 4);
 	const stepIndicator = (
@@ -324,17 +494,24 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 
 	const modal = (
 		<div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[120] p-4">
-			<div className="bg-white dark:bg-secondary-800 rounded-lg p-4 sm:p-6 w-full max-w-lg max-h-[90vh] overflow-y-auto">
+			<div
+				ref={panelRef}
+				role="dialog"
+				aria-modal="true"
+				aria-labelledby="add-host-wizard-title"
+				className="bg-white dark:bg-secondary-800 rounded-lg p-4 sm:p-6 w-full max-w-lg max-h-[90vh] overflow-y-auto"
+			>
 				<div className="flex justify-between items-center mb-2">
-					<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
+					<h3
+						id="add-host-wizard-title"
+						className="text-lg font-medium text-secondary-900 dark:text-white"
+					>
 						Add New Host
 					</h3>
 					<button
 						type="button"
-						onClick={() => {
-							resetWizard();
-							onClose();
-						}}
+						onClick={closeWizard}
+						aria-label="Close"
 						className="text-secondary-400 hover:text-secondary-600 dark:text-white dark:hover:text-secondary-300"
 					>
 						<X className="h-5 w-5" />
@@ -349,7 +526,7 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 							Select the operating system of the host you want to add. The
 							install command will match this choice.
 						</p>
-						<div className="grid grid-cols-3 gap-4">
+						<div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
 							<button
 								type="button"
 								onClick={() => setPlatform("linux")}
@@ -361,6 +538,18 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 							>
 								<SiLinux className="h-12 w-12 text-secondary-700 dark:text-secondary-200 mb-2" />
 								<span className="text-sm font-medium">Linux</span>
+							</button>
+							<button
+								type="button"
+								onClick={() => setPlatform("proxmox")}
+								className={`flex flex-col items-center justify-center p-6 rounded-lg border-2 transition-all ${
+									platform === "proxmox"
+										? "border-primary-500 bg-primary-50 dark:bg-primary-900/30"
+										: "border-secondary-300 dark:border-secondary-600 hover:border-primary-400"
+								}`}
+							>
+								<SiProxmox className="h-12 w-12 text-secondary-700 dark:text-secondary-200 mb-2" />
+								<span className="text-sm font-medium">Proxmox</span>
 							</button>
 							<button
 								type="button"
@@ -386,12 +575,31 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 								<DiWindows className="h-12 w-12 text-secondary-700 dark:text-secondary-200 mb-2" />
 								<span className="text-sm font-medium">Windows</span>
 							</button>
+							<button
+								type="button"
+								onClick={chooseMac}
+								className={`flex flex-col items-center justify-center p-6 rounded-lg border-2 transition-all ${
+									platform === MACOS_PLATFORM
+										? "border-primary-500 bg-primary-50 dark:bg-primary-900/30"
+										: "border-secondary-300 dark:border-secondary-600 hover:border-primary-400"
+								}`}
+							>
+								<SiApple className="h-12 w-12 text-secondary-700 dark:text-secondary-200 mb-2" />
+								<span className="text-sm font-medium">macOS</span>
+								{macGate.locked && <NoLicenceBadge className="mt-1" />}
+							</button>
 						</div>
 						<div className="flex justify-end pt-2">
 							<button
 								type="button"
-								onClick={() => setStep(2)}
-								className="px-6 py-3 text-sm font-medium text-white bg-primary-600 rounded-lg hover:bg-primary-700 min-h-[44px]"
+								onClick={() => {
+									if (macGate.locked && platform === MACOS_PLATFORM) {
+										sendToMacLicence();
+										return;
+									}
+									setStep(2);
+								}}
+								className="btn-primary px-6 py-3 min-h-[44px]"
 							>
 								Next
 							</button>
@@ -424,6 +632,12 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 							<span className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-3">
 								Host Groups
 							</span>
+							<LoadError
+								query={groupsQuery}
+								what="the host groups"
+								note="Without a choice, the host is added to no group."
+								compact
+							/>
 							<div className="space-y-2 max-h-48 overflow-y-auto">
 								{hostGroups?.map((group) => (
 									<label
@@ -470,62 +684,61 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 							</p>
 							<ul className="space-y-0 border border-secondary-200 dark:border-secondary-600 rounded-lg divide-y divide-secondary-200 dark:divide-secondary-600 overflow-hidden">
 								<li className="flex items-center justify-between gap-3 px-3 py-2.5 bg-white dark:bg-secondary-700/50">
-									<span className="text-sm font-medium text-secondary-900 dark:text-white">
-										Docker
-									</span>
-									<button
-										type="button"
-										role="switch"
-										aria-checked={formData.docker_enabled}
-										onClick={() =>
-											setFormData({
-												...formData,
-												docker_enabled: !formData.docker_enabled,
-											})
+									<Toggle
+										size="sm"
+										label={
+											<span className="text-sm font-medium text-secondary-900 dark:text-white">
+												Docker
+											</span>
 										}
-										className={`relative inline-flex h-5 w-9 flex-shrink-0 items-center rounded-md transition-colors focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 ${
-											formData.docker_enabled
-												? "bg-primary-600 dark:bg-primary-500"
-												: "bg-secondary-200 dark:bg-secondary-600"
-										}`}
-									>
-										<span
-											className={`inline-block h-3 w-3 transform rounded-md bg-white transition-transform ${
-												formData.docker_enabled
-													? "translate-x-5"
-													: "translate-x-1"
-											}`}
-										/>
-									</button>
+										checked={formData.docker_enabled}
+										onChange={(v) =>
+											setFormData({ ...formData, docker_enabled: v })
+										}
+										className="w-full"
+									/>
 								</li>
 								<li className="flex items-center justify-between gap-3 px-3 py-2.5 bg-white dark:bg-secondary-700/50">
-									<span className="text-sm font-medium text-secondary-900 dark:text-white">
-										Compliance
-									</span>
-									<button
-										type="button"
-										role="switch"
-										aria-checked={formData.compliance_enabled}
-										onClick={() =>
-											setFormData({
-												...formData,
-												compliance_enabled: !formData.compliance_enabled,
-											})
+									<Toggle
+										size="sm"
+										label={
+											<span className="flex flex-col">
+												<span className="text-sm font-medium text-secondary-900 dark:text-white">
+													Compliance
+												</span>
+												{platform === MACOS_PLATFORM && (
+													<span className="text-xs text-secondary-500 dark:text-secondary-300">
+														{MSCP_SCANNER_LABEL}
+													</span>
+												)}
+												{platform === "windows" && (
+													<span className="text-xs text-secondary-500 dark:text-secondary-300">
+														{WINDOWS_SCANNER_LABEL}
+													</span>
+												)}
+											</span>
 										}
-										className={`relative inline-flex h-5 w-9 flex-shrink-0 items-center rounded-md transition-colors focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 ${
-											formData.compliance_enabled
-												? "bg-primary-600 dark:bg-primary-500"
-												: "bg-secondary-200 dark:bg-secondary-600"
-										}`}
-									>
-										<span
-											className={`inline-block h-3 w-3 transform rounded-md bg-white transition-transform ${
-												formData.compliance_enabled
-													? "translate-x-5"
-													: "translate-x-1"
-											}`}
-										/>
-									</button>
+										checked={
+											complianceChoice ??
+											["on_demand", "scheduled"].includes(policyMode)
+										}
+										description={
+											groupDecides
+												? `${COMPLIANCE_START[policyMode]}. The policy of the group you picked decides this.`
+												: complianceChoice === undefined
+													? newHost
+														? `From its policy: ${COMPLIANCE_START[policyMode] ?? "Off"}`
+														: "From its policy"
+													: complianceChoice
+														? "Scheduled"
+														: "Off"
+										}
+										disabled={groupDecides}
+										onChange={(v) =>
+											setFormData({ ...formData, compliance_enabled: v })
+										}
+										className="w-full"
+									/>
 								</li>
 							</ul>
 						</div>
@@ -534,6 +747,15 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 								<p className="text-sm text-danger-700 dark:text-danger-300">
 									{error}
 								</p>
+								{licenceLimitHit && canManageLicense() && (
+									<Link
+										to={LICENCE_SETTINGS_PATH}
+										onClick={onClose}
+										className="mt-2 inline-flex min-h-[44px] items-center text-sm font-medium text-danger-800 underline dark:text-danger-200 md:min-h-0"
+									>
+										Open Licence settings
+									</Link>
+								)}
 							</div>
 						)}
 						<div className="flex justify-between pt-2">
@@ -547,7 +769,7 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 							<button
 								type="submit"
 								disabled={isSubmitting}
-								className="px-6 py-3 text-sm font-medium text-white bg-primary-600 rounded-lg hover:bg-primary-700 disabled:opacity-50 min-h-[44px]"
+								className="btn-primary px-6 py-3 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
 							>
 								{isSubmitting ? "Creating..." : "Next"}
 							</button>
@@ -556,7 +778,113 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 				)}
 
 				{/* Step 3: Copy command */}
-				{step === 3 && createdHost && (
+				{step === 3 && createdHost && platform === MACOS_PLATFORM && (
+					<div className="space-y-4">
+						<p className="text-sm text-secondary-600 dark:text-white">
+							Choose how to install the agent on this Mac. The wizard moves on
+							by itself once the agent connects.
+						</p>
+						<ServerUrlCorsWarning enabled={isOpen} />
+						<OptionToggle
+							checked={macTools}
+							onChange={setMacTools}
+							label={MAC_TOOLS_LABEL}
+							hint={MAC_TOOLS_HINT}
+						/>
+
+						<section className="border-2 border-primary-300 dark:border-primary-700 rounded-lg p-4 space-y-3">
+							<div className="flex items-center gap-2 flex-wrap">
+								<Package className="h-5 w-5 text-primary-600 dark:text-primary-400" />
+								<h4 className="text-sm font-semibold text-secondary-900 dark:text-white">
+									Installer package
+								</h4>
+								<span className="badge-primary">Recommended</span>
+							</div>
+							<MacOSPackageInstall
+								hostId={createdHost.id}
+								apiKey={plaintextApiKey}
+								macTools={macTools}
+							/>
+						</section>
+
+						<InstallPolicyToggles
+							allowReboot={allowReboot}
+							setAllowReboot={setAllowReboot}
+							allowDocker={allowDocker}
+							setAllowDocker={setAllowDocker}
+							commandOnly
+						/>
+
+						<section className="border border-secondary-200 dark:border-secondary-600 rounded-lg p-4 space-y-3">
+							<div className="flex items-center gap-2">
+								<Terminal className="h-5 w-5 text-secondary-600 dark:text-secondary-300" />
+								<h4 className="text-sm font-semibold text-secondary-900 dark:text-white">
+									Terminal
+								</h4>
+							</div>
+							<p className="text-sm text-secondary-600 dark:text-white">
+								Run this in Terminal on the Mac. It asks for your administrator
+								password.
+							</p>
+							<input
+								type="text"
+								readOnly
+								aria-label="Install command"
+								value={`curl ${curlFlags} "${buildInstallUrl()}" -H "X-API-ID: ${createdHost.api_id}" -H "X-API-KEY: ${plaintextApiKey}" | ${getShellCommand(false)}`}
+								className="input font-mono text-xs"
+							/>
+							<button
+								type="button"
+								onClick={handleCopy}
+								className="btn-outline w-full flex items-center justify-center gap-2 min-h-[44px]"
+							>
+								<Copy className="h-4 w-4" />
+								Copy command
+							</button>
+						</section>
+
+						<section className="border border-secondary-200 dark:border-secondary-600 rounded-lg p-4 space-y-2">
+							<div className="flex items-center gap-2">
+								<Server className="h-5 w-5 text-secondary-600 dark:text-secondary-300" />
+								<h4 className="text-sm font-semibold text-secondary-900 dark:text-white">
+									Fleet / MDM
+								</h4>
+							</div>
+							<p className="text-sm text-secondary-600 dark:text-white">
+								For many Macs, create a direct host auto-enrolment token in{" "}
+								<Link
+									to="/settings/integrations?tab=auto-enrollment-direct"
+									className="text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300 underline"
+								>
+									Settings &gt; Integrations
+								</Link>{" "}
+								and download its macOS configuration profile. Deploy the profile
+								and the package through your MDM, or install the package
+								silently:
+							</p>
+							<code className="block w-full px-3 py-2 rounded-lg bg-secondary-50 dark:bg-secondary-900 text-xs font-mono text-secondary-900 dark:text-white break-all">
+								sudo installer -pkg PatchMonAgent.pkg -target /
+							</code>
+						</section>
+
+						<div className="flex items-center justify-center gap-2 text-xs text-secondary-500 dark:text-secondary-300">
+							<RefreshCw className="h-4 w-4 animate-spin" />
+							<span>Waiting for the agent to connect...</span>
+						</div>
+
+						<div className="flex justify-between pt-2">
+							<button
+								type="button"
+								onClick={() => setStep(2)}
+								className="px-6 py-3 text-sm font-medium text-secondary-700 dark:text-secondary-200 bg-white dark:bg-secondary-700 border-2 border-secondary-300 dark:border-secondary-600 rounded-lg min-h-[44px]"
+							>
+								Back
+							</button>
+						</div>
+					</div>
+				)}
+
+				{step === 3 && createdHost && platform !== MACOS_PLATFORM && (
 					<div className="space-y-4">
 						<p className="text-sm text-secondary-600 dark:text-white">
 							Run this command on your{" "}
@@ -564,38 +892,33 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 								? "Windows"
 								: platform === "freebsd"
 									? "FreeBSD"
-									: "Linux"}{" "}
+									: platform === "proxmox"
+										? "Proxmox"
+										: "Linux"}{" "}
 							host to install the agent
 							{platform === "windows"
 								? " (run PowerShell as Administrator)"
-								: ""}
+								: platform === "proxmox"
+									? ", as root"
+									: ""}
 							. After copying, the wizard will wait for the connection.
 						</p>
 						<ServerUrlCorsWarning enabled={isOpen} />
+						{platform !== "windows" && policyToggles}
 						{platform === "windows" && (
 							<div className="flex flex-wrap items-center gap-4">
-								<label className="flex items-center gap-2 cursor-pointer">
-									<input
-										type="checkbox"
-										checked={windowsIgnoreSsl}
-										onChange={(e) => setWindowsIgnoreSsl(e.target.checked)}
-										className="rounded border-secondary-400 text-primary-600 focus:ring-primary-500"
-									/>
-									<span className="text-sm text-secondary-600 dark:text-white">
-										Self-signed certificate (SSL bypass)
-									</span>
-								</label>
-								<label className="flex items-center gap-2 cursor-pointer">
-									<input
-										type="checkbox"
-										checked={windowsUseCurl}
-										onChange={(e) => setWindowsUseCurl(e.target.checked)}
-										className="rounded border-secondary-400 text-primary-600 focus:ring-primary-500"
-									/>
-									<span className="text-sm text-secondary-600 dark:text-white">
-										Use curl instead of Invoke-WebRequest (if download fails)
-									</span>
-								</label>
+								<Toggle
+									size="sm"
+									checked={windowsIgnoreSsl}
+									onChange={setWindowsIgnoreSsl}
+									label="Self-signed certificate (SSL bypass)"
+								/>
+								<Toggle
+									size="sm"
+									checked={windowsUseCurl}
+									onChange={setWindowsUseCurl}
+									label="Use curl instead of Invoke-WebRequest (if download fails)"
+								/>
 							</div>
 						)}
 						<div className="flex flex-col gap-2">

@@ -1,9 +1,10 @@
-import { ChevronRight } from "lucide-react";
 import { useRef } from "react";
 import { Doughnut } from "react-chartjs-2";
-import { Link, useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import { useTheme } from "../../../contexts/ThemeContext";
+import FitChart from "../../charts/FitChart";
 import { getDoughnutOptions } from "../../compliance/widgets/chartOptions";
+import { ChartCardHeader } from "../../ui/CardLinkIcon";
 
 const SEVERITY_FILTERS = ["critical", "error", "warning", "informational"];
 
@@ -54,13 +55,20 @@ const AlertSeverityDoughnut = ({ stats }) => {
 
 	return (
 		<div className="card p-4 sm:p-6 w-full h-full flex flex-col">
-			<h3 className="text-lg font-medium text-secondary-900 dark:text-white mb-4 flex-shrink-0">
-				Alerts by Severity
-			</h3>
-			<div className="h-56 w-full flex items-center justify-center flex-1 min-h-0">
-				<div className="w-full h-full max-w-sm">
+			<ChartCardHeader
+				title="Alerts by Severity"
+				link={{ to: "/reporting?tab=alerts", label: "View all alerts" }}
+			/>
+			<div className="relative w-full flex-1 min-h-[12rem]">
+				<div className="absolute inset-0">
 					{has_data ? (
-						<Doughnut ref={chart_ref} data={chart_data} options={options} />
+						<FitChart
+							chart={Doughnut}
+							ref={chart_ref}
+							data={chart_data}
+							options={options}
+							className="w-full h-full"
+						/>
 					) : (
 						<div className="flex items-center justify-center h-full text-secondary-500 dark:text-white text-sm">
 							No active alerts
@@ -68,13 +76,6 @@ const AlertSeverityDoughnut = ({ stats }) => {
 					)}
 				</div>
 			</div>
-			<Link
-				to="/reporting?tab=alerts"
-				className="mt-3 flex items-center justify-center gap-1.5 w-full py-2 text-sm font-medium text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300 hover:underline flex-shrink-0"
-			>
-				View all alerts
-				<ChevronRight className="h-4 w-4" />
-			</Link>
 		</div>
 	);
 };

@@ -61,6 +61,27 @@ func (q *Queries) CountDockerHosts(ctx context.Context) (int32, error) {
 	return column_1, err
 }
 
+const countDockerRows = `-- name: CountDockerRows :one
+SELECT (CASE $1::text
+    WHEN 'containers' THEN (SELECT COUNT(*) FROM (SELECT 1 FROM docker_containers LIMIT $2::int) c)
+    WHEN 'images' THEN (SELECT COUNT(*) FROM (SELECT 1 FROM docker_images LIMIT $2::int) i)
+    WHEN 'volumes' THEN (SELECT COUNT(*) FROM (SELECT 1 FROM docker_volumes LIMIT $2::int) v)
+    ELSE (SELECT COUNT(*) FROM (SELECT 1 FROM docker_networks LIMIT $2::int) n) END)::bigint
+`
+
+type CountDockerRowsParams struct {
+	Kind string `json:"kind"`
+	Most int32  `json:"most"`
+}
+
+// How many rows a list can have, up to most.
+func (q *Queries) CountDockerRows(ctx context.Context, arg CountDockerRowsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countDockerRows, arg.Kind, arg.Most)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const countImages = `-- name: CountImages :one
 SELECT COUNT(*)::int FROM docker_images
 WHERE ($1::text IS NULL OR source = $1)
@@ -381,99 +402,13 @@ func (q *Queries) GetContainersByHostID(ctx context.Context, hostID string) ([]D
 	return items, nil
 }
 
-const getContainersByImageID = `-- name: GetContainersByImageID :many
-SELECT id, host_id, container_id, name, image_id, image_name, image_tag, status, state, ports, labels, created_at, started_at, updated_at, last_checked, image_stale, restart_count, image_digest FROM docker_containers WHERE image_id = $1 AND id != $2 LIMIT 10
-`
-
-type GetContainersByImageIDParams struct {
-	ImageID *string `json:"image_id"`
-	ID      string  `json:"id"`
-}
-
-func (q *Queries) GetContainersByImageID(ctx context.Context, arg GetContainersByImageIDParams) ([]DockerContainer, error) {
-	rows, err := q.db.Query(ctx, getContainersByImageID, arg.ImageID, arg.ID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []DockerContainer
-	for rows.Next() {
-		var i DockerContainer
-		if err := rows.Scan(
-			&i.ID,
-			&i.HostID,
-			&i.ContainerID,
-			&i.Name,
-			&i.ImageID,
-			&i.ImageName,
-			&i.ImageTag,
-			&i.Status,
-			&i.State,
-			&i.Ports,
-			&i.Labels,
-			&i.CreatedAt,
-			&i.StartedAt,
-			&i.UpdatedAt,
-			&i.LastChecked,
-			&i.ImageStale,
-			&i.RestartCount,
-			&i.ImageDigest,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const getContainersByImageIDAll = `-- name: GetContainersByImageIDAll :many
-SELECT id, host_id, container_id, name, image_id, image_name, image_tag, status, state, ports, labels, created_at, started_at, updated_at, last_checked, image_stale, restart_count, image_digest FROM docker_containers WHERE image_id = $1 LIMIT 100
-`
-
-func (q *Queries) GetContainersByImageIDAll(ctx context.Context, imageID *string) ([]DockerContainer, error) {
-	rows, err := q.db.Query(ctx, getContainersByImageIDAll, imageID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []DockerContainer
-	for rows.Next() {
-		var i DockerContainer
-		if err := rows.Scan(
-			&i.ID,
-			&i.HostID,
-			&i.ContainerID,
-			&i.Name,
-			&i.ImageID,
-			&i.ImageName,
-			&i.ImageTag,
-			&i.Status,
-			&i.State,
-			&i.Ports,
-			&i.Labels,
-			&i.CreatedAt,
-			&i.StartedAt,
-			&i.UpdatedAt,
-			&i.LastChecked,
-			&i.ImageStale,
-			&i.RestartCount,
-			&i.ImageDigest,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const getContainersByStatus = `-- name: GetContainersByStatus :many
-SELECT status, COUNT(*)::int as count FROM docker_containers GROUP BY status
+WITH counted AS (
+    SELECT status, COUNT(*) AS n, row_number() OVER (ORDER BY COUNT(*) DESC, status) <= 50 AS named
+    FROM docker_containers
+    GROUP BY status
+)
+SELECT (CASE WHEN named THEN status ELSE 'other' END)::text AS status, SUM(n)::int AS count FROM counted GROUP BY named, 1 ORDER BY named DESC, 2 DESC, 1
 `
 
 type GetContainersByStatusRow struct {
@@ -481,6 +416,7 @@ type GetContainersByStatusRow struct {
 	Count  int32  `json:"count"`
 }
 
+// The 50 most frequent, and 'other' for the rest: the texts come from agents.
 func (q *Queries) GetContainersByStatus(ctx context.Context) ([]GetContainersByStatusRow, error) {
 	rows, err := q.db.Query(ctx, getContainersByStatus)
 	if err != nil {
@@ -650,6 +586,31 @@ func (q *Queries) GetDockerImageCheckStats(ctx context.Context) (GetDockerImageC
 	row := q.db.QueryRow(ctx, getDockerImageCheckStats)
 	var i GetDockerImageCheckStatsRow
 	err := row.Scan(&i.ContainersNeedingRecreate, &i.LastImageCheckAt)
+	return i, err
+}
+
+const getHostDockerReadSize = `-- name: GetHostDockerReadSize :one
+SELECT COUNT(*)::bigint AS items, COALESCE(SUM(size), 0)::bigint AS text_bytes FROM (
+    SELECT COALESCE(octet_length(labels::text), 0) + COALESCE(octet_length(ports::text), 0) AS size FROM docker_containers WHERE docker_containers.host_id = $1
+    UNION ALL
+    SELECT COALESCE(octet_length(labels::text), 0) + COALESCE(octet_length(options::text), 0) FROM docker_volumes WHERE docker_volumes.host_id = $1
+    UNION ALL
+    SELECT COALESCE(octet_length(labels::text), 0) + COALESCE(octet_length(ipam::text), 0) FROM docker_networks WHERE docker_networks.host_id = $1
+    UNION ALL
+    SELECT 0 FROM docker_host_images WHERE docker_host_images.host_id = $1
+) items
+`
+
+type GetHostDockerReadSizeRow struct {
+	Items     int64 `json:"items"`
+	TextBytes int64 `json:"text_bytes"`
+}
+
+// How many containers, images, volumes and networks a host has, and the bytes of their labels, ports and options.
+func (q *Queries) GetHostDockerReadSize(ctx context.Context, hostID string) (GetHostDockerReadSizeRow, error) {
+	row := q.db.QueryRow(ctx, getHostDockerReadSize, hostID)
+	var i GetHostDockerReadSizeRow
+	err := row.Scan(&i.Items, &i.TextBytes)
 	return i, err
 }
 
@@ -1015,9 +976,13 @@ func (q *Queries) GetImagesByIDs(ctx context.Context, dollar_1 []string) ([]Dock
 }
 
 const getImagesBySource = `-- name: GetImagesBySource :many
-SELECT source, COUNT(*)::int as count FROM docker_images di
-WHERE (EXISTS (SELECT 1 FROM docker_containers dc0 WHERE dc0.image_id = di.id) OR EXISTS (SELECT 1 FROM docker_host_images dhi0 WHERE dhi0.image_id = di.id))
-GROUP BY source
+WITH counted AS (
+    SELECT source, COUNT(*) AS n, row_number() OVER (ORDER BY COUNT(*) DESC, source) <= 50 AS named
+    FROM docker_images di
+    WHERE (EXISTS (SELECT 1 FROM docker_containers dc0 WHERE dc0.image_id = di.id) OR EXISTS (SELECT 1 FROM docker_host_images dhi0 WHERE dhi0.image_id = di.id))
+    GROUP BY source
+)
+SELECT (CASE WHEN named THEN source ELSE 'other' END)::text AS source, SUM(n)::int AS count FROM counted GROUP BY named, 1 ORDER BY named DESC, 2 DESC, 1
 `
 
 type GetImagesBySourceRow struct {
@@ -1025,6 +990,7 @@ type GetImagesBySourceRow struct {
 	Count  int32  `json:"count"`
 }
 
+// The 50 most frequent, and 'other' for the rest: the texts come from agents.
 func (q *Queries) GetImagesBySource(ctx context.Context) ([]GetImagesBySourceRow, error) {
 	rows, err := q.db.Query(ctx, getImagesBySource)
 	if err != nil {
@@ -1245,8 +1211,43 @@ func (q *Queries) InsertDockerImageFromContainer(ctx context.Context, arg Insert
 	return id, err
 }
 
+const listContainerStatesByHostID = `-- name: ListContainerStatesByHostID :many
+SELECT container_id, name, status FROM docker_containers WHERE host_id = $1
+`
+
+type ListContainerStatesByHostIDRow struct {
+	ContainerID string `json:"container_id"`
+	Name        string `json:"name"`
+	Status      string `json:"status"`
+}
+
+func (q *Queries) ListContainerStatesByHostID(ctx context.Context, hostID string) ([]ListContainerStatesByHostIDRow, error) {
+	rows, err := q.db.Query(ctx, listContainerStatesByHostID, hostID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListContainerStatesByHostIDRow
+	for rows.Next() {
+		var i ListContainerStatesByHostIDRow
+		if err := rows.Scan(&i.ContainerID, &i.Name, &i.Status); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listContainers = `-- name: ListContainers :many
-SELECT id, host_id, container_id, name, image_id, image_name, image_tag, status, state, ports, labels, created_at, started_at, updated_at, last_checked, image_stale, restart_count, image_digest FROM docker_containers
+SELECT id, host_id, container_id, name, image_id, image_name, image_tag, status, state, (CASE WHEN octet_length(ports::text) <= 1024 THEN ports END)::jsonb AS ports,
+    (CASE WHEN octet_length(labels::text) <= 1024 THEN labels WHEN labels IS NOT NULL THEN jsonb_strip_nulls(jsonb_build_object(
+        'com.docker.compose.project', left(labels ->> 'com.docker.compose.project', 255), 'com.docker.compose.service', left(labels ->> 'com.docker.compose.service', 255)))
+    END)::jsonb AS labels,
+    created_at, started_at, updated_at, last_checked, image_stale, restart_count, image_digest
+FROM docker_containers
 WHERE ($1::text IS NULL OR status = $1)
 AND ($2::text IS NULL OR host_id = $2)
 AND ($3::text IS NULL OR image_id = $3)
@@ -1264,7 +1265,29 @@ type ListContainersParams struct {
 	Limit   int32   `json:"limit"`
 }
 
-func (q *Queries) ListContainers(ctx context.Context, arg ListContainersParams) ([]DockerContainer, error) {
+type ListContainersRow struct {
+	ID           string           `json:"id"`
+	HostID       string           `json:"host_id"`
+	ContainerID  string           `json:"container_id"`
+	Name         string           `json:"name"`
+	ImageID      *string          `json:"image_id"`
+	ImageName    string           `json:"image_name"`
+	ImageTag     string           `json:"image_tag"`
+	Status       string           `json:"status"`
+	State        *string          `json:"state"`
+	Ports        []byte           `json:"ports"`
+	Labels       []byte           `json:"labels"`
+	CreatedAt    pgtype.Timestamp `json:"created_at"`
+	StartedAt    pgtype.Timestamp `json:"started_at"`
+	UpdatedAt    pgtype.Timestamp `json:"updated_at"`
+	LastChecked  pgtype.Timestamp `json:"last_checked"`
+	ImageStale   bool             `json:"image_stale"`
+	RestartCount int32            `json:"restart_count"`
+	ImageDigest  *string          `json:"image_digest"`
+}
+
+// Up to 10,000 rows, so large label sets are left out. The detail query has them.
+func (q *Queries) ListContainers(ctx context.Context, arg ListContainersParams) ([]ListContainersRow, error) {
 	rows, err := q.db.Query(ctx, listContainers,
 		arg.Status,
 		arg.HostID,
@@ -1277,9 +1300,85 @@ func (q *Queries) ListContainers(ctx context.Context, arg ListContainersParams) 
 		return nil, err
 	}
 	defer rows.Close()
-	var items []DockerContainer
+	var items []ListContainersRow
 	for rows.Next() {
-		var i DockerContainer
+		var i ListContainersRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.HostID,
+			&i.ContainerID,
+			&i.Name,
+			&i.ImageID,
+			&i.ImageName,
+			&i.ImageTag,
+			&i.Status,
+			&i.State,
+			&i.Ports,
+			&i.Labels,
+			&i.CreatedAt,
+			&i.StartedAt,
+			&i.UpdatedAt,
+			&i.LastChecked,
+			&i.ImageStale,
+			&i.RestartCount,
+			&i.ImageDigest,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listContainersOfImage = `-- name: ListContainersOfImage :many
+SELECT id, host_id, container_id, name, image_id, image_name, image_tag, status, state, (CASE WHEN octet_length(ports::text) <= 1024 THEN ports END)::jsonb AS ports,
+    (CASE WHEN octet_length(labels::text) <= 1024 THEN labels WHEN labels IS NOT NULL THEN jsonb_strip_nulls(jsonb_build_object(
+        'com.docker.compose.project', left(labels ->> 'com.docker.compose.project', 255), 'com.docker.compose.service', left(labels ->> 'com.docker.compose.service', 255)))
+    END)::jsonb AS labels,
+    created_at, started_at, updated_at, last_checked, image_stale, restart_count, image_digest
+FROM docker_containers WHERE image_id = $1 AND id <> $2::text LIMIT $3
+`
+
+type ListContainersOfImageParams struct {
+	ImageID  *string `json:"image_id"`
+	ExceptID string  `json:"except_id"`
+	Limit    int32   `json:"limit"`
+}
+
+type ListContainersOfImageRow struct {
+	ID           string           `json:"id"`
+	HostID       string           `json:"host_id"`
+	ContainerID  string           `json:"container_id"`
+	Name         string           `json:"name"`
+	ImageID      *string          `json:"image_id"`
+	ImageName    string           `json:"image_name"`
+	ImageTag     string           `json:"image_tag"`
+	Status       string           `json:"status"`
+	State        *string          `json:"state"`
+	Ports        []byte           `json:"ports"`
+	Labels       []byte           `json:"labels"`
+	CreatedAt    pgtype.Timestamp `json:"created_at"`
+	StartedAt    pgtype.Timestamp `json:"started_at"`
+	UpdatedAt    pgtype.Timestamp `json:"updated_at"`
+	LastChecked  pgtype.Timestamp `json:"last_checked"`
+	ImageStale   bool             `json:"image_stale"`
+	RestartCount int32            `json:"restart_count"`
+	ImageDigest  *string          `json:"image_digest"`
+}
+
+// The same columns as ListContainers.
+func (q *Queries) ListContainersOfImage(ctx context.Context, arg ListContainersOfImageParams) ([]ListContainersOfImageRow, error) {
+	rows, err := q.db.Query(ctx, listContainersOfImage, arg.ImageID, arg.ExceptID, arg.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListContainersOfImageRow
+	for rows.Next() {
+		var i ListContainersOfImageRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.HostID,
@@ -1495,7 +1594,10 @@ func (q *Queries) ListImages(ctx context.Context, arg ListImagesParams) ([]Docke
 }
 
 const listNetworks = `-- name: ListNetworks :many
-SELECT id, host_id, network_id, name, driver, scope, ipv6_enabled, internal, attachable, ingress, config_only, labels, ipam, container_count, created_at, updated_at, last_checked FROM docker_networks
+SELECT id, host_id, network_id, name, driver, scope, ipv6_enabled, internal, attachable, ingress, config_only, (CASE WHEN octet_length(labels::text) <= 1024 THEN labels END)::jsonb AS labels,
+    (CASE WHEN octet_length(ipam::text) <= 1024 THEN ipam END)::jsonb AS ipam,
+    container_count, created_at, updated_at, last_checked
+FROM docker_networks
 WHERE ($1::text IS NULL OR driver = $1)
 AND ($2::text IS NULL OR name ILIKE '%' || $2 || '%')
 ORDER BY updated_at DESC
@@ -1509,7 +1611,28 @@ type ListNetworksParams struct {
 	Limit  int32   `json:"limit"`
 }
 
-func (q *Queries) ListNetworks(ctx context.Context, arg ListNetworksParams) ([]DockerNetwork, error) {
+type ListNetworksRow struct {
+	ID             string           `json:"id"`
+	HostID         string           `json:"host_id"`
+	NetworkID      string           `json:"network_id"`
+	Name           string           `json:"name"`
+	Driver         string           `json:"driver"`
+	Scope          string           `json:"scope"`
+	Ipv6Enabled    bool             `json:"ipv6_enabled"`
+	Internal       bool             `json:"internal"`
+	Attachable     bool             `json:"attachable"`
+	Ingress        bool             `json:"ingress"`
+	ConfigOnly     bool             `json:"config_only"`
+	Labels         []byte           `json:"labels"`
+	Ipam           []byte           `json:"ipam"`
+	ContainerCount int32            `json:"container_count"`
+	CreatedAt      pgtype.Timestamp `json:"created_at"`
+	UpdatedAt      pgtype.Timestamp `json:"updated_at"`
+	LastChecked    pgtype.Timestamp `json:"last_checked"`
+}
+
+// Up to 10,000 rows, so large label sets are left out. The detail query has them.
+func (q *Queries) ListNetworks(ctx context.Context, arg ListNetworksParams) ([]ListNetworksRow, error) {
 	rows, err := q.db.Query(ctx, listNetworks,
 		arg.Driver,
 		arg.Search,
@@ -1520,9 +1643,9 @@ func (q *Queries) ListNetworks(ctx context.Context, arg ListNetworksParams) ([]D
 		return nil, err
 	}
 	defer rows.Close()
-	var items []DockerNetwork
+	var items []ListNetworksRow
 	for rows.Next() {
-		var i DockerNetwork
+		var i ListNetworksRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.HostID,
@@ -1630,7 +1753,10 @@ func (q *Queries) ListOrphanedImages(ctx context.Context) ([]ListOrphanedImagesR
 }
 
 const listVolumes = `-- name: ListVolumes :many
-SELECT id, host_id, volume_id, name, driver, mountpoint, renderer, scope, labels, options, size_bytes, ref_count, created_at, updated_at, last_checked FROM docker_volumes
+SELECT id, host_id, volume_id, name, driver, mountpoint, renderer, scope, (CASE WHEN octet_length(labels::text) <= 1024 THEN labels END)::jsonb AS labels,
+    (CASE WHEN octet_length(options::text) <= 1024 THEN options END)::jsonb AS options,
+    size_bytes, ref_count, created_at, updated_at, last_checked
+FROM docker_volumes
 WHERE ($1::text IS NULL OR driver = $1)
 AND ($2::text IS NULL OR name ILIKE '%' || $2 || '%')
 ORDER BY updated_at DESC
@@ -1644,7 +1770,26 @@ type ListVolumesParams struct {
 	Limit  int32   `json:"limit"`
 }
 
-func (q *Queries) ListVolumes(ctx context.Context, arg ListVolumesParams) ([]DockerVolume, error) {
+type ListVolumesRow struct {
+	ID          string           `json:"id"`
+	HostID      string           `json:"host_id"`
+	VolumeID    string           `json:"volume_id"`
+	Name        string           `json:"name"`
+	Driver      string           `json:"driver"`
+	Mountpoint  *string          `json:"mountpoint"`
+	Renderer    *string          `json:"renderer"`
+	Scope       string           `json:"scope"`
+	Labels      []byte           `json:"labels"`
+	Options     []byte           `json:"options"`
+	SizeBytes   *int64           `json:"size_bytes"`
+	RefCount    int32            `json:"ref_count"`
+	CreatedAt   pgtype.Timestamp `json:"created_at"`
+	UpdatedAt   pgtype.Timestamp `json:"updated_at"`
+	LastChecked pgtype.Timestamp `json:"last_checked"`
+}
+
+// Up to 10,000 rows, so large label sets are left out. The detail query has them.
+func (q *Queries) ListVolumes(ctx context.Context, arg ListVolumesParams) ([]ListVolumesRow, error) {
 	rows, err := q.db.Query(ctx, listVolumes,
 		arg.Driver,
 		arg.Search,
@@ -1655,9 +1800,9 @@ func (q *Queries) ListVolumes(ctx context.Context, arg ListVolumesParams) ([]Doc
 		return nil, err
 	}
 	defer rows.Close()
-	var items []DockerVolume
+	var items []ListVolumesRow
 	for rows.Next() {
-		var i DockerVolume
+		var i ListVolumesRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.HostID,

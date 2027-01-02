@@ -67,7 +67,9 @@ func TestAgentBinaryName(t *testing.T) {
 		{"windows", "amd64", "patchmon-agent-windows-amd64.exe"},
 		{"windows", "arm64", "patchmon-agent-windows-arm64.exe"},
 		{"windows", "386", ""},
-		{"darwin", "amd64", ""},
+		{"darwin", "amd64", "patchmon-agent-darwin-amd64"},
+		{"darwin", "arm64", "patchmon-agent-darwin-arm64"},
+		{"darwin", "386", ""},
 		{"linux", "../../etc/passwd", ""},
 		{"linux", "amd64/../../../etc/passwd", ""},
 		{"../../etc", "passwd", ""},
@@ -99,7 +101,8 @@ func TestSupportedAgentArches(t *testing.T) {
 		{"linux", []string{"386", "amd64", "arm", "arm64"}},
 		{"freebsd", []string{"386", "amd64", "arm", "arm64"}},
 		{"windows", []string{"amd64", "arm64"}},
-		{"darwin", []string{}},
+		{"darwin", []string{"amd64", "arm64"}},
+		{"solaris", []string{}},
 	}
 
 	for _, tt := range tests {
@@ -305,7 +308,7 @@ func foreignArch() string {
 // buildFixtureAgent cross-compiles a stand-in agent stamped with the same
 // -ldflags the real build uses, so build-info parsing is exercised against a
 // genuine binary for the target platform. An empty version omits the -X flag.
-func buildFixtureAgent(t *testing.T, goos, goarch, version string) string {
+func buildFixtureAgent(t *testing.T, goos, goarch, version string, flags ...string) string {
 	t.Helper()
 
 	if _, err := exec.LookPath("go"); err != nil {
@@ -341,7 +344,7 @@ func buildFixtureAgent(t *testing.T, goos, goarch, version string) string {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "go", "build", "-ldflags", ldflags, "-o", outPath, ".")
+	cmd := exec.CommandContext(ctx, "go", slices.Concat([]string{"build"}, flags, []string{"-ldflags", ldflags, "-o", outPath, "."})...)
 	cmd.Dir = srcDir
 	cmd.Env = append(os.Environ(),
 		"GOOS="+goos,

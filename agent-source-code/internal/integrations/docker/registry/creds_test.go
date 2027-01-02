@@ -5,10 +5,12 @@ import (
 	"encoding/base64"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func writeConfig(t *testing.T, body string) string {
@@ -111,6 +113,13 @@ esac
 	if err := os.WriteFile(filepath.Join(binDir, "docker-credential-fake"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	// The first exec of a freshly written script can stall on macOS while it is scanned, longer than the helper timeout on a loaded machine.
+	prevTimeout := helperTimeout
+	helperTimeout = 2 * time.Minute
+	t.Cleanup(func() { helperTimeout = prevTimeout })
+	warm := exec.Command(filepath.Join(binDir, "docker-credential-fake"), "warm")
+	warm.Stdin = strings.NewReader("warm\n")
+	_ = warm.Run()
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	path := writeConfig(t, `{
@@ -149,5 +158,29 @@ esac
 	}
 	if strings.Contains(string(log), "evil") {
 		t.Error("helper ran for a rejected helper name")
+	}
+}
+
+func TestCredentialHelpersSkipped(t *testing.T) {
+	path := writeConfig(t, `{
+		"credsStore": "desktop",
+		"auths": {"ghcr.io": {"auth": "dXNlcjpwYXNz"}, "quay.io": {}}
+	}`)
+	cfg, err := LoadDockerConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.skipHelpers = true
+	if !cfg.HelpersSkipped() {
+		t.Error("HelpersSkipped should report the unusable credsStore")
+	}
+	if got, ok := cfg.Lookup(context.Background(), "ghcr.io"); !ok || got.Username != "user" {
+		t.Errorf("inline auth must still work: ok=%v", ok)
+	}
+	if _, ok := cfg.Lookup(context.Background(), "quay.io"); ok {
+		t.Error("a helper-only registry must fall back to anonymous")
+	}
+	if (&DockerConfig{skipHelpers: true}).HelpersSkipped() {
+		t.Error("no helpers configured, nothing skipped")
 	}
 }

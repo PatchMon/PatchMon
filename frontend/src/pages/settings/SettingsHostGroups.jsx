@@ -1,11 +1,25 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Edit, Plus, Server, Trash2 } from "lucide-react";
-import { useEffect, useId, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import {
+	AlertTriangle,
+	Edit,
+	Plus,
+	Search,
+	Server,
+	Trash2,
+} from "lucide-react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import LoadError from "../../components/LoadError";
+import PageHeader from "../../components/layout/PageHeader";
 import ModalPortal from "../../components/ui/ModalPortal";
+import TableShell from "../../components/ui/TableShell";
+import { useDialogFocus } from "../../components/ui/useDialogFocus";
+import { useToast } from "../../contexts/ToastContext";
 import { hostGroupsAPI } from "../../utils/api";
+import { failedToLoad } from "../../utils/loadErrors";
+import { refusalMessage } from "../../utils/policiesApi";
 
-const SettingsHostGroups = () => {
+const SettingsHostGroups = ({ groupClients = { shown: false } }) => {
 	const [showCreateModal, setShowCreateModal] = useState(false);
 	const [showEditModal, setShowEditModal] = useState(false);
 	const [selectedGroup, setSelectedGroup] = useState(null);
@@ -13,17 +27,45 @@ const SettingsHostGroups = () => {
 	const [groupToDelete, setGroupToDelete] = useState(null);
 
 	const queryClient = useQueryClient();
+	const toast = useToast();
 	const navigate = useNavigate();
+	const [searchParams, setSearchParams] = useSearchParams();
+	const searchParam = searchParams.get("search");
+	const [searchTerm, setSearchTerm] = useState(() => searchParam || "");
+	const [debouncedSearch, setDebouncedSearch] = useState(() =>
+		(searchParam || "").trim(),
+	);
+
+	useEffect(() => {
+		if (searchParam === null) return;
+		setSearchTerm((prev) => (prev.trim() === searchParam ? prev : searchParam));
+	}, [searchParam]);
+
+	useEffect(() => {
+		const timer = setTimeout(() => setDebouncedSearch(searchTerm.trim()), 400);
+		return () => clearTimeout(timer);
+	}, [searchTerm]);
+
+	useEffect(() => {
+		if ((searchParam || "") === debouncedSearch) return;
+		setSearchParams(
+			(prev) => {
+				const next = new URLSearchParams(prev);
+				if (debouncedSearch) next.set("search", debouncedSearch);
+				else next.delete("search");
+				return next;
+			},
+			{ replace: true },
+		);
+	}, [debouncedSearch, searchParam, setSearchParams]);
 
 	// Fetch host groups
-	const {
-		data: hostGroups,
-		isLoading,
-		error,
-	} = useQuery({
+	const groupsQuery = useQuery({
 		queryKey: ["hostGroups"],
 		queryFn: () => hostGroupsAPI.list().then((res) => res.data),
 	});
+	const { data: hostGroups, isLoading } = groupsQuery;
+	const error = failedToLoad(groupsQuery);
 
 	// Create host group mutation
 	const createMutation = useMutation({
@@ -33,7 +75,7 @@ const SettingsHostGroups = () => {
 			setShowCreateModal(false);
 		},
 		onError: (error) => {
-			console.error("Failed to create host group:", error);
+			toast.error(refusalMessage(error, "Could not create the host group"));
 		},
 	});
 
@@ -46,7 +88,7 @@ const SettingsHostGroups = () => {
 			setSelectedGroup(null);
 		},
 		onError: (error) => {
-			console.error("Failed to update host group:", error);
+			toast.error(refusalMessage(error, "Could not save the host group"));
 		},
 	});
 
@@ -59,9 +101,20 @@ const SettingsHostGroups = () => {
 			setGroupToDelete(null);
 		},
 		onError: (error) => {
-			console.error("Failed to delete host group:", error);
+			toast.error(refusalMessage(error, "Could not delete the host group"));
 		},
 	});
+
+	const visibleGroups = useMemo(() => {
+		if (!hostGroups) return hostGroups;
+		const q = debouncedSearch.toLowerCase();
+		if (!q) return hostGroups;
+		return hostGroups.filter(
+			(g) =>
+				g.name?.toLowerCase().includes(q) ||
+				g.description?.toLowerCase().includes(q),
+		);
+	}, [hostGroups, debouncedSearch]);
 
 	const handleCreate = (data) => {
 		createMutation.mutate(data);
@@ -101,26 +154,40 @@ const SettingsHostGroups = () => {
 
 	return (
 		<div className="space-y-6">
-			{/* Header */}
-			<div className="flex justify-end items-center">
-				<button
-					type="button"
-					onClick={() => setShowCreateModal(true)}
-					className="btn-primary flex items-center gap-2 w-full sm:w-auto justify-center sm:justify-end"
-					title="Create host group"
-				>
-					<Plus className="h-4 w-4" />
-					Create Group
-				</button>
-			</div>
+			<PageHeader
+				actions={
+					<button
+						type="button"
+						onClick={() => setShowCreateModal(true)}
+						className="btn-primary flex items-center gap-2"
+					>
+						<Plus className="h-4 w-4" />
+						Create Group
+					</button>
+				}
+			/>
+
+			{hostGroups?.length > 0 && (
+				<div className="relative">
+					<Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-secondary-400 dark:text-white" />
+					<input
+						type="text"
+						value={searchTerm}
+						onChange={(e) => setSearchTerm(e.target.value)}
+						placeholder="Search host groups..."
+						aria-label="Search host groups"
+						className="pl-10 pr-4 py-2 w-full min-h-[44px] md:min-h-0 border border-secondary-300 dark:border-secondary-600 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white placeholder-secondary-500 dark:placeholder-secondary-400"
+					/>
+				</div>
+			)}
 
 			{/* Host Groups Table */}
 			<div className="bg-white dark:bg-secondary-800 shadow overflow-hidden sm:rounded-lg">
-				{hostGroups && hostGroups.length > 0 ? (
+				{visibleGroups && visibleGroups.length > 0 ? (
 					<>
 						{/* Mobile Card Layout */}
 						<div className="md:hidden space-y-3 p-4">
-							{hostGroups.map((group) => (
+							{visibleGroups.map((group) => (
 								<div key={group.id} className="card p-4 space-y-3">
 									{/* Group Name and Color */}
 									<div className="flex items-center gap-3">
@@ -147,6 +214,13 @@ const SettingsHostGroups = () => {
 									{group.description && (
 										<div className="text-sm text-secondary-500 dark:text-white">
 											{group.description}
+										</div>
+									)}
+
+									{groupClients.shown && (
+										<div className="text-sm text-secondary-900 dark:text-white">
+											Client:{" "}
+											{groupClients.nameOf(group.id) ?? groupClients.noName}
 										</div>
 									)}
 
@@ -177,29 +251,34 @@ const SettingsHostGroups = () => {
 						</div>
 
 						{/* Desktop Table Layout */}
-						<div className="hidden md:block overflow-x-auto">
+						<TableShell className="hidden md:block">
 							<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 								<thead className="bg-secondary-50 dark:bg-secondary-700">
 									<tr>
-										<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+										<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
 											Group
 										</th>
-										<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+										<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
 											Description
 										</th>
-										<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
-											Color
+										{groupClients.shown && (
+											<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
+												Client
+											</th>
+										)}
+										<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
+											Colour
 										</th>
-										<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+										<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
 											Hosts
 										</th>
-										<th className="px-6 py-3 text-right text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+										<th className="px-6 py-3 text-right text-xs font-medium text-secondary-500 dark:text-white">
 											Actions
 										</th>
 									</tr>
 								</thead>
 								<tbody className="bg-white dark:bg-secondary-800 divide-y divide-secondary-200 dark:divide-secondary-600">
-									{hostGroups.map((group) => (
+									{visibleGroups.map((group) => (
 										<tr
 											key={group.id}
 											className="hover:bg-secondary-50 dark:hover:bg-secondary-700"
@@ -224,6 +303,15 @@ const SettingsHostGroups = () => {
 													)}
 												</div>
 											</td>
+											{groupClients.shown && (
+												<td className="px-6 py-4 text-sm text-secondary-900 dark:text-white">
+													{groupClients.nameOf(group.id) ?? (
+														<span className="text-secondary-400 italic">
+															{groupClients.noName}
+														</span>
+													)}
+												</td>
+											)}
 											<td className="px-6 py-4 whitespace-nowrap">
 												<div className="flex items-center">
 													<div
@@ -261,7 +349,7 @@ const SettingsHostGroups = () => {
 									))}
 								</tbody>
 							</table>
-						</div>
+						</TableShell>
 					</>
 				) : isLoading ? (
 					<div className="p-12 text-center">
@@ -271,29 +359,31 @@ const SettingsHostGroups = () => {
 					</div>
 				) : error ? (
 					<div className="p-6">
-						<div className="bg-danger-50 dark:bg-danger-900 border border-danger-200 dark:border-danger-700 rounded-md p-4">
-							<div className="flex">
-								<AlertTriangle className="h-5 w-5 text-danger-400 dark:text-danger-300" />
-								<div className="ml-3">
-									<h3 className="text-sm font-medium text-danger-800 dark:text-danger-200">
-										Error loading host groups
-									</h3>
-									<p className="text-sm text-danger-700 dark:text-danger-300 mt-1">
-										{error.message || "Failed to load host groups"}
-									</p>
-								</div>
-							</div>
-						</div>
+						<LoadError query={groupsQuery} what="the host groups" />
 					</div>
 				) : (
 					<div className="p-12 text-center">
-						<Server className="h-12 w-12 text-secondary-400 mx-auto mb-4" />
-						<p className="text-secondary-500 dark:text-white">
-							No host groups found
-						</p>
-						<p className="text-sm text-secondary-400 dark:text-white mt-2">
-							Click "Create Group" to create the first host group
-						</p>
+						{hostGroups?.length > 0 ? (
+							<>
+								<Search className="h-12 w-12 text-secondary-400 mx-auto mb-4" />
+								<p className="text-secondary-500 dark:text-white">
+									No host groups match your search
+								</p>
+								<p className="text-sm text-secondary-400 dark:text-white mt-2">
+									Try adjusting your search terms
+								</p>
+							</>
+						) : (
+							<>
+								<Server className="h-12 w-12 text-secondary-400 mx-auto mb-4" />
+								<p className="text-secondary-500 dark:text-white">
+									No host groups found
+								</p>
+								<p className="text-sm text-secondary-400 dark:text-white mt-2">
+									Click "Create Group" to create the first host group
+								</p>
+							</>
+						)}
 					</div>
 				)}
 			</div>
@@ -324,6 +414,7 @@ const SettingsHostGroups = () => {
 			{showDeleteModal && groupToDelete && (
 				<DeleteHostGroupModal
 					group={groupToDelete}
+					warning={groupClients.deleteWarning?.(groupToDelete.id)}
 					onClose={() => {
 						setShowDeleteModal(false);
 						setGroupToDelete(null);
@@ -341,6 +432,13 @@ const CreateHostGroupModal = ({ onClose, onSubmit, isLoading }) => {
 	const nameId = useId();
 	const descriptionId = useId();
 	const colorId = useId();
+	const panelRef = useRef(null);
+	useDialogFocus(panelRef, {
+		isOpen: true,
+		onClose: () => {
+			if (!isLoading) onClose();
+		},
+	});
 	const [formData, setFormData] = useState({
 		name: "",
 		description: "",
@@ -361,8 +459,17 @@ const CreateHostGroupModal = ({ onClose, onSubmit, isLoading }) => {
 
 	const modal = (
 		<div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[120]">
-			<div className="bg-white dark:bg-secondary-800 rounded-lg p-6 w-full max-w-md">
-				<h3 className="text-lg font-semibold text-secondary-900 dark:text-white mb-4">
+			<div
+				ref={panelRef}
+				role="dialog"
+				aria-modal="true"
+				aria-labelledby="create-host-group-title"
+				className="bg-white dark:bg-secondary-800 rounded-lg p-6 w-full max-w-md"
+			>
+				<h3
+					id="create-host-group-title"
+					className="text-lg font-semibold text-secondary-900 dark:text-white mb-4"
+				>
 					Create Host Group
 				</h3>
 
@@ -409,7 +516,7 @@ const CreateHostGroupModal = ({ onClose, onSubmit, isLoading }) => {
 							htmlFor={colorId}
 							className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-1"
 						>
-							Color
+							Colour
 						</label>
 						<div className="flex items-center gap-3">
 							<input
@@ -457,6 +564,13 @@ const EditHostGroupModal = ({ group, onClose, onSubmit, isLoading }) => {
 	const editNameId = useId();
 	const editDescriptionId = useId();
 	const editColorId = useId();
+	const panelRef = useRef(null);
+	useDialogFocus(panelRef, {
+		isOpen: true,
+		onClose: () => {
+			if (!isLoading) onClose();
+		},
+	});
 	const [formData, setFormData] = useState({
 		name: group.name,
 		description: group.description || "",
@@ -477,8 +591,17 @@ const EditHostGroupModal = ({ group, onClose, onSubmit, isLoading }) => {
 
 	const modal = (
 		<div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[120]">
-			<div className="bg-white dark:bg-secondary-800 rounded-lg p-6 w-full max-w-md">
-				<h3 className="text-lg font-semibold text-secondary-900 dark:text-white mb-4">
+			<div
+				ref={panelRef}
+				role="dialog"
+				aria-modal="true"
+				aria-labelledby="edit-host-group-title"
+				className="bg-white dark:bg-secondary-800 rounded-lg p-6 w-full max-w-md"
+			>
+				<h3
+					id="edit-host-group-title"
+					className="text-lg font-semibold text-secondary-900 dark:text-white mb-4"
+				>
 					Edit Host Group
 				</h3>
 
@@ -525,7 +648,7 @@ const EditHostGroupModal = ({ group, onClose, onSubmit, isLoading }) => {
 							htmlFor={editColorId}
 							className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-1"
 						>
-							Color
+							Colour
 						</label>
 						<div className="flex items-center gap-3">
 							<input
@@ -592,25 +715,49 @@ const EditHostGroupModal = ({ group, onClose, onSubmit, isLoading }) => {
 };
 
 // Delete Confirmation Modal
-const DeleteHostGroupModal = ({ group, onClose, onConfirm, isLoading }) => {
+const DeleteHostGroupModal = ({
+	group,
+	warning,
+	onClose,
+	onConfirm,
+	isLoading,
+}) => {
 	// Fetch hosts for this group
-	const { data: hostsData } = useQuery({
+	const hostsQuery = useQuery({
 		queryKey: ["hostGroupHosts", group?.id],
 		queryFn: () => hostGroupsAPI.getHosts(group.id).then((res) => res.data),
 		enabled: !!group && group._count?.hosts > 0,
 	});
 
-	const hosts = hostsData || [];
+	const hosts = hostsQuery.data || [];
+	const panelRef = useRef(null);
+	const cancelRef = useRef(null);
+	useDialogFocus(panelRef, {
+		isOpen: true,
+		onClose: () => {
+			if (!isLoading) onClose();
+		},
+		initialFocusRef: cancelRef,
+	});
 
 	const modal = (
 		<div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[120]">
-			<div className="bg-white dark:bg-secondary-800 rounded-lg p-6 w-full max-w-md max-h-[90vh] overflow-y-auto">
+			<div
+				ref={panelRef}
+				role="dialog"
+				aria-modal="true"
+				aria-labelledby="delete-host-group-title"
+				className="bg-white dark:bg-secondary-800 rounded-lg p-6 w-full max-w-md max-h-[90vh] overflow-y-auto"
+			>
 				<div className="flex items-center gap-3 mb-4">
 					<div className="w-10 h-10 bg-danger-100 rounded-full flex items-center justify-center">
 						<AlertTriangle className="h-5 w-5 text-danger-600" />
 					</div>
 					<div>
-						<h3 className="text-lg font-semibold text-secondary-900 dark:text-white">
+						<h3
+							id="delete-host-group-title"
+							className="text-lg font-semibold text-secondary-900 dark:text-white"
+						>
 							Delete Host Group
 						</h3>
 						<p className="text-sm text-secondary-600 dark:text-white">
@@ -624,6 +771,11 @@ const DeleteHostGroupModal = ({ group, onClose, onConfirm, isLoading }) => {
 						Are you sure you want to delete the host group{" "}
 						<span className="font-semibold">"{group.name}"</span>?
 					</p>
+					{warning && (
+						<p className="mt-3 rounded-md border border-warning-200 bg-warning-50 p-3 text-sm text-warning-800 dark:border-warning-700 dark:bg-warning-900/30 dark:text-warning-200">
+							{warning}
+						</p>
+					)}
 					{group._count?.hosts > 0 && (
 						<div className="mt-3 p-3 bg-blue-50 border border-blue-200 rounded-md">
 							<p className="text-sm text-blue-800 mb-2">
@@ -632,6 +784,7 @@ const DeleteHostGroupModal = ({ group, onClose, onConfirm, isLoading }) => {
 								{group._count?.hosts !== 1 ? "s" : ""}. These hosts will be
 								moved to "No group" after deletion.
 							</p>
+							<LoadError query={hostsQuery} what="the hosts in it" compact />
 							{hosts.length > 0 && (
 								<div className="mt-2">
 									<p className="text-xs font-medium text-blue-900 mb-1">
@@ -656,6 +809,7 @@ const DeleteHostGroupModal = ({ group, onClose, onConfirm, isLoading }) => {
 
 				<div className="flex justify-end gap-3">
 					<button
+						ref={cancelRef}
 						type="button"
 						onClick={onClose}
 						className="btn-outline"

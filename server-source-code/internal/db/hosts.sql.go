@@ -50,6 +50,15 @@ func (q *Queries) ClearHostDockerHashOnEnable(ctx context.Context, arg ClearHost
 	return err
 }
 
+const clearHostLicenseRefused = `-- name: ClearHostLicenseRefused :exec
+UPDATE hosts SET license_refused_platform = NULL WHERE id = $1 AND license_refused_platform IS NOT NULL
+`
+
+func (q *Queries) ClearHostLicenseRefused(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, clearHostLicenseRefused, id)
+	return err
+}
+
 const countHosts = `-- name: CountHosts :one
 SELECT COUNT(*) FROM hosts WHERE status = 'active'
 `
@@ -174,8 +183,396 @@ func (q *Queries) DismissHostIdentityConflict(ctx context.Context, id string) (i
 	return result.RowsAffected(), nil
 }
 
+const getCompactHostByApiID = `-- name: GetCompactHostByApiID :one
+SELECT
+    id, machine_id, friendly_name, ip, os_type, os_version, architecture, last_update, status, created_at, updated_at, api_id, api_key, agent_version,
+    auto_update, cpu_cores, cpu_model, NULL::jsonb AS disk_details, NULL::jsonb AS dns_servers, gateway_ip, hostname, kernel_version,
+    installed_kernel_version, load_average, NULL::jsonb AS network_interfaces, ram_installed, selinux_status, swap_size, system_uptime, boot_time,
+    notes, needs_reboot, reboot_reason, patch_reboot_pending_boot_time, docker_enabled, compliance_enabled, compliance_on_demand_only,
+    compliance_openscap_enabled, compliance_docker_bench_enabled,
+    (CASE WHEN jsonb_typeof(compliance_scanner_status) = 'object' THEN compliance_scanner_status - 'install_events' END)::jsonb AS compliance_scanner_status,
+    compliance_scanner_updated_at, compliance_default_profile_id, compliance_interval_sent, compliance_interval_sent_at, compliance_interval_recheck_at, compliance_interval_sending_at, compliance_interval_resent, host_down_alerts_enabled, expected_platform, package_manager, primary_interface,
+    awaiting_post_patch_report_run_id, packages_hash, repos_hash, interfaces_hash, hostname_hash, docker_hash, compliance_hash, last_full_report_at,
+    config_version, reported_host_id, enrolment_token_id, credentials_reissued_at, identity_fingerprint, identity_prev_fingerprint,
+    identity_fingerprint_changed_at, identity_conflict_at, enrolment_machine_id, install_warning, license_refused_platform, agent_permissions,
+    agent_permissions_updated_at, vuln_scan_enabled_at, integrations_reapply_at, report_rejected_at, report_rejected_reason, report_rejected_message,
+    read_only_at, read_only_released_at
+FROM hosts WHERE api_id = $1
+`
+
+type GetCompactHostByApiIDRow struct {
+	ID                           string             `json:"id"`
+	MachineID                    *string            `json:"machine_id"`
+	FriendlyName                 string             `json:"friendly_name"`
+	Ip                           *string            `json:"ip"`
+	OsType                       string             `json:"os_type"`
+	OsVersion                    string             `json:"os_version"`
+	Architecture                 *string            `json:"architecture"`
+	LastUpdate                   pgtype.Timestamp   `json:"last_update"`
+	Status                       string             `json:"status"`
+	CreatedAt                    pgtype.Timestamp   `json:"created_at"`
+	UpdatedAt                    pgtype.Timestamp   `json:"updated_at"`
+	ApiID                        string             `json:"api_id"`
+	ApiKey                       string             `json:"api_key"`
+	AgentVersion                 *string            `json:"agent_version"`
+	AutoUpdate                   bool               `json:"auto_update"`
+	CpuCores                     *int32             `json:"cpu_cores"`
+	CpuModel                     *string            `json:"cpu_model"`
+	DiskDetails                  []byte             `json:"disk_details"`
+	DnsServers                   []byte             `json:"dns_servers"`
+	GatewayIp                    *string            `json:"gateway_ip"`
+	Hostname                     *string            `json:"hostname"`
+	KernelVersion                *string            `json:"kernel_version"`
+	InstalledKernelVersion       *string            `json:"installed_kernel_version"`
+	LoadAverage                  []byte             `json:"load_average"`
+	NetworkInterfaces            []byte             `json:"network_interfaces"`
+	RamInstalled                 *float64           `json:"ram_installed"`
+	SelinuxStatus                *string            `json:"selinux_status"`
+	SwapSize                     *float64           `json:"swap_size"`
+	SystemUptime                 *string            `json:"system_uptime"`
+	BootTime                     pgtype.Timestamptz `json:"boot_time"`
+	Notes                        *string            `json:"notes"`
+	NeedsReboot                  *bool              `json:"needs_reboot"`
+	RebootReason                 *string            `json:"reboot_reason"`
+	PatchRebootPendingBootTime   pgtype.Timestamptz `json:"patch_reboot_pending_boot_time"`
+	DockerEnabled                bool               `json:"docker_enabled"`
+	ComplianceEnabled            bool               `json:"compliance_enabled"`
+	ComplianceOnDemandOnly       bool               `json:"compliance_on_demand_only"`
+	ComplianceOpenscapEnabled    bool               `json:"compliance_openscap_enabled"`
+	ComplianceDockerBenchEnabled bool               `json:"compliance_docker_bench_enabled"`
+	ComplianceScannerStatus      []byte             `json:"compliance_scanner_status"`
+	ComplianceScannerUpdatedAt   pgtype.Timestamp   `json:"compliance_scanner_updated_at"`
+	ComplianceDefaultProfileID   *string            `json:"compliance_default_profile_id"`
+	ComplianceIntervalSent       *int32             `json:"compliance_interval_sent"`
+	ComplianceIntervalSentAt     pgtype.Timestamptz `json:"compliance_interval_sent_at"`
+	ComplianceIntervalRecheckAt  pgtype.Timestamptz `json:"compliance_interval_recheck_at"`
+	ComplianceIntervalSendingAt  pgtype.Timestamptz `json:"compliance_interval_sending_at"`
+	ComplianceIntervalResent     *int32             `json:"compliance_interval_resent"`
+	HostDownAlertsEnabled        *bool              `json:"host_down_alerts_enabled"`
+	ExpectedPlatform             *string            `json:"expected_platform"`
+	PackageManager               *string            `json:"package_manager"`
+	PrimaryInterface             *string            `json:"primary_interface"`
+	AwaitingPostPatchReportRunID *string            `json:"awaiting_post_patch_report_run_id"`
+	PackagesHash                 *string            `json:"packages_hash"`
+	ReposHash                    *string            `json:"repos_hash"`
+	InterfacesHash               *string            `json:"interfaces_hash"`
+	HostnameHash                 *string            `json:"hostname_hash"`
+	DockerHash                   *string            `json:"docker_hash"`
+	ComplianceHash               *string            `json:"compliance_hash"`
+	LastFullReportAt             pgtype.Timestamp   `json:"last_full_report_at"`
+	ConfigVersion                *string            `json:"config_version"`
+	ReportedHostID               *string            `json:"reported_host_id"`
+	EnrolmentTokenID             *string            `json:"enrolment_token_id"`
+	CredentialsReissuedAt        pgtype.Timestamp   `json:"credentials_reissued_at"`
+	IdentityFingerprint          *string            `json:"identity_fingerprint"`
+	IdentityPrevFingerprint      *string            `json:"identity_prev_fingerprint"`
+	IdentityFingerprintChangedAt pgtype.Timestamp   `json:"identity_fingerprint_changed_at"`
+	IdentityConflictAt           pgtype.Timestamp   `json:"identity_conflict_at"`
+	EnrolmentMachineID           *string            `json:"enrolment_machine_id"`
+	InstallWarning               *string            `json:"install_warning"`
+	LicenseRefusedPlatform       *string            `json:"license_refused_platform"`
+	AgentPermissions             []byte             `json:"agent_permissions"`
+	AgentPermissionsUpdatedAt    pgtype.Timestamptz `json:"agent_permissions_updated_at"`
+	VulnScanEnabledAt            pgtype.Timestamptz `json:"vuln_scan_enabled_at"`
+	IntegrationsReapplyAt        pgtype.Timestamptz `json:"integrations_reapply_at"`
+	ReportRejectedAt             pgtype.Timestamp   `json:"report_rejected_at"`
+	ReportRejectedReason         *string            `json:"report_rejected_reason"`
+	ReportRejectedMessage        *string            `json:"report_rejected_message"`
+	ReadOnlyAt                   pgtype.Timestamp   `json:"read_only_at"`
+	ReadOnlyReleasedAt           pgtype.Timestamp   `json:"read_only_released_at"`
+}
+
+// The same columns, for the requests and connections of agents.
+func (q *Queries) GetCompactHostByApiID(ctx context.Context, apiID string) (GetCompactHostByApiIDRow, error) {
+	row := q.db.QueryRow(ctx, getCompactHostByApiID, apiID)
+	var i GetCompactHostByApiIDRow
+	err := row.Scan(
+		&i.ID,
+		&i.MachineID,
+		&i.FriendlyName,
+		&i.Ip,
+		&i.OsType,
+		&i.OsVersion,
+		&i.Architecture,
+		&i.LastUpdate,
+		&i.Status,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.ApiID,
+		&i.ApiKey,
+		&i.AgentVersion,
+		&i.AutoUpdate,
+		&i.CpuCores,
+		&i.CpuModel,
+		&i.DiskDetails,
+		&i.DnsServers,
+		&i.GatewayIp,
+		&i.Hostname,
+		&i.KernelVersion,
+		&i.InstalledKernelVersion,
+		&i.LoadAverage,
+		&i.NetworkInterfaces,
+		&i.RamInstalled,
+		&i.SelinuxStatus,
+		&i.SwapSize,
+		&i.SystemUptime,
+		&i.BootTime,
+		&i.Notes,
+		&i.NeedsReboot,
+		&i.RebootReason,
+		&i.PatchRebootPendingBootTime,
+		&i.DockerEnabled,
+		&i.ComplianceEnabled,
+		&i.ComplianceOnDemandOnly,
+		&i.ComplianceOpenscapEnabled,
+		&i.ComplianceDockerBenchEnabled,
+		&i.ComplianceScannerStatus,
+		&i.ComplianceScannerUpdatedAt,
+		&i.ComplianceDefaultProfileID,
+		&i.ComplianceIntervalSent,
+		&i.ComplianceIntervalSentAt,
+		&i.ComplianceIntervalRecheckAt,
+		&i.ComplianceIntervalSendingAt,
+		&i.ComplianceIntervalResent,
+		&i.HostDownAlertsEnabled,
+		&i.ExpectedPlatform,
+		&i.PackageManager,
+		&i.PrimaryInterface,
+		&i.AwaitingPostPatchReportRunID,
+		&i.PackagesHash,
+		&i.ReposHash,
+		&i.InterfacesHash,
+		&i.HostnameHash,
+		&i.DockerHash,
+		&i.ComplianceHash,
+		&i.LastFullReportAt,
+		&i.ConfigVersion,
+		&i.ReportedHostID,
+		&i.EnrolmentTokenID,
+		&i.CredentialsReissuedAt,
+		&i.IdentityFingerprint,
+		&i.IdentityPrevFingerprint,
+		&i.IdentityFingerprintChangedAt,
+		&i.IdentityConflictAt,
+		&i.EnrolmentMachineID,
+		&i.InstallWarning,
+		&i.LicenseRefusedPlatform,
+		&i.AgentPermissions,
+		&i.AgentPermissionsUpdatedAt,
+		&i.VulnScanEnabledAt,
+		&i.IntegrationsReapplyAt,
+		&i.ReportRejectedAt,
+		&i.ReportRejectedReason,
+		&i.ReportRejectedMessage,
+		&i.ReadOnlyAt,
+		&i.ReadOnlyReleasedAt,
+	)
+	return i, err
+}
+
+const getCompactHostsByIDs = `-- name: GetCompactHostsByIDs :many
+SELECT
+    id, machine_id, friendly_name, ip, os_type, os_version, architecture, last_update, status, created_at, updated_at, api_id, api_key, agent_version,
+    auto_update, cpu_cores, cpu_model, NULL::jsonb AS disk_details, NULL::jsonb AS dns_servers, gateway_ip, hostname, kernel_version,
+    installed_kernel_version, load_average, NULL::jsonb AS network_interfaces, ram_installed, selinux_status, swap_size, system_uptime, boot_time,
+    notes, needs_reboot, reboot_reason, patch_reboot_pending_boot_time, docker_enabled, compliance_enabled, compliance_on_demand_only,
+    compliance_openscap_enabled, compliance_docker_bench_enabled,
+    (CASE WHEN jsonb_typeof(compliance_scanner_status) = 'object' THEN compliance_scanner_status - 'install_events' END)::jsonb AS compliance_scanner_status,
+    compliance_scanner_updated_at, compliance_default_profile_id, compliance_interval_sent, compliance_interval_sent_at, compliance_interval_recheck_at, compliance_interval_sending_at, compliance_interval_resent, host_down_alerts_enabled, expected_platform, package_manager, primary_interface,
+    awaiting_post_patch_report_run_id, packages_hash, repos_hash, interfaces_hash, hostname_hash, docker_hash, compliance_hash, last_full_report_at,
+    config_version, reported_host_id, enrolment_token_id, credentials_reissued_at, identity_fingerprint, identity_prev_fingerprint,
+    identity_fingerprint_changed_at, identity_conflict_at, enrolment_machine_id, install_warning, license_refused_platform, agent_permissions,
+    agent_permissions_updated_at, vuln_scan_enabled_at, integrations_reapply_at, report_rejected_at, report_rejected_reason, report_rejected_message,
+    read_only_at, read_only_released_at
+FROM hosts WHERE id = ANY($1::text[])
+`
+
+type GetCompactHostsByIDsRow struct {
+	ID                           string             `json:"id"`
+	MachineID                    *string            `json:"machine_id"`
+	FriendlyName                 string             `json:"friendly_name"`
+	Ip                           *string            `json:"ip"`
+	OsType                       string             `json:"os_type"`
+	OsVersion                    string             `json:"os_version"`
+	Architecture                 *string            `json:"architecture"`
+	LastUpdate                   pgtype.Timestamp   `json:"last_update"`
+	Status                       string             `json:"status"`
+	CreatedAt                    pgtype.Timestamp   `json:"created_at"`
+	UpdatedAt                    pgtype.Timestamp   `json:"updated_at"`
+	ApiID                        string             `json:"api_id"`
+	ApiKey                       string             `json:"api_key"`
+	AgentVersion                 *string            `json:"agent_version"`
+	AutoUpdate                   bool               `json:"auto_update"`
+	CpuCores                     *int32             `json:"cpu_cores"`
+	CpuModel                     *string            `json:"cpu_model"`
+	DiskDetails                  []byte             `json:"disk_details"`
+	DnsServers                   []byte             `json:"dns_servers"`
+	GatewayIp                    *string            `json:"gateway_ip"`
+	Hostname                     *string            `json:"hostname"`
+	KernelVersion                *string            `json:"kernel_version"`
+	InstalledKernelVersion       *string            `json:"installed_kernel_version"`
+	LoadAverage                  []byte             `json:"load_average"`
+	NetworkInterfaces            []byte             `json:"network_interfaces"`
+	RamInstalled                 *float64           `json:"ram_installed"`
+	SelinuxStatus                *string            `json:"selinux_status"`
+	SwapSize                     *float64           `json:"swap_size"`
+	SystemUptime                 *string            `json:"system_uptime"`
+	BootTime                     pgtype.Timestamptz `json:"boot_time"`
+	Notes                        *string            `json:"notes"`
+	NeedsReboot                  *bool              `json:"needs_reboot"`
+	RebootReason                 *string            `json:"reboot_reason"`
+	PatchRebootPendingBootTime   pgtype.Timestamptz `json:"patch_reboot_pending_boot_time"`
+	DockerEnabled                bool               `json:"docker_enabled"`
+	ComplianceEnabled            bool               `json:"compliance_enabled"`
+	ComplianceOnDemandOnly       bool               `json:"compliance_on_demand_only"`
+	ComplianceOpenscapEnabled    bool               `json:"compliance_openscap_enabled"`
+	ComplianceDockerBenchEnabled bool               `json:"compliance_docker_bench_enabled"`
+	ComplianceScannerStatus      []byte             `json:"compliance_scanner_status"`
+	ComplianceScannerUpdatedAt   pgtype.Timestamp   `json:"compliance_scanner_updated_at"`
+	ComplianceDefaultProfileID   *string            `json:"compliance_default_profile_id"`
+	ComplianceIntervalSent       *int32             `json:"compliance_interval_sent"`
+	ComplianceIntervalSentAt     pgtype.Timestamptz `json:"compliance_interval_sent_at"`
+	ComplianceIntervalRecheckAt  pgtype.Timestamptz `json:"compliance_interval_recheck_at"`
+	ComplianceIntervalSendingAt  pgtype.Timestamptz `json:"compliance_interval_sending_at"`
+	ComplianceIntervalResent     *int32             `json:"compliance_interval_resent"`
+	HostDownAlertsEnabled        *bool              `json:"host_down_alerts_enabled"`
+	ExpectedPlatform             *string            `json:"expected_platform"`
+	PackageManager               *string            `json:"package_manager"`
+	PrimaryInterface             *string            `json:"primary_interface"`
+	AwaitingPostPatchReportRunID *string            `json:"awaiting_post_patch_report_run_id"`
+	PackagesHash                 *string            `json:"packages_hash"`
+	ReposHash                    *string            `json:"repos_hash"`
+	InterfacesHash               *string            `json:"interfaces_hash"`
+	HostnameHash                 *string            `json:"hostname_hash"`
+	DockerHash                   *string            `json:"docker_hash"`
+	ComplianceHash               *string            `json:"compliance_hash"`
+	LastFullReportAt             pgtype.Timestamp   `json:"last_full_report_at"`
+	ConfigVersion                *string            `json:"config_version"`
+	ReportedHostID               *string            `json:"reported_host_id"`
+	EnrolmentTokenID             *string            `json:"enrolment_token_id"`
+	CredentialsReissuedAt        pgtype.Timestamp   `json:"credentials_reissued_at"`
+	IdentityFingerprint          *string            `json:"identity_fingerprint"`
+	IdentityPrevFingerprint      *string            `json:"identity_prev_fingerprint"`
+	IdentityFingerprintChangedAt pgtype.Timestamp   `json:"identity_fingerprint_changed_at"`
+	IdentityConflictAt           pgtype.Timestamp   `json:"identity_conflict_at"`
+	EnrolmentMachineID           *string            `json:"enrolment_machine_id"`
+	InstallWarning               *string            `json:"install_warning"`
+	LicenseRefusedPlatform       *string            `json:"license_refused_platform"`
+	AgentPermissions             []byte             `json:"agent_permissions"`
+	AgentPermissionsUpdatedAt    pgtype.Timestamptz `json:"agent_permissions_updated_at"`
+	VulnScanEnabledAt            pgtype.Timestamptz `json:"vuln_scan_enabled_at"`
+	IntegrationsReapplyAt        pgtype.Timestamptz `json:"integrations_reapply_at"`
+	ReportRejectedAt             pgtype.Timestamp   `json:"report_rejected_at"`
+	ReportRejectedReason         *string            `json:"report_rejected_reason"`
+	ReportRejectedMessage        *string            `json:"report_rejected_message"`
+	ReadOnlyAt                   pgtype.Timestamp   `json:"read_only_at"`
+	ReadOnlyReleasedAt           pgtype.Timestamp   `json:"read_only_released_at"`
+}
+
+// A host without what can be large: disks, interfaces, DNS servers and installation events. Every column of hosts must be here, in the order of
+// the table, so that the row converts to db.Host. GetHostsByIDs has everything.
+func (q *Queries) GetCompactHostsByIDs(ctx context.Context, dollar_1 []string) ([]GetCompactHostsByIDsRow, error) {
+	rows, err := q.db.Query(ctx, getCompactHostsByIDs, dollar_1)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetCompactHostsByIDsRow
+	for rows.Next() {
+		var i GetCompactHostsByIDsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.MachineID,
+			&i.FriendlyName,
+			&i.Ip,
+			&i.OsType,
+			&i.OsVersion,
+			&i.Architecture,
+			&i.LastUpdate,
+			&i.Status,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.ApiID,
+			&i.ApiKey,
+			&i.AgentVersion,
+			&i.AutoUpdate,
+			&i.CpuCores,
+			&i.CpuModel,
+			&i.DiskDetails,
+			&i.DnsServers,
+			&i.GatewayIp,
+			&i.Hostname,
+			&i.KernelVersion,
+			&i.InstalledKernelVersion,
+			&i.LoadAverage,
+			&i.NetworkInterfaces,
+			&i.RamInstalled,
+			&i.SelinuxStatus,
+			&i.SwapSize,
+			&i.SystemUptime,
+			&i.BootTime,
+			&i.Notes,
+			&i.NeedsReboot,
+			&i.RebootReason,
+			&i.PatchRebootPendingBootTime,
+			&i.DockerEnabled,
+			&i.ComplianceEnabled,
+			&i.ComplianceOnDemandOnly,
+			&i.ComplianceOpenscapEnabled,
+			&i.ComplianceDockerBenchEnabled,
+			&i.ComplianceScannerStatus,
+			&i.ComplianceScannerUpdatedAt,
+			&i.ComplianceDefaultProfileID,
+			&i.ComplianceIntervalSent,
+			&i.ComplianceIntervalSentAt,
+			&i.ComplianceIntervalRecheckAt,
+			&i.ComplianceIntervalSendingAt,
+			&i.ComplianceIntervalResent,
+			&i.HostDownAlertsEnabled,
+			&i.ExpectedPlatform,
+			&i.PackageManager,
+			&i.PrimaryInterface,
+			&i.AwaitingPostPatchReportRunID,
+			&i.PackagesHash,
+			&i.ReposHash,
+			&i.InterfacesHash,
+			&i.HostnameHash,
+			&i.DockerHash,
+			&i.ComplianceHash,
+			&i.LastFullReportAt,
+			&i.ConfigVersion,
+			&i.ReportedHostID,
+			&i.EnrolmentTokenID,
+			&i.CredentialsReissuedAt,
+			&i.IdentityFingerprint,
+			&i.IdentityPrevFingerprint,
+			&i.IdentityFingerprintChangedAt,
+			&i.IdentityConflictAt,
+			&i.EnrolmentMachineID,
+			&i.InstallWarning,
+			&i.LicenseRefusedPlatform,
+			&i.AgentPermissions,
+			&i.AgentPermissionsUpdatedAt,
+			&i.VulnScanEnabledAt,
+			&i.IntegrationsReapplyAt,
+			&i.ReportRejectedAt,
+			&i.ReportRejectedReason,
+			&i.ReportRejectedMessage,
+			&i.ReadOnlyAt,
+			&i.ReadOnlyReleasedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getHostByApiID = `-- name: GetHostByApiID :one
-SELECT id, machine_id, friendly_name, ip, os_type, os_version, architecture, last_update, status, created_at, updated_at, api_id, api_key, agent_version, auto_update, cpu_cores, cpu_model, disk_details, dns_servers, gateway_ip, hostname, kernel_version, installed_kernel_version, load_average, network_interfaces, ram_installed, selinux_status, swap_size, system_uptime, boot_time, notes, needs_reboot, reboot_reason, patch_reboot_pending_boot_time, docker_enabled, compliance_enabled, compliance_on_demand_only, compliance_openscap_enabled, compliance_docker_bench_enabled, compliance_scanner_status, compliance_scanner_updated_at, compliance_default_profile_id, host_down_alerts_enabled, expected_platform, package_manager, primary_interface, awaiting_post_patch_report_run_id, packages_hash, repos_hash, interfaces_hash, hostname_hash, docker_hash, compliance_hash, last_full_report_at, config_version, reported_host_id, enrolment_token_id, credentials_reissued_at, identity_fingerprint, identity_prev_fingerprint, identity_fingerprint_changed_at, identity_conflict_at, enrolment_machine_id FROM hosts WHERE api_id = $1
+SELECT id, machine_id, friendly_name, ip, os_type, os_version, architecture, last_update, status, created_at, updated_at, api_id, api_key, agent_version, auto_update, cpu_cores, cpu_model, disk_details, dns_servers, gateway_ip, hostname, kernel_version, installed_kernel_version, load_average, network_interfaces, ram_installed, selinux_status, swap_size, system_uptime, boot_time, notes, needs_reboot, reboot_reason, patch_reboot_pending_boot_time, docker_enabled, compliance_enabled, compliance_on_demand_only, compliance_openscap_enabled, compliance_docker_bench_enabled, compliance_scanner_status, compliance_scanner_updated_at, compliance_default_profile_id, compliance_interval_sent, compliance_interval_sent_at, compliance_interval_recheck_at, compliance_interval_sending_at, compliance_interval_resent, host_down_alerts_enabled, expected_platform, package_manager, primary_interface, awaiting_post_patch_report_run_id, packages_hash, repos_hash, interfaces_hash, hostname_hash, docker_hash, compliance_hash, last_full_report_at, config_version, reported_host_id, enrolment_token_id, credentials_reissued_at, identity_fingerprint, identity_prev_fingerprint, identity_fingerprint_changed_at, identity_conflict_at, enrolment_machine_id, install_warning, license_refused_platform, agent_permissions, agent_permissions_updated_at, vuln_scan_enabled_at, integrations_reapply_at, report_rejected_at, report_rejected_reason, report_rejected_message, read_only_at, read_only_released_at FROM hosts WHERE api_id = $1
 `
 
 func (q *Queries) GetHostByApiID(ctx context.Context, apiID string) (Host, error) {
@@ -224,6 +621,11 @@ func (q *Queries) GetHostByApiID(ctx context.Context, apiID string) (Host, error
 		&i.ComplianceScannerStatus,
 		&i.ComplianceScannerUpdatedAt,
 		&i.ComplianceDefaultProfileID,
+		&i.ComplianceIntervalSent,
+		&i.ComplianceIntervalSentAt,
+		&i.ComplianceIntervalRecheckAt,
+		&i.ComplianceIntervalSendingAt,
+		&i.ComplianceIntervalResent,
 		&i.HostDownAlertsEnabled,
 		&i.ExpectedPlatform,
 		&i.PackageManager,
@@ -245,12 +647,23 @@ func (q *Queries) GetHostByApiID(ctx context.Context, apiID string) (Host, error
 		&i.IdentityFingerprintChangedAt,
 		&i.IdentityConflictAt,
 		&i.EnrolmentMachineID,
+		&i.InstallWarning,
+		&i.LicenseRefusedPlatform,
+		&i.AgentPermissions,
+		&i.AgentPermissionsUpdatedAt,
+		&i.VulnScanEnabledAt,
+		&i.IntegrationsReapplyAt,
+		&i.ReportRejectedAt,
+		&i.ReportRejectedReason,
+		&i.ReportRejectedMessage,
+		&i.ReadOnlyAt,
+		&i.ReadOnlyReleasedAt,
 	)
 	return i, err
 }
 
 const getHostByID = `-- name: GetHostByID :one
-SELECT id, machine_id, friendly_name, ip, os_type, os_version, architecture, last_update, status, created_at, updated_at, api_id, api_key, agent_version, auto_update, cpu_cores, cpu_model, disk_details, dns_servers, gateway_ip, hostname, kernel_version, installed_kernel_version, load_average, network_interfaces, ram_installed, selinux_status, swap_size, system_uptime, boot_time, notes, needs_reboot, reboot_reason, patch_reboot_pending_boot_time, docker_enabled, compliance_enabled, compliance_on_demand_only, compliance_openscap_enabled, compliance_docker_bench_enabled, compliance_scanner_status, compliance_scanner_updated_at, compliance_default_profile_id, host_down_alerts_enabled, expected_platform, package_manager, primary_interface, awaiting_post_patch_report_run_id, packages_hash, repos_hash, interfaces_hash, hostname_hash, docker_hash, compliance_hash, last_full_report_at, config_version, reported_host_id, enrolment_token_id, credentials_reissued_at, identity_fingerprint, identity_prev_fingerprint, identity_fingerprint_changed_at, identity_conflict_at, enrolment_machine_id FROM hosts WHERE id = $1
+SELECT id, machine_id, friendly_name, ip, os_type, os_version, architecture, last_update, status, created_at, updated_at, api_id, api_key, agent_version, auto_update, cpu_cores, cpu_model, disk_details, dns_servers, gateway_ip, hostname, kernel_version, installed_kernel_version, load_average, network_interfaces, ram_installed, selinux_status, swap_size, system_uptime, boot_time, notes, needs_reboot, reboot_reason, patch_reboot_pending_boot_time, docker_enabled, compliance_enabled, compliance_on_demand_only, compliance_openscap_enabled, compliance_docker_bench_enabled, compliance_scanner_status, compliance_scanner_updated_at, compliance_default_profile_id, compliance_interval_sent, compliance_interval_sent_at, compliance_interval_recheck_at, compliance_interval_sending_at, compliance_interval_resent, host_down_alerts_enabled, expected_platform, package_manager, primary_interface, awaiting_post_patch_report_run_id, packages_hash, repos_hash, interfaces_hash, hostname_hash, docker_hash, compliance_hash, last_full_report_at, config_version, reported_host_id, enrolment_token_id, credentials_reissued_at, identity_fingerprint, identity_prev_fingerprint, identity_fingerprint_changed_at, identity_conflict_at, enrolment_machine_id, install_warning, license_refused_platform, agent_permissions, agent_permissions_updated_at, vuln_scan_enabled_at, integrations_reapply_at, report_rejected_at, report_rejected_reason, report_rejected_message, read_only_at, read_only_released_at FROM hosts WHERE id = $1
 `
 
 func (q *Queries) GetHostByID(ctx context.Context, id string) (Host, error) {
@@ -299,6 +712,11 @@ func (q *Queries) GetHostByID(ctx context.Context, id string) (Host, error) {
 		&i.ComplianceScannerStatus,
 		&i.ComplianceScannerUpdatedAt,
 		&i.ComplianceDefaultProfileID,
+		&i.ComplianceIntervalSent,
+		&i.ComplianceIntervalSentAt,
+		&i.ComplianceIntervalRecheckAt,
+		&i.ComplianceIntervalSendingAt,
+		&i.ComplianceIntervalResent,
 		&i.HostDownAlertsEnabled,
 		&i.ExpectedPlatform,
 		&i.PackageManager,
@@ -320,91 +738,17 @@ func (q *Queries) GetHostByID(ctx context.Context, id string) (Host, error) {
 		&i.IdentityFingerprintChangedAt,
 		&i.IdentityConflictAt,
 		&i.EnrolmentMachineID,
-	)
-	return i, err
-}
-
-const getHostByMachineIDAndName = `-- name: GetHostByMachineIDAndName :one
-SELECT id, machine_id, friendly_name, ip, os_type, os_version, architecture, last_update, status, created_at, updated_at, api_id, api_key, agent_version, auto_update, cpu_cores, cpu_model, disk_details, dns_servers, gateway_ip, hostname, kernel_version, installed_kernel_version, load_average, network_interfaces, ram_installed, selinux_status, swap_size, system_uptime, boot_time, notes, needs_reboot, reboot_reason, patch_reboot_pending_boot_time, docker_enabled, compliance_enabled, compliance_on_demand_only, compliance_openscap_enabled, compliance_docker_bench_enabled, compliance_scanner_status, compliance_scanner_updated_at, compliance_default_profile_id, host_down_alerts_enabled, expected_platform, package_manager, primary_interface, awaiting_post_patch_report_run_id, packages_hash, repos_hash, interfaces_hash, hostname_hash, docker_hash, compliance_hash, last_full_report_at, config_version, reported_host_id, enrolment_token_id, credentials_reissued_at, identity_fingerprint, identity_prev_fingerprint, identity_fingerprint_changed_at, identity_conflict_at, enrolment_machine_id FROM hosts
-WHERE (lower(replace(enrolment_machine_id, '-', '')) = $1::text
-       OR lower(replace(machine_id, '-', '')) = $1::text)
-  AND lower(friendly_name) = lower($2)
-ORDER BY created_at ASC
-LIMIT 1
-`
-
-type GetHostByMachineIDAndNameParams struct {
-	NormalisedMachineID string `json:"normalised_machine_id"`
-	FriendlyName        string `json:"friendly_name"`
-}
-
-func (q *Queries) GetHostByMachineIDAndName(ctx context.Context, arg GetHostByMachineIDAndNameParams) (Host, error) {
-	row := q.db.QueryRow(ctx, getHostByMachineIDAndName, arg.NormalisedMachineID, arg.FriendlyName)
-	var i Host
-	err := row.Scan(
-		&i.ID,
-		&i.MachineID,
-		&i.FriendlyName,
-		&i.Ip,
-		&i.OsType,
-		&i.OsVersion,
-		&i.Architecture,
-		&i.LastUpdate,
-		&i.Status,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.ApiID,
-		&i.ApiKey,
-		&i.AgentVersion,
-		&i.AutoUpdate,
-		&i.CpuCores,
-		&i.CpuModel,
-		&i.DiskDetails,
-		&i.DnsServers,
-		&i.GatewayIp,
-		&i.Hostname,
-		&i.KernelVersion,
-		&i.InstalledKernelVersion,
-		&i.LoadAverage,
-		&i.NetworkInterfaces,
-		&i.RamInstalled,
-		&i.SelinuxStatus,
-		&i.SwapSize,
-		&i.SystemUptime,
-		&i.BootTime,
-		&i.Notes,
-		&i.NeedsReboot,
-		&i.RebootReason,
-		&i.PatchRebootPendingBootTime,
-		&i.DockerEnabled,
-		&i.ComplianceEnabled,
-		&i.ComplianceOnDemandOnly,
-		&i.ComplianceOpenscapEnabled,
-		&i.ComplianceDockerBenchEnabled,
-		&i.ComplianceScannerStatus,
-		&i.ComplianceScannerUpdatedAt,
-		&i.ComplianceDefaultProfileID,
-		&i.HostDownAlertsEnabled,
-		&i.ExpectedPlatform,
-		&i.PackageManager,
-		&i.PrimaryInterface,
-		&i.AwaitingPostPatchReportRunID,
-		&i.PackagesHash,
-		&i.ReposHash,
-		&i.InterfacesHash,
-		&i.HostnameHash,
-		&i.DockerHash,
-		&i.ComplianceHash,
-		&i.LastFullReportAt,
-		&i.ConfigVersion,
-		&i.ReportedHostID,
-		&i.EnrolmentTokenID,
-		&i.CredentialsReissuedAt,
-		&i.IdentityFingerprint,
-		&i.IdentityPrevFingerprint,
-		&i.IdentityFingerprintChangedAt,
-		&i.IdentityConflictAt,
-		&i.EnrolmentMachineID,
+		&i.InstallWarning,
+		&i.LicenseRefusedPlatform,
+		&i.AgentPermissions,
+		&i.AgentPermissionsUpdatedAt,
+		&i.VulnScanEnabledAt,
+		&i.IntegrationsReapplyAt,
+		&i.ReportRejectedAt,
+		&i.ReportRejectedReason,
+		&i.ReportRejectedMessage,
+		&i.ReadOnlyAt,
+		&i.ReadOnlyReleasedAt,
 	)
 	return i, err
 }
@@ -414,7 +758,9 @@ SELECT
     id, api_key, friendly_name, hostname, docker_enabled, compliance_enabled,
     packages_hash, repos_hash, interfaces_hash, hostname_hash, docker_hash, compliance_hash,
     reported_host_id, identity_fingerprint, identity_prev_fingerprint,
-    identity_fingerprint_changed_at, identity_conflict_at
+    identity_fingerprint_changed_at, identity_conflict_at,
+    status, created_at, last_update, machine_id, os_type, package_manager, expected_platform,
+    license_refused_platform, agent_permissions, read_only_at, read_only_released_at
 FROM hosts
 WHERE api_id = $1
 `
@@ -437,6 +783,17 @@ type GetHostCheckinRow struct {
 	IdentityPrevFingerprint      *string          `json:"identity_prev_fingerprint"`
 	IdentityFingerprintChangedAt pgtype.Timestamp `json:"identity_fingerprint_changed_at"`
 	IdentityConflictAt           pgtype.Timestamp `json:"identity_conflict_at"`
+	Status                       string           `json:"status"`
+	CreatedAt                    pgtype.Timestamp `json:"created_at"`
+	LastUpdate                   pgtype.Timestamp `json:"last_update"`
+	MachineID                    *string          `json:"machine_id"`
+	OsType                       string           `json:"os_type"`
+	PackageManager               *string          `json:"package_manager"`
+	ExpectedPlatform             *string          `json:"expected_platform"`
+	LicenseRefusedPlatform       *string          `json:"license_refused_platform"`
+	AgentPermissions             []byte           `json:"agent_permissions"`
+	ReadOnlyAt                   pgtype.Timestamp `json:"read_only_at"`
+	ReadOnlyReleasedAt           pgtype.Timestamp `json:"read_only_released_at"`
 }
 
 // Single-row read used on the per-ping hot path. Returns the host's identity
@@ -463,12 +820,77 @@ func (q *Queries) GetHostCheckin(ctx context.Context, apiID string) (GetHostChec
 		&i.IdentityPrevFingerprint,
 		&i.IdentityFingerprintChangedAt,
 		&i.IdentityConflictAt,
+		&i.Status,
+		&i.CreatedAt,
+		&i.LastUpdate,
+		&i.MachineID,
+		&i.OsType,
+		&i.PackageManager,
+		&i.ExpectedPlatform,
+		&i.LicenseRefusedPlatform,
+		&i.AgentPermissions,
+		&i.ReadOnlyAt,
+		&i.ReadOnlyReleasedAt,
 	)
 	return i, err
 }
 
+const getHostIDByMachineIDAndName = `-- name: GetHostIDByMachineIDAndName :one
+SELECT id FROM hosts
+WHERE (lower(replace(enrolment_machine_id, '-', '')) = $1::text
+       OR lower(replace(machine_id, '-', '')) = $1::text)
+  AND lower(friendly_name) = lower($2)
+ORDER BY created_at ASC
+LIMIT 1
+`
+
+type GetHostIDByMachineIDAndNameParams struct {
+	NormalisedMachineID string `json:"normalised_machine_id"`
+	FriendlyName        string `json:"friendly_name"`
+}
+
+func (q *Queries) GetHostIDByMachineIDAndName(ctx context.Context, arg GetHostIDByMachineIDAndNameParams) (string, error) {
+	row := q.db.QueryRow(ctx, getHostIDByMachineIDAndName, arg.NormalisedMachineID, arg.FriendlyName)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
+const getHostPrimaryInterface = `-- name: GetHostPrimaryInterface :one
+SELECT primary_interface FROM hosts WHERE id = $1
+`
+
+func (q *Queries) GetHostPrimaryInterface(ctx context.Context, id string) (*string, error) {
+	row := q.db.QueryRow(ctx, getHostPrimaryInterface, id)
+	var primary_interface *string
+	err := row.Scan(&primary_interface)
+	return primary_interface, err
+}
+
+const getHostReadSize = `-- name: GetHostReadSize :one
+SELECT
+    (COALESCE(octet_length(h.disk_details::text), 0) + COALESCE(octet_length(h.network_interfaces::text), 0)
+        + COALESCE(octet_length(h.dns_servers::text), 0) + COALESCE(octet_length(h.compliance_scanner_status::text), 0))::bigint AS inventory_bytes,
+    (SELECT COUNT(*) FROM host_packages hp WHERE hp.host_id = h.id)::bigint AS packages
+FROM hosts h
+WHERE h.id = $1
+`
+
+type GetHostReadSizeRow struct {
+	InventoryBytes int64 `json:"inventory_bytes"`
+	Packages       int64 `json:"packages"`
+}
+
+// How large the parts of a host are that GetHostsByIDs and the host page read. Client logins have no Docker tables, so those are not here.
+func (q *Queries) GetHostReadSize(ctx context.Context, id string) (GetHostReadSizeRow, error) {
+	row := q.db.QueryRow(ctx, getHostReadSize, id)
+	var i GetHostReadSizeRow
+	err := row.Scan(&i.InventoryBytes, &i.Packages)
+	return i, err
+}
+
 const getHostsByIDs = `-- name: GetHostsByIDs :many
-SELECT id, machine_id, friendly_name, ip, os_type, os_version, architecture, last_update, status, created_at, updated_at, api_id, api_key, agent_version, auto_update, cpu_cores, cpu_model, disk_details, dns_servers, gateway_ip, hostname, kernel_version, installed_kernel_version, load_average, network_interfaces, ram_installed, selinux_status, swap_size, system_uptime, boot_time, notes, needs_reboot, reboot_reason, patch_reboot_pending_boot_time, docker_enabled, compliance_enabled, compliance_on_demand_only, compliance_openscap_enabled, compliance_docker_bench_enabled, compliance_scanner_status, compliance_scanner_updated_at, compliance_default_profile_id, host_down_alerts_enabled, expected_platform, package_manager, primary_interface, awaiting_post_patch_report_run_id, packages_hash, repos_hash, interfaces_hash, hostname_hash, docker_hash, compliance_hash, last_full_report_at, config_version, reported_host_id, enrolment_token_id, credentials_reissued_at, identity_fingerprint, identity_prev_fingerprint, identity_fingerprint_changed_at, identity_conflict_at, enrolment_machine_id FROM hosts WHERE id = ANY($1::text[])
+SELECT id, machine_id, friendly_name, ip, os_type, os_version, architecture, last_update, status, created_at, updated_at, api_id, api_key, agent_version, auto_update, cpu_cores, cpu_model, disk_details, dns_servers, gateway_ip, hostname, kernel_version, installed_kernel_version, load_average, network_interfaces, ram_installed, selinux_status, swap_size, system_uptime, boot_time, notes, needs_reboot, reboot_reason, patch_reboot_pending_boot_time, docker_enabled, compliance_enabled, compliance_on_demand_only, compliance_openscap_enabled, compliance_docker_bench_enabled, compliance_scanner_status, compliance_scanner_updated_at, compliance_default_profile_id, compliance_interval_sent, compliance_interval_sent_at, compliance_interval_recheck_at, compliance_interval_sending_at, compliance_interval_resent, host_down_alerts_enabled, expected_platform, package_manager, primary_interface, awaiting_post_patch_report_run_id, packages_hash, repos_hash, interfaces_hash, hostname_hash, docker_hash, compliance_hash, last_full_report_at, config_version, reported_host_id, enrolment_token_id, credentials_reissued_at, identity_fingerprint, identity_prev_fingerprint, identity_fingerprint_changed_at, identity_conflict_at, enrolment_machine_id, install_warning, license_refused_platform, agent_permissions, agent_permissions_updated_at, vuln_scan_enabled_at, integrations_reapply_at, report_rejected_at, report_rejected_reason, report_rejected_message, read_only_at, read_only_released_at FROM hosts WHERE id = ANY($1::text[])
 `
 
 func (q *Queries) GetHostsByIDs(ctx context.Context, dollar_1 []string) ([]Host, error) {
@@ -523,6 +945,11 @@ func (q *Queries) GetHostsByIDs(ctx context.Context, dollar_1 []string) ([]Host,
 			&i.ComplianceScannerStatus,
 			&i.ComplianceScannerUpdatedAt,
 			&i.ComplianceDefaultProfileID,
+			&i.ComplianceIntervalSent,
+			&i.ComplianceIntervalSentAt,
+			&i.ComplianceIntervalRecheckAt,
+			&i.ComplianceIntervalSendingAt,
+			&i.ComplianceIntervalResent,
 			&i.HostDownAlertsEnabled,
 			&i.ExpectedPlatform,
 			&i.PackageManager,
@@ -544,6 +971,17 @@ func (q *Queries) GetHostsByIDs(ctx context.Context, dollar_1 []string) ([]Host,
 			&i.IdentityFingerprintChangedAt,
 			&i.IdentityConflictAt,
 			&i.EnrolmentMachineID,
+			&i.InstallWarning,
+			&i.LicenseRefusedPlatform,
+			&i.AgentPermissions,
+			&i.AgentPermissionsUpdatedAt,
+			&i.VulnScanEnabledAt,
+			&i.IntegrationsReapplyAt,
+			&i.ReportRejectedAt,
+			&i.ReportRejectedReason,
+			&i.ReportRejectedMessage,
+			&i.ReadOnlyAt,
+			&i.ReadOnlyReleasedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -631,82 +1069,57 @@ func (q *Queries) ListHostOptions(ctx context.Context, arg ListHostOptionsParams
 }
 
 const listHosts = `-- name: ListHosts :many
-SELECT id, machine_id, friendly_name, ip, os_type, os_version, architecture, last_update, status, created_at, updated_at, api_id, api_key, agent_version, auto_update, cpu_cores, cpu_model, disk_details, dns_servers, gateway_ip, hostname, kernel_version, installed_kernel_version, load_average, network_interfaces, ram_installed, selinux_status, swap_size, system_uptime, boot_time, notes, needs_reboot, reboot_reason, patch_reboot_pending_boot_time, docker_enabled, compliance_enabled, compliance_on_demand_only, compliance_openscap_enabled, compliance_docker_bench_enabled, compliance_scanner_status, compliance_scanner_updated_at, compliance_default_profile_id, host_down_alerts_enabled, expected_platform, package_manager, primary_interface, awaiting_post_patch_report_run_id, packages_hash, repos_hash, interfaces_hash, hostname_hash, docker_hash, compliance_hash, last_full_report_at, config_version, reported_host_id, enrolment_token_id, credentials_reissued_at, identity_fingerprint, identity_prev_fingerprint, identity_fingerprint_changed_at, identity_conflict_at, enrolment_machine_id FROM hosts ORDER BY friendly_name
+SELECT id, friendly_name, hostname, ip, os_type, os_version, architecture, status, last_update, agent_version, docker_enabled, needs_reboot,
+    api_id, host_down_alerts_enabled, read_only_at
+FROM hosts
+WHERE COALESCE(cardinality($1::text[]), 0) = 0 OR id = ANY($1::text[])
+ORDER BY friendly_name
 `
 
-func (q *Queries) ListHosts(ctx context.Context) ([]Host, error) {
-	rows, err := q.db.Query(ctx, listHosts)
+type ListHostsRow struct {
+	ID                    string           `json:"id"`
+	FriendlyName          string           `json:"friendly_name"`
+	Hostname              *string          `json:"hostname"`
+	Ip                    *string          `json:"ip"`
+	OsType                string           `json:"os_type"`
+	OsVersion             string           `json:"os_version"`
+	Architecture          *string          `json:"architecture"`
+	Status                string           `json:"status"`
+	LastUpdate            pgtype.Timestamp `json:"last_update"`
+	AgentVersion          *string          `json:"agent_version"`
+	DockerEnabled         bool             `json:"docker_enabled"`
+	NeedsReboot           *bool            `json:"needs_reboot"`
+	ApiID                 string           `json:"api_id"`
+	HostDownAlertsEnabled *bool            `json:"host_down_alerts_enabled"`
+	ReadOnlyAt            pgtype.Timestamp `json:"read_only_at"`
+}
+
+// All hosts at once, so only short columns: GetRecentHosts has the same ones, and GetHostByID reads one host whole.
+func (q *Queries) ListHosts(ctx context.Context, ids []string) ([]ListHostsRow, error) {
+	rows, err := q.db.Query(ctx, listHosts, ids)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Host
+	var items []ListHostsRow
 	for rows.Next() {
-		var i Host
+		var i ListHostsRow
 		if err := rows.Scan(
 			&i.ID,
-			&i.MachineID,
 			&i.FriendlyName,
+			&i.Hostname,
 			&i.Ip,
 			&i.OsType,
 			&i.OsVersion,
 			&i.Architecture,
-			&i.LastUpdate,
 			&i.Status,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.ApiID,
-			&i.ApiKey,
+			&i.LastUpdate,
 			&i.AgentVersion,
-			&i.AutoUpdate,
-			&i.CpuCores,
-			&i.CpuModel,
-			&i.DiskDetails,
-			&i.DnsServers,
-			&i.GatewayIp,
-			&i.Hostname,
-			&i.KernelVersion,
-			&i.InstalledKernelVersion,
-			&i.LoadAverage,
-			&i.NetworkInterfaces,
-			&i.RamInstalled,
-			&i.SelinuxStatus,
-			&i.SwapSize,
-			&i.SystemUptime,
-			&i.BootTime,
-			&i.Notes,
-			&i.NeedsReboot,
-			&i.RebootReason,
-			&i.PatchRebootPendingBootTime,
 			&i.DockerEnabled,
-			&i.ComplianceEnabled,
-			&i.ComplianceOnDemandOnly,
-			&i.ComplianceOpenscapEnabled,
-			&i.ComplianceDockerBenchEnabled,
-			&i.ComplianceScannerStatus,
-			&i.ComplianceScannerUpdatedAt,
-			&i.ComplianceDefaultProfileID,
+			&i.NeedsReboot,
+			&i.ApiID,
 			&i.HostDownAlertsEnabled,
-			&i.ExpectedPlatform,
-			&i.PackageManager,
-			&i.PrimaryInterface,
-			&i.AwaitingPostPatchReportRunID,
-			&i.PackagesHash,
-			&i.ReposHash,
-			&i.InterfacesHash,
-			&i.HostnameHash,
-			&i.DockerHash,
-			&i.ComplianceHash,
-			&i.LastFullReportAt,
-			&i.ConfigVersion,
-			&i.ReportedHostID,
-			&i.EnrolmentTokenID,
-			&i.CredentialsReissuedAt,
-			&i.IdentityFingerprint,
-			&i.IdentityPrevFingerprint,
-			&i.IdentityFingerprintChangedAt,
-			&i.IdentityConflictAt,
-			&i.EnrolmentMachineID,
+			&i.ReadOnlyAt,
 		); err != nil {
 			return nil, err
 		}
@@ -720,7 +1133,7 @@ func (q *Queries) ListHosts(ctx context.Context) ([]Host, error) {
 
 const listHostsForComplianceDashboard = `-- name: ListHostsForComplianceDashboard :many
 SELECT id, hostname, friendly_name, compliance_enabled, compliance_on_demand_only, docker_enabled,
-       compliance_openscap_enabled, compliance_docker_bench_enabled
+       compliance_openscap_enabled, compliance_docker_bench_enabled, os_type, package_manager
 FROM hosts
 `
 
@@ -733,6 +1146,8 @@ type ListHostsForComplianceDashboardRow struct {
 	DockerEnabled                bool    `json:"docker_enabled"`
 	ComplianceOpenscapEnabled    bool    `json:"compliance_openscap_enabled"`
 	ComplianceDockerBenchEnabled bool    `json:"compliance_docker_bench_enabled"`
+	OsType                       string  `json:"os_type"`
+	PackageManager               *string `json:"package_manager"`
 }
 
 func (q *Queries) ListHostsForComplianceDashboard(ctx context.Context) ([]ListHostsForComplianceDashboardRow, error) {
@@ -753,6 +1168,8 @@ func (q *Queries) ListHostsForComplianceDashboard(ctx context.Context) ([]ListHo
 			&i.DockerEnabled,
 			&i.ComplianceOpenscapEnabled,
 			&i.ComplianceDockerBenchEnabled,
+			&i.OsType,
+			&i.PackageManager,
 		); err != nil {
 			return nil, err
 		}
@@ -838,6 +1255,57 @@ func (q *Queries) ListHostsPaginated(ctx context.Context, arg ListHostsPaginated
 	return items, nil
 }
 
+const lockHostRow = `-- name: LockHostRow :one
+SELECT id FROM hosts WHERE id = $1 FOR UPDATE
+`
+
+func (q *Queries) LockHostRow(ctx context.Context, id string) (string, error) {
+	row := q.db.QueryRow(ctx, lockHostRow, id)
+	err := row.Scan(&id)
+	return id, err
+}
+
+const lockPolicyWrites = `-- name: LockPolicyWrites :exec
+SELECT pg_advisory_xact_lock(hashtext('policies_write'))
+`
+
+func (q *Queries) LockPolicyWrites(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, lockPolicyWrites)
+	return err
+}
+
+const markHostReportRejected = `-- name: MarkHostReportRejected :one
+WITH prev AS (
+    SELECT p.id, p.report_rejected_at FROM hosts p WHERE p.id = $4::text FOR UPDATE
+)
+UPDATE hosts h SET
+    report_rejected_at = COALESCE(prev.report_rejected_at, $1::timestamp),
+    report_rejected_reason = $2::text,
+    report_rejected_message = $3::text
+FROM prev
+WHERE h.id = prev.id
+RETURNING (prev.report_rejected_at IS NULL)::boolean AS entered
+`
+
+type MarkHostReportRejectedParams struct {
+	RejectedAt pgtype.Timestamp `json:"rejected_at"`
+	Reason     string           `json:"reason"`
+	Message    string           `json:"message"`
+	HostID     string           `json:"host_id"`
+}
+
+func (q *Queries) MarkHostReportRejected(ctx context.Context, arg MarkHostReportRejectedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, markHostReportRejected,
+		arg.RejectedAt,
+		arg.Reason,
+		arg.Message,
+		arg.HostID,
+	)
+	var entered bool
+	err := row.Scan(&entered)
+	return entered, err
+}
+
 const reissueHostApiKey = `-- name: ReissueHostApiKey :execrows
 UPDATE hosts SET api_key = $2, credentials_reissued_at = NOW(), updated_at = NOW()
 WHERE id = $1
@@ -860,6 +1328,41 @@ func (q *Queries) ReissueHostApiKey(ctx context.Context, arg ReissueHostApiKeyPa
 	return result.RowsAffected(), nil
 }
 
+const restoreHostAwaitingPostPatchReport = `-- name: RestoreHostAwaitingPostPatchReport :execrows
+UPDATE hosts SET awaiting_post_patch_report_run_id = $1, updated_at = NOW()
+WHERE hosts.id = $2 AND hosts.awaiting_post_patch_report_run_id IS NULL
+  AND EXISTS (SELECT 1 FROM patch_runs pr
+      WHERE pr.id = $1 AND pr.host_id = hosts.id AND pr.status = 'completed' AND NOT pr.dry_run
+        AND pr.reboot_policy = 'if_required' AND pr.reboot_required IS NULL)
+`
+
+type RestoreHostAwaitingPostPatchReportParams struct {
+	RunID  *string `json:"run_id"`
+	HostID string  `json:"host_id"`
+}
+
+func (q *Queries) RestoreHostAwaitingPostPatchReport(ctx context.Context, arg RestoreHostAwaitingPostPatchReportParams) (int64, error) {
+	result, err := q.db.Exec(ctx, restoreHostAwaitingPostPatchReport, arg.RunID, arg.HostID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const setHostAgentPermissions = `-- name: SetHostAgentPermissions :exec
+UPDATE hosts SET agent_permissions = $2, agent_permissions_updated_at = NOW() WHERE id = $1
+`
+
+type SetHostAgentPermissionsParams struct {
+	ID               string `json:"id"`
+	AgentPermissions []byte `json:"agent_permissions"`
+}
+
+func (q *Queries) SetHostAgentPermissions(ctx context.Context, arg SetHostAgentPermissionsParams) error {
+	_, err := q.db.Exec(ctx, setHostAgentPermissions, arg.ID, arg.AgentPermissions)
+	return err
+}
+
 const setHostAwaitingPostPatchReport = `-- name: SetHostAwaitingPostPatchReport :exec
 UPDATE hosts SET awaiting_post_patch_report_run_id = $1, updated_at = NOW() WHERE id = $2
 `
@@ -871,6 +1374,20 @@ type SetHostAwaitingPostPatchReportParams struct {
 
 func (q *Queries) SetHostAwaitingPostPatchReport(ctx context.Context, arg SetHostAwaitingPostPatchReportParams) error {
 	_, err := q.db.Exec(ctx, setHostAwaitingPostPatchReport, arg.AwaitingPostPatchReportRunID, arg.ID)
+	return err
+}
+
+const setHostLicenseRefused = `-- name: SetHostLicenseRefused :exec
+UPDATE hosts SET license_refused_platform = $2 WHERE id = $1
+`
+
+type SetHostLicenseRefusedParams struct {
+	ID                     string  `json:"id"`
+	LicenseRefusedPlatform *string `json:"license_refused_platform"`
+}
+
+func (q *Queries) SetHostLicenseRefused(ctx context.Context, arg SetHostLicenseRefusedParams) error {
+	_, err := q.db.Exec(ctx, setHostLicenseRefused, arg.ID, arg.LicenseRefusedPlatform)
 	return err
 }
 
@@ -888,10 +1405,71 @@ func (q *Queries) SetHostPatchRebootPending(ctx context.Context, arg SetHostPatc
 	return err
 }
 
+const topHostsByUpdates = `-- name: TopHostsByUpdates :many
+SELECT h.id, h.friendly_name, h.hostname, h.api_id, h.status, h.last_update,
+    COUNT(hp.id)::int AS updates_count, COUNT(hp.id) FILTER (WHERE hp.is_security_update)::int AS security_count
+FROM hosts h
+LEFT JOIN host_packages hp ON hp.host_id = h.id AND hp.needs_update = true
+WHERE $1::text[] IS NULL OR h.id = ANY($1::text[])
+GROUP BY h.id, h.friendly_name, h.hostname, h.api_id, h.status, h.last_update
+ORDER BY updates_count DESC, h.friendly_name, h.id
+LIMIT $2::int
+`
+
+type TopHostsByUpdatesParams struct {
+	HostIds  []string `json:"host_ids"`
+	RowLimit int32    `json:"row_limit"`
+}
+
+type TopHostsByUpdatesRow struct {
+	ID            string           `json:"id"`
+	FriendlyName  string           `json:"friendly_name"`
+	Hostname      *string          `json:"hostname"`
+	ApiID         string           `json:"api_id"`
+	Status        string           `json:"status"`
+	LastUpdate    pgtype.Timestamp `json:"last_update"`
+	UpdatesCount  int32            `json:"updates_count"`
+	SecurityCount int32            `json:"security_count"`
+}
+
+// What a report prints of the hosts with the most pending updates, of all hosts or of host_ids.
+func (q *Queries) TopHostsByUpdates(ctx context.Context, arg TopHostsByUpdatesParams) ([]TopHostsByUpdatesRow, error) {
+	rows, err := q.db.Query(ctx, topHostsByUpdates, arg.HostIds, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TopHostsByUpdatesRow
+	for rows.Next() {
+		var i TopHostsByUpdatesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.FriendlyName,
+			&i.Hostname,
+			&i.ApiID,
+			&i.Status,
+			&i.LastUpdate,
+			&i.UpdatesCount,
+			&i.SecurityCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const updateHostApiCredentials = `-- name: UpdateHostApiCredentials :exec
 UPDATE hosts SET
     api_id = $1,
     api_key = $2,
+    compliance_interval_sent = NULL,
+    compliance_interval_sent_at = NULL,
+    compliance_interval_sending_at = NULL,
+    compliance_interval_resent = NULL,
     reported_host_id = NULL,
     identity_fingerprint = NULL,
     identity_prev_fingerprint = NULL,
@@ -1056,20 +1634,6 @@ func (q *Queries) UpdateHostDockerHash(ctx context.Context, arg UpdateHostDocker
 	return err
 }
 
-const updateHostDownAlerts = `-- name: UpdateHostDownAlerts :exec
-UPDATE hosts SET host_down_alerts_enabled = $1, updated_at = NOW() WHERE id = $2
-`
-
-type UpdateHostDownAlertsParams struct {
-	HostDownAlertsEnabled *bool  `json:"host_down_alerts_enabled"`
-	ID                    string `json:"id"`
-}
-
-func (q *Queries) UpdateHostDownAlerts(ctx context.Context, arg UpdateHostDownAlertsParams) error {
-	_, err := q.db.Exec(ctx, updateHostDownAlerts, arg.HostDownAlertsEnabled, arg.ID)
-	return err
-}
-
 const updateHostFriendlyName = `-- name: UpdateHostFriendlyName :exec
 UPDATE hosts SET friendly_name = $1, updated_at = NOW() WHERE id = $2
 `
@@ -1134,7 +1698,7 @@ UPDATE hosts SET
     reboot_reason  = CASE
         WHEN (patch_reboot_pending_boot_time IS NOT NULL
                 AND ABS(EXTRACT(EPOCH FROM (COALESCE($7::timestamptz, boot_time) - patch_reboot_pending_boot_time))) < 60)
-             AND NOT COALESCE($9::boolean, false) THEN 'Restart required to finish a patch run'
+             AND NOT COALESCE($9::boolean, false) THEN 'Reboot required to finish a patch run'
         WHEN $9::boolean IS NULL THEN reboot_reason
         WHEN $9::boolean IS TRUE
              AND $10::text IS NULL THEN reboot_reason
@@ -1148,25 +1712,28 @@ UPDATE hosts SET
         WHEN $11::text IS NOT NULL THEN NULL
         ELSE config_version
     END,
-    reported_host_id = COALESCE($13::text, reported_host_id)
-WHERE id = $14
+    reported_host_id = COALESCE($13::text, reported_host_id),
+    agent_permissions = COALESCE($14::jsonb, agent_permissions),
+    agent_permissions_updated_at = CASE WHEN $14::jsonb IS NULL THEN agent_permissions_updated_at ELSE NOW() END
+WHERE id = $15
 `
 
 type UpdateHostMetricsParams struct {
-	CpuCores       *int32             `json:"cpu_cores"`
-	CpuModel       *string            `json:"cpu_model"`
-	RamInstalled   *float64           `json:"ram_installed"`
-	SwapSize       *float64           `json:"swap_size"`
-	DiskDetails    []byte             `json:"disk_details"`
-	SystemUptime   *string            `json:"system_uptime"`
-	BootTime       pgtype.Timestamptz `json:"boot_time"`
-	LoadAverage    []byte             `json:"load_average"`
-	NeedsReboot    *bool              `json:"needs_reboot"`
-	RebootReason   *string            `json:"reboot_reason"`
-	AgentVersion   *string            `json:"agent_version"`
-	ConfigVersion  *string            `json:"config_version"`
-	ReportedHostID *string            `json:"reported_host_id"`
-	ID             string             `json:"id"`
+	CpuCores         *int32             `json:"cpu_cores"`
+	CpuModel         *string            `json:"cpu_model"`
+	RamInstalled     *float64           `json:"ram_installed"`
+	SwapSize         *float64           `json:"swap_size"`
+	DiskDetails      []byte             `json:"disk_details"`
+	SystemUptime     *string            `json:"system_uptime"`
+	BootTime         pgtype.Timestamptz `json:"boot_time"`
+	LoadAverage      []byte             `json:"load_average"`
+	NeedsReboot      *bool              `json:"needs_reboot"`
+	RebootReason     *string            `json:"reboot_reason"`
+	AgentVersion     *string            `json:"agent_version"`
+	ConfigVersion    *string            `json:"config_version"`
+	ReportedHostID   *string            `json:"reported_host_id"`
+	AgentPermissions []byte             `json:"agent_permissions"`
+	ID               string             `json:"id"`
 }
 
 // Ping-side write of volatile metrics. Every column is guarded so a ping that
@@ -1186,6 +1753,7 @@ func (q *Queries) UpdateHostMetrics(ctx context.Context, arg UpdateHostMetricsPa
 		arg.AgentVersion,
 		arg.ConfigVersion,
 		arg.ReportedHostID,
+		arg.AgentPermissions,
 		arg.ID,
 	)
 	return err

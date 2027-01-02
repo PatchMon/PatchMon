@@ -111,3 +111,84 @@ func (q *Queries) GetHostWindowsUpdates(ctx context.Context, hostID string) ([]G
 	}
 	return items, nil
 }
+
+const getHostWindowsUpdatesReadSize = `-- name: GetHostWindowsUpdatesReadSize :one
+SELECT COUNT(*)::bigint AS row_count, COALESCE(SUM(COALESCE(octet_length(hp.wua_description), 0) + COALESCE(octet_length(hp.wua_support_url), 0)
+    + COALESCE(octet_length(hp.wua_categories::text), 0) + COALESCE(octet_length(p.description), 0)), 0)::bigint AS text_bytes
+FROM host_packages hp
+JOIN packages p ON p.id = hp.package_id
+WHERE hp.host_id = $1
+  AND hp.wua_guid IS NOT NULL
+`
+
+type GetHostWindowsUpdatesReadSizeRow struct {
+	RowCount  int64 `json:"row_count"`
+	TextBytes int64 `json:"text_bytes"`
+}
+
+// How many rows GetHostWindowsUpdates reads, and the bytes of their texts.
+func (q *Queries) GetHostWindowsUpdatesReadSize(ctx context.Context, hostID string) (GetHostWindowsUpdatesReadSizeRow, error) {
+	row := q.db.QueryRow(ctx, getHostWindowsUpdatesReadSize, hostID)
+	var i GetHostWindowsUpdatesReadSizeRow
+	err := row.Scan(&i.RowCount, &i.TextBytes)
+	return i, err
+}
+
+const listPendingWindowsPatchability = `-- name: ListPendingWindowsPatchability :many
+SELECT h.agent_version,
+    (CASE WHEN h.os_type ILIKE '%windows%'
+        THEN hp.needs_update AND (hp.wua_guid IS NOT NULL OR hp.winget_id IS NOT NULL) AND NOT COALESCE(hp.winget_pinned, false) AND NOT COALESCE(hp.winget_store_app, false)
+        ELSE hp.needs_update END)::boolean AS patchable,
+    (CASE
+        WHEN COALESCE(hp.winget_pinned, false) THEN 'winget_pinned'
+        WHEN COALESCE(hp.winget_store_app, false) THEN 'store_app'
+        WHEN hp.wua_guid IS NULL AND hp.winget_id IS NULL THEN 'no_winget_id'
+        ELSE ''
+    END)::text AS not_patchable_reason,
+    (CASE WHEN hp.wua_guid IS NOT NULL THEN 'wua' WHEN hp.winget_id IS NOT NULL THEN 'winget' ELSE '' END)::text AS patch_source,
+    COALESCE(hp.wua_browse_only, false)::boolean AS wua_browse_only,
+    COALESCE(hp.wua_update_type, '')::text AS wua_update_type,
+    (hp.wua_update_type IS NOT DISTINCT FROM 'FeatureUpgrade' OR COALESCE(hp.wua_categories @> '["Upgrades"]'::jsonb, false))::boolean AS is_feature_upgrade
+FROM host_packages hp
+JOIN hosts h ON h.id = hp.host_id
+WHERE hp.host_id = $1 AND hp.needs_update
+`
+
+type ListPendingWindowsPatchabilityRow struct {
+	AgentVersion       *string `json:"agent_version"`
+	Patchable          bool    `json:"patchable"`
+	NotPatchableReason string  `json:"not_patchable_reason"`
+	PatchSource        string  `json:"patch_source"`
+	WuaBrowseOnly      bool    `json:"wua_browse_only"`
+	WuaUpdateType      string  `json:"wua_update_type"`
+	IsFeatureUpgrade   bool    `json:"is_feature_upgrade"`
+}
+
+// What Patch all takes and leaves out on a Windows host is decided from these rows by store.patchAllLeftOut.
+func (q *Queries) ListPendingWindowsPatchability(ctx context.Context, hostID string) ([]ListPendingWindowsPatchabilityRow, error) {
+	rows, err := q.db.Query(ctx, listPendingWindowsPatchability, hostID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListPendingWindowsPatchabilityRow
+	for rows.Next() {
+		var i ListPendingWindowsPatchabilityRow
+		if err := rows.Scan(
+			&i.AgentVersion,
+			&i.Patchable,
+			&i.NotPatchableReason,
+			&i.PatchSource,
+			&i.WuaBrowseOnly,
+			&i.WuaUpdateType,
+			&i.IsFeatureUpgrade,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

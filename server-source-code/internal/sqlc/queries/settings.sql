@@ -1,6 +1,9 @@
 -- name: GetFirstSettings :one
 SELECT * FROM settings LIMIT 1;
 
+-- name: GetFirstSettingsForUpdate :one
+SELECT * FROM settings LIMIT 1 FOR UPDATE;
+
 -- name: UpdateSettings :exec
 UPDATE settings SET
     server_url = $1,
@@ -32,41 +35,65 @@ UPDATE settings SET
     ai_model = $26,
     ai_api_key = $27,
     alerts_enabled = $28,
-    discord_oauth_enabled = $29,
-    discord_client_id = $30,
-    discord_client_secret = $31,
-    discord_redirect_uri = $32,
-    discord_button_text = $33,
-    oidc_enabled = $34,
-    oidc_issuer_url = $35,
-    oidc_client_id = $36,
-    oidc_client_secret = $37,
-    oidc_redirect_uri = $38,
-    oidc_scopes = $39,
-    oidc_auto_create_users = $40,
-    oidc_default_role = $41,
-    oidc_disable_local_auth = $42,
-    oidc_button_text = $43,
-    oidc_sync_roles = $44,
-    oidc_admin_group = $45,
-    oidc_superadmin_group = $46,
-    oidc_host_manager_group = $47,
-    oidc_readonly_group = $48,
-    oidc_user_group = $49,
-    oidc_enforce_https = $50,
-    logo_dark_data = $51,
-    logo_light_data = $52,
-    favicon_data = $53,
-    logo_dark_content_type = $54,
-    logo_light_content_type = $55,
-    favicon_content_type = $56,
-    compliance_scan_interval = $57,
-    package_cache_refresh_mode = $58,
-    package_cache_refresh_max_age = $59,
-    oidc_trust_unverified_email = $60,
-    oidc_local_auth_fallback = $61,
-    apt_disable_retries = $62
-WHERE id = $63;
+    logo_dark_data = $29,
+    logo_light_data = $30,
+    favicon_data = $31,
+    logo_dark_content_type = $32,
+    logo_light_content_type = $33,
+    favicon_content_type = $34,
+    compliance_scan_interval = $35,
+    package_cache_refresh_mode = $36,
+    package_cache_refresh_max_age = $37,
+    apt_disable_retries = $38,
+    calendar_feeds_enabled = $39,
+    calendar_feed_max_detail = $40
+WHERE id = $41;
+
+-- name: UpdateDiscordSettings :exec
+UPDATE settings SET
+    updated_at = NOW(),
+    discord_oauth_enabled = sqlc.arg(discord_oauth_enabled),
+    discord_client_id = sqlc.arg(discord_client_id),
+    discord_client_secret = sqlc.arg(discord_client_secret),
+    discord_redirect_uri = sqlc.arg(discord_redirect_uri),
+    discord_button_text = sqlc.arg(discord_button_text)
+WHERE id = sqlc.arg(id);
+
+-- name: UpdateOidcSettings :exec
+UPDATE settings SET
+    updated_at = NOW(),
+    oidc_enabled = sqlc.arg(oidc_enabled),
+    oidc_issuer_url = sqlc.arg(oidc_issuer_url),
+    oidc_client_id = sqlc.arg(oidc_client_id),
+    oidc_client_secret = sqlc.arg(oidc_client_secret),
+    oidc_redirect_uri = sqlc.arg(oidc_redirect_uri),
+    oidc_scopes = sqlc.arg(oidc_scopes),
+    oidc_auto_create_users = sqlc.arg(oidc_auto_create_users),
+    oidc_default_role = sqlc.arg(oidc_default_role),
+    oidc_disable_local_auth = sqlc.arg(oidc_disable_local_auth),
+    oidc_button_text = sqlc.arg(oidc_button_text),
+    oidc_sync_roles = sqlc.arg(oidc_sync_roles),
+    oidc_admin_group = sqlc.arg(oidc_admin_group),
+    oidc_superadmin_group = sqlc.arg(oidc_superadmin_group),
+    oidc_host_manager_group = sqlc.arg(oidc_host_manager_group),
+    oidc_readonly_group = sqlc.arg(oidc_readonly_group),
+    oidc_user_group = sqlc.arg(oidc_user_group),
+    oidc_enforce_https = sqlc.arg(oidc_enforce_https),
+    oidc_trust_unverified_email = sqlc.arg(oidc_trust_unverified_email),
+    oidc_local_auth_fallback = sqlc.arg(oidc_local_auth_fallback)
+WHERE id = sqlc.arg(id);
+
+-- name: RecordSettingsVersionCheck :exec
+UPDATE settings SET
+    updated_at = NOW(),
+    last_update_check = sqlc.arg(last_update_check),
+    latest_version = COALESCE(sqlc.narg(latest_version), latest_version),
+    update_available = COALESCE(sqlc.narg(update_available), update_available)
+WHERE id = sqlc.arg(id);
+
+-- name: RecordSettingsMetricsSent :exec
+UPDATE settings SET updated_at = NOW(), metrics_last_sent = sqlc.arg(metrics_last_sent)
+WHERE id = sqlc.arg(id);
 
 -- name: UpdateSettingsConfig :exec
 UPDATE settings SET
@@ -92,19 +119,23 @@ UPDATE settings SET
     max_tfa_attempts = COALESCE($19, max_tfa_attempts),
     tfa_lockout_duration_minutes = COALESCE($20, tfa_lockout_duration_minutes),
     tfa_remember_me_expires_in = COALESCE($21, tfa_remember_me_expires_in),
-    default_user_role = COALESCE($22, default_user_role),
-    trust_proxy = COALESCE($23, trust_proxy),
-    rate_limit_window_ms = COALESCE($24, rate_limit_window_ms),
-    rate_limit_max = COALESCE($25, rate_limit_max),
-    auth_rate_limit_window_ms = COALESCE($26, auth_rate_limit_window_ms),
-    auth_rate_limit_max = COALESCE($27, auth_rate_limit_max),
-    agent_rate_limit_window_ms = COALESCE($28, agent_rate_limit_window_ms),
-    agent_rate_limit_max = COALESCE($29, agent_rate_limit_max),
-    password_rate_limit_window_ms = COALESCE($30, password_rate_limit_window_ms),
-    password_rate_limit_max = COALESCE($31, password_rate_limit_max),
-    auth_browser_session_cookies = COALESCE($32, auth_browser_session_cookies),
-    patch_run_stall_timeout_minutes = COALESCE($33, patch_run_stall_timeout_minutes),
-    agent_reports_retention_days = COALESCE($34, agent_reports_retention_days),
-    compliance_body_limit = COALESCE($35, compliance_body_limit),
-    agent_ping_body_limit = COALESCE($36, agent_ping_body_limit)
-WHERE id = $37;
+    trust_proxy = COALESCE($22, trust_proxy),
+    rate_limit_window_ms = COALESCE($23, rate_limit_window_ms),
+    rate_limit_max = COALESCE($24, rate_limit_max),
+    auth_rate_limit_window_ms = COALESCE($25, auth_rate_limit_window_ms),
+    auth_rate_limit_max = COALESCE($26, auth_rate_limit_max),
+    agent_rate_limit_window_ms = COALESCE($27, agent_rate_limit_window_ms),
+    agent_rate_limit_max = COALESCE($28, agent_rate_limit_max),
+    password_rate_limit_window_ms = COALESCE($29, password_rate_limit_window_ms),
+    password_rate_limit_max = COALESCE($30, password_rate_limit_max),
+    auth_browser_session_cookies = COALESCE($31, auth_browser_session_cookies),
+    patch_run_stall_timeout_minutes = COALESCE($32, patch_run_stall_timeout_minutes),
+    agent_reports_retention_days = COALESCE($33, agent_reports_retention_days),
+    compliance_body_limit = COALESCE($34, compliance_body_limit),
+    agent_ping_body_limit = COALESCE($35, agent_ping_body_limit),
+    reboots_enabled = COALESCE($37, reboots_enabled)
+WHERE id = $36;
+
+-- name: SetPortalSigninEnabled :execrows
+UPDATE settings SET portal_signin_enabled = sqlc.arg('enabled'), updated_at = NOW()
+WHERE id = sqlc.arg('id');

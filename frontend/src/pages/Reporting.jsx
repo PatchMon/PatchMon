@@ -12,44 +12,61 @@ import {
 	Bell,
 	BookOpen,
 	Calendar,
-	CheckCircle,
+	CheckSquare,
 	ChevronLeft,
 	ChevronRight,
 	GitBranch,
-	Info,
-	LayoutDashboard,
 	MoreVertical,
 	RefreshCw,
 	Search,
 	Settings,
+	Square,
 	Trash2,
-	X,
-	XCircle,
+	UserCheck,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useLocation, useSearchParams } from "react-router-dom";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import AlertDrawer from "../components/alerting/AlertDrawer";
+import AlertHostFilter from "../components/alerting/AlertHostFilter";
+import AlertStats from "../components/alerting/AlertStats";
 import {
-	AlertResponderWorkload,
-	AlertSeverityDoughnut,
-	AlertsByType,
-	AlertVolumeTrend,
-	DeliveryByDestination,
-	RecentAlerts,
-} from "../components/alerting/widgets";
-import TierBadge from "../components/TierBadge";
-import UpgradeRequiredContent from "../components/UpgradeRequiredContent";
-import ModalPortal from "../components/ui/ModalPortal";
-import { getRequiredTier } from "../constants/tiers";
+	SeverityBadge,
+	StatusBadge,
+	TypeBadge,
+} from "../components/alerting/alertBadges";
+import LoadError from "../components/LoadError";
+import PageHeader, {
+	HeaderIconButton,
+	HeaderTabs,
+} from "../components/layout/PageHeader";
+import MobileSelectAll from "../components/ui/MobileSelectAll";
+import TableShell from "../components/ui/TableShell";
 import { useAuth } from "../contexts/AuthContext";
 import { useConfirm } from "../contexts/ConfirmContext";
 import { useToast } from "../contexts/ToastContext";
+import { useAlertMutations } from "../hooks/useAlertMutations";
+import { usePageRefresh } from "../hooks/usePageRefresh";
 import { searchWithoutTab, useTabParam } from "../hooks/useTabParam";
 import {
-	adminUsersAPI,
-	alertsAPI,
-	formatDate,
-	formatRelativeTime,
-} from "../utils/api";
+	alertAssigneesQuery,
+	alertStatsQueryFor,
+	alertsPageQuery,
+} from "../queries/pageQueries";
+import {
+	ALERT_PAGE_SIZE_OPTIONS,
+	ALERT_PAGE_SIZE_STORAGE_KEY,
+	alertAge,
+	alertListParams,
+	DEFAULT_ALERT_SORT,
+	HANDLING_GROUPS,
+	HANDLING_VIEWS,
+	handlingView,
+	readStoredAlertPageSize,
+	userLabel,
+} from "../utils/alertHandling";
+import { ASSIGNMENT_ACTIONS, formatAlertType } from "../utils/alertLabels";
+import { alertsAPI, formatDate } from "../utils/api";
+import { failedToLoad } from "../utils/loadErrors";
 import { anchorVertically } from "../utils/popoverPosition";
 import { NotificationPanel } from "./settings/AlertChannels";
 import { AlertSettings } from "./settings/AlertSettings";
@@ -81,7 +98,6 @@ const userDisplayName = (user) =>
 	"Unknown user";
 
 const VALID_TABS = new Set([
-	"overview",
 	"alerts",
 	"alert-settings",
 	"destinations",
@@ -90,32 +106,60 @@ const VALID_TABS = new Set([
 	"log",
 ]);
 
-const PAGE_SIZE_OPTIONS = [25, 50, 100, 200];
-const DEFAULT_PAGE_SIZE = 50;
-const PAGE_SIZE_STORAGE_KEY = "alerts-page-size";
+const ALERT_TH =
+	"px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap";
+const ALERT_TD = "px-3 sm:px-4 py-2";
 
-const readStoredPageSize = () => {
-	const stored = Number.parseInt(
-		localStorage.getItem(PAGE_SIZE_STORAGE_KEY),
-		10,
-	);
-	return PAGE_SIZE_OPTIONS.includes(stored) ? stored : DEFAULT_PAGE_SIZE;
+const REFRESH_KEYS = [
+	["alerts"],
+	["alert-stats"],
+	["alert-config"],
+	["notifications"],
+];
+
+const ALERT_COLUMNS = 8;
+const DEFAULT_SORT = DEFAULT_ALERT_SORT;
+
+const withoutDrawerParams = (search) => {
+	const params = new URLSearchParams(searchWithoutTab(search));
+	params.delete("alert");
+	params.delete("view");
+	params.delete("host");
+	return params.toString();
+};
+
+const groupRuns = (alerts, grouped) => {
+	if (!grouped) return [{ key: "all", state: null, alerts }];
+	const runs = [];
+	for (const alert of alerts) {
+		const state = alert.handling_state || "unacknowledged";
+		const last = runs[runs.length - 1];
+		if (last && last.state === state) last.alerts.push(alert);
+		else runs.push({ key: `${state}-${runs.length}`, state, alerts: [alert] });
+	}
+	return runs;
 };
 
 const Reporting = () => {
-	const { user: _user, hasModule } = useAuth();
-	const alertLifecycleLocked = !hasModule("alerts_advanced");
+	const { user: me, hasPermission } = useAuth();
+	const canListUsers =
+		typeof hasPermission === "function"
+			? hasPermission("can_view_users")
+			: true;
 	const queryClient = useQueryClient();
 	const toast = useToast();
 	const confirm = useConfirm();
-	const [searchParams] = useSearchParams();
+	const [searchParams, setSearchParams] = useSearchParams();
 	const location = useLocation();
+	const openAlertId = searchParams.get("alert");
+	const urlView = searchParams.get("view");
 
 	const urlTab = searchParams.get("tab");
 	const urlSeverity = searchParams.get("severity");
 	const urlStatus = searchParams.get("status");
 	const urlType = searchParams.get("type");
 	const urlAssignment = searchParams.get("assignment");
+	const hostFilter = searchParams.get("host") || "";
 
 	const [searchTerm, setSearchTerm] = useState("");
 	const [severityFilter, setSeverityFilter] = useState(urlSeverity || "all");
@@ -124,23 +168,23 @@ const Reporting = () => {
 	const [assignmentFilter, setAssignmentFilter] = useState(
 		urlAssignment || "all",
 	);
-	const [sortField, setSortField] = useState("created_at");
-	const [sortDirection, setSortDirection] = useState("desc");
-	const [selectedAlert, setSelectedAlert] = useState(null);
-	const [showAlertModal, setShowAlertModal] = useState(false);
+	const [viewId, setViewId] = useState(handlingView(urlView).id);
+	const [sortField, setSortField] = useState(DEFAULT_SORT);
+	const [sortDirection, setSortDirection] = useState("asc");
 	const [openActionMenu, setOpenActionMenu] = useState(null);
 	const [menuPosition, setMenuPosition] = useState({
 		top: 0,
 		right: 0,
 		maxHeight: 0,
 	});
-	const menuButtonRefs = useRef({});
+	const menuAnchorRef = useRef(null);
+	const searchInputRef = useRef(null);
 	const [selectedAlerts, setSelectedAlerts] = useState(new Set());
 	const [activeTab, setActiveTab] = useState(
-		VALID_TABS.has(urlTab) ? urlTab : "overview",
+		VALID_TABS.has(urlTab) ? urlTab : "alerts",
 	);
 	const [currentPage, setCurrentPage] = useState(1);
-	const [pageSize, setPageSize] = useState(readStoredPageSize);
+	const [pageSize, setPageSize] = useState(readStoredAlertPageSize);
 	const [debouncedSearch, setDebouncedSearch] = useState("");
 
 	const searchDebounceRef = useRef(null);
@@ -162,7 +206,50 @@ const Reporting = () => {
 		}
 	}, [urlTab]);
 
-	const filterSearch = searchWithoutTab(location.search);
+	useEffect(() => {
+		setViewId(handlingView(urlView).id);
+	}, [urlView]);
+
+	const updateParams = useCallback(
+		(mutate) =>
+			setSearchParams(
+				(prev) => {
+					const next = new URLSearchParams(prev);
+					mutate(next);
+					return next;
+				},
+				{ replace: true },
+			),
+		[setSearchParams],
+	);
+
+	const selectView = (id) => {
+		setViewId(id);
+		setSortField(DEFAULT_SORT);
+		setSortDirection("asc");
+		updateParams((p) => (id === "all" ? p.delete("view") : p.set("view", id)));
+	};
+
+	const navigate = useNavigate();
+	const pushedAlertRef = useRef(false);
+	const openAlert = (id) => {
+		pushedAlertRef.current = !openAlertId;
+		setSearchParams((prev) => {
+			const next = new URLSearchParams(prev);
+			next.set("alert", id);
+			return next;
+		});
+	};
+	const closeAlert = useCallback(() => {
+		if (pushedAlertRef.current) {
+			pushedAlertRef.current = false;
+			navigate(-1);
+			return;
+		}
+		updateParams((p) => p.delete("alert"));
+	}, [navigate, updateParams]);
+
+	const filterSearch = withoutDrawerParams(location.search);
 	useEffect(() => {
 		const params = new URLSearchParams(filterSearch);
 		setSeverityFilter(params.get("severity") || "all");
@@ -172,7 +259,6 @@ const Reporting = () => {
 	}, [filterSearch]);
 
 	const tabs = [
-		{ id: "overview", name: "Overview", icon: LayoutDashboard },
 		{ id: "alerts", name: "Alerts", icon: AlertTriangle },
 		{ id: "alert-settings", name: "Alert Lifecycle", icon: Settings },
 		{ id: "destinations", name: "Destinations", icon: Bell },
@@ -181,63 +267,39 @@ const Reporting = () => {
 		{ id: "log", name: "Delivery Log", icon: BookOpen },
 	];
 
-	// Fetch ALL alerts (unfiltered) for the overview widgets, which aggregate
-	// across every alert. Only runs on the overview tab so the alerts table
-	// never pays for it.
-	const { data: allAlertsData, isFetching: isFetchingAllAlerts } = useQuery({
-		queryKey: ["alerts", "all"],
-		queryFn: async () => {
-			const response = await alertsAPI.getAlerts();
-			return response.data.data || [];
-		},
-		enabled: activeTab === "overview",
-		refetchInterval: 30000,
-		refetchOnWindowFocus: true,
-		refetchOnMount: true,
-		staleTime: 0,
-	});
-
 	// Server-side filtering, sorting and pagination for the alerts table.
-	const alertsQueryParams = useMemo(() => {
-		const params = {
-			page: currentPage,
-			limit: pageSize,
-			sortBy: sortField,
-			sortOrder: sortDirection,
-		};
-		if (debouncedSearch) params.search = debouncedSearch;
-		if (severityFilter !== "all") params.severity = severityFilter;
-		if (typeFilter !== "all") params.type = typeFilter;
-		if (statusFilter !== "all") params.status = statusFilter;
-		if (assignmentFilter === "assignedToMe") {
-			params.assignedToMe = "true";
-		} else if (assignmentFilter !== "all") {
-			params.assignment = assignmentFilter;
-		}
-		return params;
-	}, [
-		currentPage,
-		pageSize,
-		sortField,
-		sortDirection,
-		debouncedSearch,
-		severityFilter,
-		typeFilter,
-		statusFilter,
-		assignmentFilter,
-	]);
+	const alertsQueryParams = useMemo(
+		() =>
+			alertListParams({
+				page: currentPage,
+				limit: pageSize,
+				sortBy: sortField,
+				sortOrder: sortDirection,
+				search: debouncedSearch,
+				severity: severityFilter,
+				type: typeFilter,
+				status: statusFilter,
+				assignment: assignmentFilter,
+				host: hostFilter,
+				viewId,
+			}),
+		[
+			currentPage,
+			pageSize,
+			sortField,
+			sortDirection,
+			debouncedSearch,
+			severityFilter,
+			typeFilter,
+			statusFilter,
+			assignmentFilter,
+			hostFilter,
+			viewId,
+		],
+	);
 
-	const {
-		data: alertsResponse,
-		isLoading: alertsLoading,
-		isFetching: isFetchingAlerts,
-		error: alertsError,
-	} = useQuery({
-		queryKey: ["alerts", "page", alertsQueryParams],
-		queryFn: async () => {
-			const response = await alertsAPI.getAlerts(alertsQueryParams);
-			return response.data;
-		},
+	const alertsQuery = useQuery({
+		...alertsPageQuery(alertsQueryParams),
 		enabled: activeTab === "alerts",
 		placeholderData: keepPreviousData,
 		refetchInterval: 30000,
@@ -245,6 +307,8 @@ const Reporting = () => {
 		refetchOnMount: true,
 		staleTime: 0,
 	});
+
+	const { data: alertsResponse, isLoading: alertsLoading } = alertsQuery;
 
 	// Distinct alert types for the type filter. A single page of rows can no
 	// longer supply the full option list.
@@ -258,18 +322,10 @@ const Reporting = () => {
 		staleTime: 5 * 60 * 1000,
 	});
 
-	// Fetch alert stats - polling for updates
-	const { data: statsData, isLoading: statsLoading } = useQuery({
-		queryKey: ["alert-stats"],
-		queryFn: async () => {
-			const response = await alertsAPI.getAlertStats();
-			return response.data.data || {};
-		},
-		refetchInterval: 30000, // Refresh every 30 seconds to reduce API load
-		refetchOnWindowFocus: true, // Refetch when user returns to tab
-		refetchOnMount: true, // Always refetch on mount
-		staleTime: 0, // Data is immediately stale, always refetch
-	});
+	const statsQuery = useQuery(
+		alertStatsQueryFor(activeTab === "alerts" ? hostFilter : ""),
+	);
+	const { data: statsData, isLoading: statsLoading } = statsQuery;
 
 	// Fetch available actions
 	const { data: availableActions } = useQuery({
@@ -280,76 +336,30 @@ const Reporting = () => {
 		},
 	});
 
-	// Fetch users for assignment (use public endpoint that works for all authenticated users)
 	const { data: usersData } = useQuery({
-		queryKey: ["users", "for-assignment"],
-		queryFn: async () => {
-			try {
-				// Try public assignment endpoint first (available to all authenticated users)
-				const response = await adminUsersAPI.listForAssignment();
-				return response.data.data || [];
-			} catch (error) {
-				// Fallback to admin endpoint if user has permissions
-				if (error.response?.status === 403 || error.response?.status === 401) {
-					try {
-						const response = await adminUsersAPI.list();
-						return response.data.data || [];
-					} catch (_e) {
-						// If both fail, return empty array
-						return [];
-					}
-				}
-				// For other errors, return empty array
-				return [];
-			}
-		},
+		...alertAssigneesQuery,
+		enabled: canListUsers,
 	});
 
-	// Fetch alert history when modal is open
-	const { data: alertHistory } = useQuery({
-		queryKey: ["alert-history", selectedAlert?.id],
-		queryFn: async () => {
-			if (!selectedAlert?.id) return [];
-			const response = await alertsAPI.getAlertHistory(selectedAlert.id);
-			return response.data.data || [];
-		},
-		enabled: !!selectedAlert?.id && showAlertModal,
-	});
+	const workflowActions = useMemo(
+		() =>
+			(availableActions || []).filter(
+				(a) => !a.is_state_action && !SYSTEM_ONLY_ACTIONS.has(a.name),
+			),
+		[availableActions],
+	);
+	const stepActions = useMemo(
+		() => workflowActions.filter((a) => !ASSIGNMENT_ACTIONS.has(a.name)),
+		[workflowActions],
+	);
+	const resolutionActions = useMemo(
+		() => (availableActions || []).filter((a) => a.is_state_action),
+		[availableActions],
+	);
 
-	// Perform alert action mutation
-	const performActionMutation = useMutation({
-		mutationFn: async ({ alertId, action, metadata }) => {
-			return alertsAPI.performAlertAction(alertId, action, metadata);
-		},
-		onSuccess: () => {
-			// Immediately refetch to show changes
-			queryClient.invalidateQueries({ queryKey: ["alerts"] });
-			queryClient.invalidateQueries({ queryKey: ["alert-stats"] });
-		},
-	});
-
-	// Assign alert mutation
-	const assignAlertMutation = useMutation({
-		mutationFn: async ({ alertId, userId }) => {
-			return alertsAPI.assignAlert(alertId, userId);
-		},
-		onSuccess: () => {
-			// Immediately refetch to show changes
-			queryClient.invalidateQueries({ queryKey: ["alerts"] });
-			queryClient.invalidateQueries({ queryKey: ["alert-stats"] }); // Invalidate all alert-stats queries (including sidebar)
-		},
-	});
-
-	// Unassign alert mutation
-	const unassignAlertMutation = useMutation({
-		mutationFn: async (alertId) => {
-			return alertsAPI.unassignAlert(alertId);
-		},
-		onSuccess: () => {
-			// Immediately refetch to show changes
-			queryClient.invalidateQueries({ queryKey: ["alerts"] });
-			queryClient.invalidateQueries({ queryKey: ["alert-stats"] }); // Invalidate all alert-stats queries (including sidebar)
-		},
+	const alertMutations = useAlertMutations({
+		me,
+		actions: availableActions || [],
 	});
 
 	// Delete alerts mutation
@@ -367,6 +377,8 @@ const Reporting = () => {
 			queryClient.invalidateQueries({ queryKey: ["alert-stats"] });
 			setSelectedAlerts(new Set()); // Clear selection after delete
 		},
+		onError: (error) =>
+			toast.error(error.response?.data?.error || "Could not delete the alerts"),
 	});
 
 	// Bulk action mutation (acknowledge, resolve, etc. for multiple alerts)
@@ -404,11 +416,10 @@ const Reporting = () => {
 		}
 	}, [statsData]);
 
-	const allAlerts = allAlertsData || [];
 	const alerts = alertsResponse?.data || [];
 	const stats = statsData || {};
 
-	const isRefreshing = isFetchingAllAlerts || isFetchingAlerts;
+	const { refresh, isRefreshing } = usePageRefresh(REFRESH_KEYS);
 
 	// Derive the row range from the response rather than local state so the
 	// count stays in step with the rows on screen while a new page loads.
@@ -426,108 +437,11 @@ const Reporting = () => {
 		severityFilter !== "all" ||
 		typeFilter !== "all" ||
 		statusFilter !== "all" ||
-		assignmentFilter !== "all";
-
-	// Get severity badge
-	const getSeverityBadge = (severity) => {
-		const severityLower = severity?.toLowerCase() || "informational";
-		const colors = {
-			informational:
-				"bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200",
-			warning:
-				"bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200",
-			error:
-				"bg-orange-100 text-orange-800 dark:bg-orange-900 dark:text-orange-200",
-			critical: "bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200",
-		};
-		return (
-			<span
-				className={`px-2 py-1 text-xs font-medium rounded ${
-					colors[severityLower] || colors.informational
-				}`}
-			>
-				{severity}
-			</span>
-		);
-	};
-
-	// Get user-facing actions (excludes system-only), split into workflow vs resolution
-	const workflowActions = useMemo(
-		() =>
-			(availableActions || []).filter(
-				(a) => !a.is_state_action && !SYSTEM_ONLY_ACTIONS.has(a.name),
-			),
-		[availableActions],
-	);
-	const resolutionActions = useMemo(
-		() => (availableActions || []).filter((a) => a.is_state_action),
-		[availableActions],
-	);
-
-	// Get status badge from current state
-	const getStatusBadge = (alert) => {
-		const currentState = alert.current_state;
-		if (!currentState?.action) {
-			return (
-				<span className="px-2 py-1 text-xs font-medium rounded bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-200">
-					Open
-				</span>
-			);
-		}
-
-		const action = currentState.action.toLowerCase();
-		const statusStyles = {
-			acknowledged:
-				"bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200",
-			investigating:
-				"bg-indigo-100 text-indigo-800 dark:bg-indigo-900 dark:text-indigo-200",
-			escalated:
-				"bg-orange-100 text-orange-800 dark:bg-orange-900 dark:text-orange-200",
-			silenced:
-				"bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200",
-			done: "bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200",
-			resolved: "bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-200",
-		};
-		const style =
-			statusStyles[action] ||
-			"bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200";
-		const label =
-			action.charAt(0).toUpperCase() + action.slice(1).replace("_", " ");
-
-		return (
-			<span className={`px-2 py-1 text-xs font-medium rounded ${style}`}>
-				{label}
-			</span>
-		);
-	};
-
-	// Get type badge
-	const getTypeBadge = (type) => {
-		if (type == null || typeof type !== "string") {
-			return (
-				<span className="px-2 py-1 text-xs font-medium rounded bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-200">
-					-
-				</span>
-			);
-		}
-		const typeColors = {
-			server_update:
-				"bg-purple-100 text-purple-800 dark:bg-purple-900 dark:text-purple-200",
-			agent_update:
-				"bg-indigo-100 text-indigo-800 dark:bg-indigo-900 dark:text-indigo-200",
-			host_down: "bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200",
-		};
-		return (
-			<span
-				className={`px-2 py-1 text-xs font-medium rounded ${
-					typeColors[type] ||
-					"bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-200"
-				}`}
-			>
-				{type.replace("_", " ")}
-			</span>
-		);
-	};
+		assignmentFilter !== "all" ||
+		Boolean(hostFilter);
+	const activeView = handlingView(viewId);
+	const grouped = sortField === DEFAULT_SORT;
+	const runs = groupRuns(alerts, grouped);
 
 	const assignmentUsers = usersData || [];
 	const responderFilterActive = isResponderAssignment(assignmentFilter);
@@ -545,6 +459,8 @@ const Reporting = () => {
 		typeFilter,
 		statusFilter,
 		assignmentFilter,
+		hostFilter,
+		viewId,
 		sortField,
 		sortDirection,
 		pageSize,
@@ -564,12 +480,7 @@ const Reporting = () => {
 
 	const handlePageSizeChange = (newPageSize) => {
 		setPageSize(newPageSize);
-		localStorage.setItem(PAGE_SIZE_STORAGE_KEY, String(newPageSize));
-	};
-
-	const handleRefresh = () => {
-		queryClient.invalidateQueries({ queryKey: ["alerts"] });
-		queryClient.invalidateQueries({ queryKey: ["alert-stats"] });
+		localStorage.setItem(ALERT_PAGE_SIZE_STORAGE_KEY, String(newPageSize));
 	};
 
 	// Handle sort
@@ -594,54 +505,48 @@ const Reporting = () => {
 		);
 	};
 
-	// Handle action
-	const handleAction = async (alertId, action, e) => {
-		if (e) {
-			e.stopPropagation();
-		}
-		try {
-			await performActionMutation.mutateAsync({
-				alertId,
-				action,
-			});
-		} catch (error) {
-			console.error("Failed to perform action:", error);
-		}
+	const handleAction = (alertId, action) =>
+		alertMutations.performAction.mutate({ alertId, action });
+
+	const assignAlert = (alertId, userId) => {
+		const user = !userId
+			? null
+			: userId === me?.id
+				? me
+				: assignmentUsers.find((u) => u.id === userId) || { id: userId };
+		alertMutations.assign.mutate({ alertId, user });
 	};
 
 	// Calculate menu position based on button location
-	const calculateMenuPosition = useCallback(
-		(alertId) => {
-			const buttonRef = menuButtonRefs.current[alertId];
-			if (!buttonRef) return;
-			const rect = buttonRef.getBoundingClientRect();
-			const desiredHeight =
-				(workflowActions.length + resolutionActions.length) * ACTION_HEIGHT +
-				(workflowActions.length > 0 ? SECTION_HEADING_HEIGHT : 0) +
-				(resolutionActions.length > 0 ? SECTION_HEADING_HEIGHT : 0) +
-				MENU_PADDING;
-			const { top, maxHeight } = anchorVertically(rect, desiredHeight);
-			setMenuPosition({
-				top,
-				right: Math.max(0, window.innerWidth - rect.right),
-				maxHeight,
-			});
-		},
-		[workflowActions.length, resolutionActions.length],
-	);
+	const calculateMenuPosition = useCallback(() => {
+		const anchor = menuAnchorRef.current;
+		if (!anchor) return;
+		const rect = anchor.getBoundingClientRect();
+		const desiredHeight =
+			(stepActions.length + resolutionActions.length + 1) * ACTION_HEIGHT +
+			(stepActions.length > 0 ? SECTION_HEADING_HEIGHT : 0) +
+			(resolutionActions.length > 0 ? SECTION_HEADING_HEIGHT : 0) +
+			MENU_PADDING;
+		const { top, maxHeight } = anchorVertically(rect, desiredHeight);
+		setMenuPosition({
+			top,
+			right: Math.max(0, window.innerWidth - rect.right),
+			maxHeight,
+		});
+	}, [stepActions.length, resolutionActions.length]);
 
 	// Update menu position when menu opens
 	useEffect(() => {
 		if (openActionMenu) {
-			calculateMenuPosition(openActionMenu);
+			calculateMenuPosition();
 			const handleScroll = () => {
 				if (openActionMenu) {
-					calculateMenuPosition(openActionMenu);
+					calculateMenuPosition();
 				}
 			};
 			const handleResize = () => {
 				if (openActionMenu) {
-					calculateMenuPosition(openActionMenu);
+					calculateMenuPosition();
 				}
 			};
 			window.addEventListener("scroll", handleScroll, true);
@@ -653,52 +558,118 @@ const Reporting = () => {
 		}
 	}, [openActionMenu, calculateMenuPosition]);
 
-	// Close menu when clicking outside
 	useEffect(() => {
+		if (!openActionMenu) return undefined;
 		const handleClickOutside = (event) => {
-			if (openActionMenu) {
-				const buttonRef = menuButtonRefs.current[openActionMenu];
-				if (buttonRef && !buttonRef.contains(event.target)) {
-					// Check if click is outside the menu as well
-					const menuElement = document.querySelector(
-						`[data-menu-id="${openActionMenu}"]`,
-					);
-					if (menuElement && !menuElement.contains(event.target)) {
-						setOpenActionMenu(null);
-					}
-				}
+			const anchor = menuAnchorRef.current;
+			if (anchor?.contains(event.target)) return;
+			const menuElement = document.querySelector(
+				`[data-menu-id="${openActionMenu}"]`,
+			);
+			if (menuElement && !menuElement.contains(event.target)) {
+				setOpenActionMenu(null);
 			}
 		};
-
-		if (openActionMenu) {
-			document.addEventListener("mousedown", handleClickOutside);
-			return () => {
-				document.removeEventListener("mousedown", handleClickOutside);
-			};
-		}
+		const handleKey = (event) => {
+			if (event.key !== "Escape") return;
+			event.preventDefault();
+			setOpenActionMenu(null);
+			menuAnchorRef.current?.focus();
+		};
+		document.addEventListener("mousedown", handleClickOutside);
+		document.addEventListener("keydown", handleKey);
+		return () => {
+			document.removeEventListener("mousedown", handleClickOutside);
+			document.removeEventListener("keydown", handleKey);
+		};
 	}, [openActionMenu]);
 
-	// Handle row click to show details
-	const handleRowClick = (alert) => {
-		setSelectedAlert(alert);
-		setShowAlertModal(true);
+	const toggleActionMenu = (alertId, anchor) => {
+		if (openActionMenu === alertId) {
+			setOpenActionMenu(null);
+			return;
+		}
+		menuAnchorRef.current = anchor;
+		setOpenActionMenu(alertId);
+		setTimeout(() => calculateMenuPosition(), 0);
 	};
 
-	// Handle inline assignment
-	const handleInlineAssign = async (alertId, userId, e) => {
-		if (e) {
-			e.stopPropagation();
+	const renderMenuButton = (alert, className) => (
+		<button
+			type="button"
+			onClick={(e) => {
+				e.stopPropagation();
+				toggleActionMenu(alert.id, e.currentTarget);
+			}}
+			aria-label={`Actions for alert ${alert.title}`}
+			aria-haspopup="menu"
+			aria-expanded={openActionMenu === alert.id}
+			className={`text-secondary-500 hover:text-secondary-700 dark:text-secondary-300 dark:hover:text-white ${className}`}
+		>
+			<MoreVertical className="h-5 w-5" />
+		</button>
+	);
+
+	const renderAssignControl = (alert, className, buttonClassName) => {
+		if (canListUsers) {
+			return (
+				<select
+					value={alert.assigned_to_user_id || ""}
+					onChange={(e) => {
+						e.stopPropagation();
+						assignAlert(alert.id, e.target.value);
+					}}
+					aria-label={`Assign alert ${alert.title}`}
+					className={`text-sm border border-secondary-300 dark:border-secondary-600 rounded-md bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white hover:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-primary-500 ${className}`}
+				>
+					<option value="">Unassigned</option>
+					{alert.assigned_to_user_id &&
+						!assignmentUsers.some(
+							(u) => u.id === alert.assigned_to_user_id,
+						) && (
+							<option value={alert.assigned_to_user_id}>
+								{alert.assigned_to_user_id === me?.id
+									? userLabel(me) || "You"
+									: userLabel(alert.users_assigned) || "Another user"}
+							</option>
+						)}
+					{assignmentUsers.map((u) => (
+						<option key={u.id} value={u.id}>
+							{u.username || u.email}
+						</option>
+					))}
+				</select>
+			);
 		}
-		try {
-			if (userId) {
-				await assignAlertMutation.mutateAsync({ alertId, userId });
-			} else {
-				await unassignAlertMutation.mutateAsync(alertId);
-			}
-		} catch (error) {
-			console.error("Failed to assign alert:", error);
-		}
+		const mine = Boolean(me?.id) && alert.assigned_to_user_id === me.id;
+		return (
+			<span className="flex items-center gap-2 flex-wrap text-sm text-secondary-700 dark:text-white">
+				<span>
+					{mine
+						? "You"
+						: alert.assigned_to_user_id
+							? userLabel(alert.users_assigned) || "Another user"
+							: "Unassigned"}
+				</span>
+				{!mine && (
+					<button
+						type="button"
+						onClick={(e) => {
+							e.stopPropagation();
+							assignAlert(alert.id, me?.id);
+						}}
+						aria-label={`Assign alert ${alert.title} to me`}
+						className={`btn-outline gap-1.5 text-xs px-2 py-1 ${buttonClassName || ""}`}
+					>
+						<UserCheck className="h-3.5 w-3.5" />
+						Assign to me
+					</button>
+				)}
+			</span>
+		);
 	};
+
+	const handleRowClick = (alert) => openAlert(alert.id);
 
 	// Handle checkbox selection
 	const handleSelectAlert = (alertId, checked) => {
@@ -710,6 +681,9 @@ const Reporting = () => {
 		}
 		setSelectedAlerts(newSelected);
 	};
+
+	const allOnPageSelected =
+		selectedAlerts.size > 0 && selectedAlerts.size === alerts.length;
 
 	// Handle select all (current page only)
 	const handleSelectAll = (checked) => {
@@ -741,180 +715,100 @@ const Reporting = () => {
 		}
 	};
 
-	if (alertsError) {
-		return (
-			<div className="bg-danger-50 border border-danger-200 rounded-md p-4">
-				<div className="flex">
-					<AlertTriangle className="h-5 w-5 text-danger-400" />
-					<div className="ml-3">
-						<h3 className="text-sm font-medium text-danger-800">
-							Error loading alerts
-						</h3>
-						<p className="text-sm text-danger-700 mt-1">
-							{alertsError.message || "Failed to load alerts"}
-						</p>
-						<button
-							type="button"
-							onClick={handleRefresh}
-							className="mt-2 btn-danger text-xs"
-						>
-							Try again
-						</button>
-					</div>
-				</div>
-			</div>
-		);
-	}
-
 	return (
 		<div className="space-y-6">
-			<div className="flex items-center justify-between">
-				<div>
-					<h1 className="text-2xl font-semibold text-secondary-900 dark:text-white">
-						Reporting
-					</h1>
-					<p className="text-sm text-secondary-600 dark:text-white mt-1">
-						View and manage system alerts and notifications
-					</p>
-				</div>
-				<div className="flex items-center gap-3">
-					<button
-						type="button"
-						onClick={handleRefresh}
+			<PageHeader
+				tabs={
+					<HeaderTabs
+						tabs={tabs.map((tab) => ({
+							id: tab.id,
+							label: tab.name,
+							icon: tab.icon,
+						}))}
+						active={activeTab}
+						onChange={setActiveTab}
+						label="Reporting sections"
+					/>
+				}
+				actions={
+					<HeaderIconButton
+						icon={RefreshCw}
+						label="Refresh reporting data"
+						onClick={refresh}
 						disabled={isRefreshing}
-						className="btn-outline flex items-center justify-center p-2"
-						title="Refresh alerts"
-					>
-						<RefreshCw
-							className={`h-4 w-4 ${isRefreshing ? "animate-spin" : ""}`}
-						/>
-					</button>
-				</div>
-			</div>
+						spinning={isRefreshing}
+					/>
+				}
+			/>
 
-			<div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
-				{[
-					{
-						label: "Informational",
-						icon: Info,
-						color: "text-blue-600",
-						value: stats.informational || 0,
-						filter: "informational",
-					},
-					{
-						label: "Warning",
-						icon: AlertTriangle,
-						color: "text-yellow-600",
-						value: stats.warning || 0,
-						filter: "warning",
-					},
-					{
-						label: "Error",
-						icon: XCircle,
-						color: "text-orange-600",
-						value: stats.error || 0,
-						filter: "error",
-					},
-					{
-						label: "Critical",
-						icon: AlertTriangle,
-						color: "text-red-600",
-						value: stats.critical || 0,
-						filter: "critical",
-					},
-					{
-						label: "Total Active",
-						icon: CheckCircle,
-						color: "text-secondary-600",
-						value:
-							(stats.informational || 0) +
-							(stats.warning || 0) +
-							(stats.error || 0) +
-							(stats.critical || 0),
-						filter: "all",
-					},
-				].map((card) => (
-					<button
-						key={card.label}
-						type="button"
-						className={`card card-hover p-4 text-left ${activeTab === "alerts" && severityFilter === card.filter ? "ring-2 ring-primary-500" : ""}`}
-						onClick={() => {
-							setActiveTab("alerts");
-							setSeverityFilter(card.filter);
-							setStatusFilter("open");
-						}}
-					>
-						<div className="flex items-center">
-							<div className="flex-shrink-0">
-								<card.icon className={`h-5 w-5 ${card.color} mr-2`} />
-							</div>
-							<div className="w-0 flex-1">
-								<p className="text-sm text-secondary-500 dark:text-white">
-									{card.label}
-								</p>
-								<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-									{statsLoading ? "..." : card.value}
-								</p>
-							</div>
-						</div>
-					</button>
-				))}
-			</div>
-
-			{/* Tabs */}
-			<div className="border-b border-secondary-200 dark:border-secondary-600 overflow-x-auto scrollbar-hide">
-				<nav
-					className="-mb-px flex space-x-4 sm:space-x-8 px-4"
-					aria-label="Tabs"
-				>
-					{tabs.map((tab) => {
-						const isAlertLifecycleLocked =
-							tab.id === "alert-settings" && alertLifecycleLocked;
-						return (
-							<button
-								type="button"
-								key={tab.id}
-								onClick={() => setActiveTab(tab.id)}
-								className={`py-2 px-1 border-b-2 font-medium text-sm flex items-center gap-2 ${
-									activeTab === tab.id
-										? "border-blue-500 text-blue-600 dark:text-blue-400"
-										: "border-transparent text-secondary-500 hover:text-secondary-700 hover:border-secondary-300 dark:text-white dark:hover:text-primary-400"
-								}`}
-							>
-								<tab.icon className="h-4 w-4" />
-								<span>{tab.name}</span>
-								{isAlertLifecycleLocked && (
-									<TierBadge tier={getRequiredTier("alerts_advanced")} />
-								)}
-							</button>
-						);
-					})}
-				</nav>
-			</div>
-
-			{/* Overview Tab */}
-			{activeTab === "overview" && (
-				<div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6 auto-rows-[320px]">
-					<DeliveryByDestination />
-					<AlertSeverityDoughnut stats={stats} />
-					<AlertVolumeTrend alerts={allAlerts} />
-					<AlertsByType alerts={allAlerts} />
-					<RecentAlerts alerts={allAlerts} />
-					<AlertResponderWorkload alerts={allAlerts} users={usersData} />
-				</div>
-			)}
+			<AlertStats
+				failed={failedToLoad(statsQuery)}
+				stats={stats}
+				loading={statsLoading}
+				selectedFilter={activeTab === "alerts" ? severityFilter : null}
+				onSelect={(filter) => {
+					if (activeTab !== "alerts")
+						updateParams((p) => {
+							p.delete("host");
+							p.set("tab", "alerts");
+						});
+					setSeverityFilter(filter);
+					setStatusFilter("open");
+				}}
+			/>
 
 			{/* Alerts Tab */}
 			{activeTab === "alerts" && (
 				<>
 					{/* Filters and Search */}
-					<div className="card p-4">
+					<div className="card p-4 space-y-4">
+						<div className="flex items-center gap-2 flex-wrap">
+							<fieldset className="flex gap-2 overflow-x-auto -mx-1 px-1 pb-1 sm:pb-0 sm:flex-wrap min-w-0">
+								<legend className="sr-only">Alert views</legend>
+								{HANDLING_VIEWS.map((view) => {
+									const active = view.id === viewId;
+									return (
+										<button
+											key={view.id}
+											type="button"
+											onClick={() => selectView(view.id)}
+											aria-pressed={active}
+											className={`btn-outline whitespace-nowrap px-3 py-1.5 text-sm min-h-[44px] md:min-h-0 ${active ? "bg-primary-50 border-primary-300 text-primary-700 dark:bg-primary-900/40 dark:border-primary-600 dark:text-white" : ""}`}
+										>
+											{view.label}
+										</button>
+									);
+								})}
+							</fieldset>
+							{!grouped && (
+								<button
+									type="button"
+									onClick={() => {
+										setSortField(DEFAULT_SORT);
+										setSortDirection("asc");
+									}}
+									className="text-sm text-primary-600 dark:text-primary-400 hover:underline min-h-[44px] md:min-h-0"
+								>
+									Group by handling
+								</button>
+							)}
+						</div>
+						{hostFilter && (
+							<AlertHostFilter
+								hostId={hostFilter}
+								onClear={() => {
+									updateParams((p) => p.delete("host"));
+									searchInputRef.current?.focus();
+								}}
+							/>
+						)}
 						<div className="flex flex-col md:flex-row gap-4">
 							{/* Search */}
 							<div className="flex-1">
 								<div className="relative">
 									<Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-secondary-400" />
 									<input
+										ref={searchInputRef}
 										type="text"
 										placeholder="Search alerts..."
 										value={searchTerm}
@@ -946,7 +840,7 @@ const Reporting = () => {
 									<option value="all">All Types</option>
 									{(alertTypes || []).map((type) => (
 										<option key={type} value={type}>
-											{String(type).replace("_", " ")}
+											{formatAlertType(String(type))}
 										</option>
 									))}
 								</select>
@@ -958,6 +852,7 @@ const Reporting = () => {
 								>
 									<option value="all">All Status</option>
 									<option value="open">Open</option>
+									<option value="unacknowledged">Not acknowledged</option>
 									<option value="acknowledged">Acknowledged</option>
 									<option value="investigating">Investigating</option>
 									<option value="escalated">Escalated</option>
@@ -1003,13 +898,13 @@ const Reporting = () => {
 									{selectedAlerts.size} alert(s) selected
 								</div>
 								<div className="flex items-center gap-2 flex-wrap">
-									{workflowActions.map((action) => (
+									{stepActions.map((action) => (
 										<button
 											key={action.name}
 											type="button"
 											onClick={() => handleBulkAction(action.name)}
 											disabled={bulkActionMutation.isPending}
-											className="px-3 py-1.5 text-sm font-medium text-secondary-700 dark:text-white bg-white dark:bg-secondary-700 border border-secondary-300 dark:border-secondary-600 hover:bg-secondary-50 dark:hover:bg-secondary-600 rounded-md disabled:opacity-50 disabled:cursor-not-allowed"
+											className="btn-outline px-3 py-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
 										>
 											{action.display_name}
 										</button>
@@ -1020,7 +915,7 @@ const Reporting = () => {
 											type="button"
 											onClick={() => handleBulkAction(action.name)}
 											disabled={bulkActionMutation.isPending}
-											className="px-3 py-1.5 text-sm font-medium text-green-700 dark:text-green-300 bg-green-50 dark:bg-green-900/30 border border-green-300 dark:border-green-700 hover:bg-green-100 dark:hover:bg-green-900/50 rounded-md disabled:opacity-50 disabled:cursor-not-allowed"
+											className="btn-success px-3 py-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
 										>
 											{action.display_name}
 										</button>
@@ -1029,7 +924,7 @@ const Reporting = () => {
 										type="button"
 										onClick={handleDeleteSelected}
 										disabled={deleteAlertsMutation.isPending}
-										className="flex items-center gap-2 px-3 py-1.5 text-sm font-medium text-white bg-danger-600 hover:bg-danger-700 rounded-md disabled:opacity-50 disabled:cursor-not-allowed"
+										className="btn-danger gap-2 px-3 py-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
 									>
 										<Trash2 className="h-4 w-4" />
 										Delete
@@ -1039,10 +934,14 @@ const Reporting = () => {
 						)}
 						{alertsLoading ? (
 							<div className="text-center py-8">
-								<div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600 mx-auto"></div>
-								<p className="mt-2 text-sm text-secondary-500">
+								<RefreshCw className="h-8 w-8 animate-spin text-primary-600 mx-auto" />
+								<p className="mt-2 text-sm text-secondary-500 dark:text-white">
 									Loading alerts...
 								</p>
+							</div>
+						) : failedToLoad(alertsQuery) ? (
+							<div className="p-4">
+								<LoadError query={alertsQuery} what="the alerts" />
 							</div>
 						) : alerts.length === 0 ? (
 							<div className="text-center py-8">
@@ -1050,225 +949,290 @@ const Reporting = () => {
 								<h3 className="mt-2 text-sm font-medium text-secondary-900 dark:text-white">
 									No alerts found
 								</h3>
-								<p className="mt-1 text-sm text-secondary-500">
+								<p className="mt-1 text-sm text-secondary-500 dark:text-secondary-300">
 									{filtersActive
 										? "Try adjusting your search filters"
-										: "No active alerts"}
+										: activeView.id === "all"
+											? "No active alerts"
+											: activeView.empty}
 								</p>
 							</div>
 						) : (
-							<div className="overflow-x-auto">
-								<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-700">
-									<thead className="bg-secondary-50 dark:bg-secondary-800">
-										<tr>
-											<th
-												scope="col"
-												className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider"
-												onClick={(e) => e.stopPropagation()}
-											>
-												<input
-													type="checkbox"
-													checked={
-														selectedAlerts.size > 0 &&
-														selectedAlerts.size === alerts.length
-													}
-													onChange={(e) => {
-														e.stopPropagation();
-														handleSelectAll(e.target.checked);
-													}}
-													onClick={(e) => e.stopPropagation()}
-													className="h-4 w-4 text-primary-600 focus:ring-primary-500 border-secondary-300 rounded cursor-pointer"
-												/>
-											</th>
-											<th
-												scope="col"
-												className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider cursor-pointer"
-												onClick={() => handleSort("severity")}
-											>
-												<div className="flex items-center gap-2">
-													Severity
-													{getSortIcon("severity")}
-												</div>
-											</th>
-											<th
-												scope="col"
-												className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider cursor-pointer"
-												onClick={() => handleSort("type")}
-											>
-												<div className="flex items-center gap-2">
-													Type
-													{getSortIcon("type")}
-												</div>
-											</th>
-											<th
-												scope="col"
-												className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider"
-											>
-												Title
-											</th>
-											<th
-												scope="col"
-												className="hidden md:table-cell px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider"
-											>
-												Message
-											</th>
-											<th
-												scope="col"
-												className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider"
-											>
-												Assigned To
-											</th>
-											<th
-												scope="col"
-												className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider"
-											>
-												Status
-											</th>
-											<th
-												scope="col"
-												className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider cursor-pointer"
-												onClick={() => handleSort("created_at")}
-											>
-												<div className="flex items-center gap-2">
-													Created
-													{getSortIcon("created_at")}
-												</div>
-											</th>
-											<th
-												scope="col"
-												className="px-4 py-2 text-right text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider"
-											>
-												Actions
-											</th>
-										</tr>
-									</thead>
-									<tbody className="bg-white dark:bg-secondary-900 divide-y divide-secondary-200 dark:divide-secondary-700">
-										{alerts.map((alert) => (
-											<tr
-												key={alert.id}
-												className="hover:bg-secondary-50 dark:hover:bg-secondary-800"
-											>
-												<td
-													className="px-4 py-2 whitespace-nowrap"
-													onClick={(e) => e.stopPropagation()}
-												>
-													<input
-														type="checkbox"
-														checked={selectedAlerts.has(alert.id)}
-														onChange={(e) => {
-															e.stopPropagation();
-															handleSelectAlert(alert.id, e.target.checked);
-														}}
-														onClick={(e) => e.stopPropagation()}
-														className="h-4 w-4 text-primary-600 focus:ring-primary-500 border-secondary-300 rounded cursor-pointer"
-													/>
-												</td>
-												<td
-													className="px-4 py-2 whitespace-nowrap cursor-pointer"
-													onClick={() => handleRowClick(alert)}
-												>
-													{getSeverityBadge(alert.severity)}
-												</td>
-												<td
-													className="px-4 py-2 whitespace-nowrap cursor-pointer"
-													onClick={() => handleRowClick(alert)}
-												>
-													{getTypeBadge(alert.type)}
-												</td>
-												<td
-													className="px-4 py-2 cursor-pointer"
-													onClick={() => handleRowClick(alert)}
-												>
-													<div className="text-sm font-medium text-secondary-900 dark:text-white">
-														{alert.title}
+							<>
+								<div className="md:hidden p-3 space-y-3">
+									<MobileSelectAll
+										checked={allOnPageSelected}
+										onToggle={() => handleSelectAll(!allOnPageSelected)}
+										label="Select all alerts"
+										checkedLabel="Deselect all alerts"
+									/>
+									{runs.map((run) => (
+										<div key={run.key} className="space-y-3">
+											{run.state && (
+												<h3 className="bg-secondary-100 dark:bg-secondary-700 px-4 py-2 rounded-lg text-sm font-medium text-secondary-900 dark:text-white">
+													{HANDLING_GROUPS[run.state]}
+												</h3>
+											)}
+											{run.alerts.map((alert) => {
+												const selected = selectedAlerts.has(alert.id);
+												return (
+													<div
+														key={alert.id}
+														data-testid="alert-card"
+														className={`card p-4 space-y-3 ${selected ? "ring-2 ring-primary-500" : ""}`}
+													>
+														<div className="flex items-start gap-2">
+															<button
+																type="button"
+																onClick={() =>
+																	handleSelectAlert(alert.id, !selected)
+																}
+																aria-label={`Select alert ${alert.title}`}
+																aria-pressed={selected}
+																className="-ml-2 -mt-2 min-w-[44px] min-h-[44px] flex items-center justify-center flex-shrink-0"
+															>
+																{selected ? (
+																	<CheckSquare className="h-5 w-5 text-primary-600" />
+																) : (
+																	<Square className="h-5 w-5 text-secondary-400" />
+																)}
+															</button>
+															<button
+																type="button"
+																onClick={() => handleRowClick(alert)}
+																className="min-w-0 flex-1 text-left"
+															>
+																<span className="flex flex-wrap items-center gap-1.5">
+																	<SeverityBadge severity={alert.severity} />
+																	<TypeBadge type={alert.type} />
+																	<StatusBadge alert={alert} />
+																</span>
+																<span className="mt-2 block text-base font-semibold text-secondary-900 dark:text-white break-words">
+																	{alert.title}
+																</span>
+																{alert.message && (
+																	<span className="mt-1 block text-sm text-secondary-500 dark:text-secondary-300 line-clamp-2 break-words">
+																		{alert.message}
+																	</span>
+																)}
+																<span
+																	className="mt-1 block text-xs text-secondary-500 dark:text-secondary-400"
+																	title={
+																		alert.created_at
+																			? formatDate(alert.created_at)
+																			: undefined
+																	}
+																>
+																	{alertAge(alert) || "-"}
+																</span>
+															</button>
+															{renderMenuButton(
+																alert,
+																"-mr-2 -mt-2 min-w-[44px] min-h-[44px] flex items-center justify-center flex-shrink-0",
+															)}
+														</div>
+														<div className="pt-2 border-t border-secondary-200 dark:border-secondary-600">
+															<div className="block">
+																<span className="text-xs font-medium text-secondary-500 dark:text-white">
+																	Assigned to
+																</span>
+																<div className="mt-1">
+																	{renderAssignControl(
+																		alert,
+																		"w-full min-h-[44px] px-3",
+																		"min-h-[44px]",
+																	)}
+																</div>
+															</div>
+														</div>
 													</div>
-												</td>
-												<td
-													className="hidden md:table-cell px-4 py-2 cursor-pointer"
-													onClick={() => handleRowClick(alert)}
-												>
-													<div className="text-sm text-secondary-500 dark:text-white max-w-md truncate">
-														{alert.message}
-													</div>
-												</td>
-												<td
-													className="px-4 py-2 whitespace-nowrap"
-													onClick={(e) => e.stopPropagation()}
-												>
-													<select
-														value={alert.assigned_to_user_id || ""}
-														onChange={(e) => {
-															const newUserId = e.target.value;
-															handleInlineAssign(alert.id, newUserId, e);
-														}}
-														onClick={(e) => e.stopPropagation()}
-														className="px-2 py-1 text-sm border border-secondary-300 dark:border-secondary-600 rounded-md bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white hover:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-primary-500 min-w-[120px]"
-														disabled={
-															assignAlertMutation.isPending ||
-															unassignAlertMutation.isPending
+												);
+											})}
+										</div>
+									))}
+								</div>
+								<TableShell className="hidden md:block">
+									<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-700">
+										<thead className="bg-secondary-50 dark:bg-secondary-800">
+											<tr>
+												<th scope="col" className={`${ALERT_TH} w-10`}>
+													<button
+														type="button"
+														onClick={() => handleSelectAll(!allOnPageSelected)}
+														aria-label="Select all alerts"
+														aria-pressed={allOnPageSelected}
+														className="flex items-center"
+													>
+														{allOnPageSelected ? (
+															<CheckSquare className="h-4 w-4 text-primary-600" />
+														) : (
+															<Square className="h-4 w-4 text-secondary-400" />
+														)}
+													</button>
+												</th>
+												<th scope="col" className={ALERT_TH}>
+													<button
+														type="button"
+														onClick={() => handleSort("severity")}
+														className="th-sort"
+													>
+														Severity
+														{getSortIcon("severity")}
+													</button>
+												</th>
+												<th scope="col" className={ALERT_TH}>
+													<button
+														type="button"
+														onClick={() => handleSort("type")}
+														className="th-sort"
+													>
+														Type
+														{getSortIcon("type")}
+													</button>
+												</th>
+												<th scope="col" className={`${ALERT_TH} w-full`}>
+													Alert
+												</th>
+												<th scope="col" className={ALERT_TH}>
+													Assigned to
+												</th>
+												<th scope="col" className={ALERT_TH}>
+													Status
+												</th>
+												<th scope="col" className={ALERT_TH}>
+													<button
+														type="button"
+														onClick={() => handleSort("created_at")}
+														className="th-sort"
+													>
+														Age
+														{getSortIcon("created_at")}
+													</button>
+												</th>
+												<th scope="col" className={ALERT_TH}>
+													<span className="sr-only">Actions</span>
+												</th>
+											</tr>
+										</thead>
+										{runs.map((run) => (
+											<tbody
+												key={run.key}
+												className="bg-white dark:bg-secondary-900 divide-y divide-secondary-200 dark:divide-secondary-700"
+											>
+												{run.state && (
+													<tr>
+														<th
+															scope="rowgroup"
+															colSpan={ALERT_COLUMNS}
+															className="px-3 sm:px-4 py-2 text-left text-sm font-medium bg-secondary-100 dark:bg-secondary-700 text-secondary-900 dark:text-white"
+														>
+															{HANDLING_GROUPS[run.state]}
+														</th>
+													</tr>
+												)}
+												{run.alerts.map((alert) => (
+													<tr
+														key={alert.id}
+														className={
+															selectedAlerts.has(alert.id)
+																? "row-selected"
+																: "row-hover"
 														}
 													>
-														<option value="">Unassigned</option>
-														{usersData?.map((u) => (
-															<option key={u.id} value={u.id}>
-																{u.username || u.email}
-															</option>
-														))}
-													</select>
-												</td>
-												<td
-													className="px-4 py-2 whitespace-nowrap cursor-pointer"
-													onClick={() => handleRowClick(alert)}
-												>
-													{getStatusBadge(alert)}
-												</td>
-												<td
-													className="px-4 py-2 whitespace-nowrap text-sm text-secondary-500 dark:text-white cursor-pointer"
-													onClick={() => handleRowClick(alert)}
-												>
-													{alert.created_at
-														? formatRelativeTime(alert.created_at)
-														: " -"}
-												</td>
-												<td
-													className="px-4 py-2 whitespace-nowrap text-right text-sm font-medium"
-													onClick={(e) => e.stopPropagation()}
-												>
-													<div className="relative inline-block">
-														<button
-															ref={(el) => {
-																if (el) {
-																	menuButtonRefs.current[alert.id] = el;
-																} else {
-																	delete menuButtonRefs.current[alert.id];
+														<td className={`${ALERT_TD} whitespace-nowrap`}>
+															<button
+																type="button"
+																onClick={() =>
+																	handleSelectAlert(
+																		alert.id,
+																		!selectedAlerts.has(alert.id),
+																	)
 																}
-															}}
-															type="button"
-															onClick={(e) => {
-																e.stopPropagation();
-																const newMenuId =
-																	openActionMenu === alert.id ? null : alert.id;
-																setOpenActionMenu(newMenuId);
-																if (newMenuId) {
-																	// Calculate position after state update
-																	setTimeout(
-																		() => calculateMenuPosition(newMenuId),
-																		0,
-																	);
-																}
-															}}
-															className="p-1 text-secondary-500 hover:text-secondary-700 dark:hover:text-secondary-300 rounded-md hover:bg-secondary-100 dark:hover:bg-secondary-700"
-															disabled={performActionMutation.isPending}
+																aria-label={`Select alert ${alert.title}`}
+																aria-pressed={selectedAlerts.has(alert.id)}
+																className="flex items-center"
+															>
+																{selectedAlerts.has(alert.id) ? (
+																	<CheckSquare className="h-4 w-4 text-primary-600" />
+																) : (
+																	<Square className="h-4 w-4 text-secondary-400" />
+																)}
+															</button>
+														</td>
+														<td
+															className={`${ALERT_TD} whitespace-nowrap cursor-pointer`}
+															onClick={() => handleRowClick(alert)}
 														>
-															<MoreVertical className="h-5 w-5" />
-														</button>
-													</div>
-												</td>
-											</tr>
+															<SeverityBadge severity={alert.severity} />
+														</td>
+														<td
+															className={`${ALERT_TD} whitespace-nowrap cursor-pointer`}
+															onClick={() => handleRowClick(alert)}
+														>
+															<TypeBadge type={alert.type} />
+														</td>
+														<td
+															className={`${ALERT_TD} cursor-pointer min-w-[14rem] max-w-0`}
+															onClick={() => handleRowClick(alert)}
+														>
+															<button
+																type="button"
+																onClick={(e) => {
+																	e.stopPropagation();
+																	handleRowClick(alert);
+																}}
+																aria-haspopup="dialog"
+																className="block max-w-full text-left text-sm font-medium text-secondary-900 dark:text-white truncate rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-500"
+															>
+																{alert.title}
+															</button>
+															{alert.message && (
+																<div
+																	className="text-xs text-secondary-500 dark:text-secondary-300 line-clamp-2 break-words"
+																	title={alert.message}
+																>
+																	{alert.message}
+																</div>
+															)}
+														</td>
+														<td className={`${ALERT_TD} whitespace-nowrap`}>
+															{renderAssignControl(
+																alert,
+																"px-2 py-1 w-full min-w-[8rem] max-w-[12rem]",
+															)}
+														</td>
+														<td
+															className={`${ALERT_TD} whitespace-nowrap cursor-pointer`}
+															onClick={() => handleRowClick(alert)}
+														>
+															<StatusBadge alert={alert} />
+														</td>
+														<td
+															className={`${ALERT_TD} whitespace-nowrap text-sm text-secondary-500 dark:text-white cursor-pointer`}
+															onClick={() => handleRowClick(alert)}
+															title={
+																alert.created_at
+																	? formatDate(alert.created_at)
+																	: undefined
+															}
+														>
+															{alertAge(alert) || "-"}
+														</td>
+														<td
+															className={`${ALERT_TD} whitespace-nowrap text-sm`}
+														>
+															{renderMenuButton(
+																alert,
+																"p-1 rounded-md hover:bg-secondary-100 dark:hover:bg-secondary-700",
+															)}
+														</td>
+													</tr>
+												))}
+											</tbody>
 										))}
-									</tbody>
-								</table>
-							</div>
+									</table>
+								</TableShell>
+							</>
 						)}
 
 						{/* Pagination Controls */}
@@ -1286,7 +1250,7 @@ const Reporting = () => {
 											}
 											className="text-sm border border-secondary-300 dark:border-secondary-600 rounded px-2 py-1 bg-white dark:bg-secondary-700 text-secondary-900 dark:text-white"
 										>
-											{PAGE_SIZE_OPTIONS.map((size) => (
+											{ALERT_PAGE_SIZE_OPTIONS.map((size) => (
 												<option key={size} value={size}>
 													{size}
 												</option>
@@ -1345,35 +1309,48 @@ const Reporting = () => {
 								onClick={(e) => e.stopPropagation()}
 							>
 								<div className="py-1">
-									{workflowActions.length > 0 && (
+									{alerts.find((a) => a.id === openActionMenu)
+										?.assigned_to_user_id !== me?.id && (
+										<button
+											type="button"
+											onClick={(e) => {
+												e.stopPropagation();
+												assignAlert(openActionMenu, me?.id);
+												setOpenActionMenu(null);
+											}}
+											className="w-full text-left px-4 py-2 text-sm text-secondary-700 dark:text-white hover:bg-secondary-100 dark:hover:bg-secondary-700 flex items-center gap-2"
+										>
+											<UserCheck className="h-4 w-4" />
+											Assign to me
+										</button>
+									)}
+									{stepActions.length > 0 && (
 										<>
-											<div className="px-4 py-1 text-xs font-semibold text-secondary-400 dark:text-secondary-300 uppercase tracking-wider">
+											<div className="px-4 py-1 text-xs font-semibold text-secondary-400 dark:text-secondary-300">
 												Workflow
 											</div>
-											{workflowActions.map((action) => (
+											{stepActions.map((action) => (
 												<button
 													key={action.name}
 													type="button"
 													onClick={(e) => {
 														e.stopPropagation();
-														handleAction(openActionMenu, action.name, e);
+														handleAction(openActionMenu, action.name);
 														setOpenActionMenu(null);
 													}}
 													className="w-full text-left px-4 py-2 text-sm text-secondary-700 dark:text-white hover:bg-secondary-100 dark:hover:bg-secondary-700"
-													disabled={performActionMutation.isPending}
 												>
 													{action.display_name}
 												</button>
 											))}
 										</>
 									)}
-									{workflowActions.length > 0 &&
-										resolutionActions.length > 0 && (
-											<div className="border-t border-secondary-200 dark:border-secondary-600 my-1" />
-										)}
+									{stepActions.length > 0 && resolutionActions.length > 0 && (
+										<div className="border-t border-secondary-200 dark:border-secondary-600 my-1" />
+									)}
 									{resolutionActions.length > 0 && (
 										<>
-											<div className="px-4 py-1 text-xs font-semibold text-secondary-400 dark:text-secondary-300 uppercase tracking-wider">
+											<div className="px-4 py-1 text-xs font-semibold text-secondary-400 dark:text-secondary-300">
 												Resolve
 											</div>
 											{resolutionActions.map((action) => (
@@ -1382,11 +1359,10 @@ const Reporting = () => {
 													type="button"
 													onClick={(e) => {
 														e.stopPropagation();
-														handleAction(openActionMenu, action.name, e);
+														handleAction(openActionMenu, action.name);
 														setOpenActionMenu(null);
 													}}
 													className="w-full text-left px-4 py-2 text-sm text-secondary-700 dark:text-white hover:bg-secondary-100 dark:hover:bg-secondary-700"
-													disabled={performActionMutation.isPending}
 												>
 													{action.display_name}
 												</button>
@@ -1401,12 +1377,7 @@ const Reporting = () => {
 			)}
 
 			{/* Alert Settings Tab */}
-			{activeTab === "alert-settings" &&
-				(alertLifecycleLocked ? (
-					<UpgradeRequiredContent module="alerts_advanced" variant="inline" />
-				) : (
-					<AlertSettings />
-				))}
+			{activeTab === "alert-settings" && <AlertSettings />}
 
 			{/* Destinations Tab */}
 			{activeTab === "destinations" && (
@@ -1422,221 +1393,17 @@ const Reporting = () => {
 			{/* Delivery Log Tab */}
 			{activeTab === "log" && <NotificationPanel panel="log" />}
 
-			{/* Alert Details Modal */}
-			{showAlertModal && selectedAlert && (
-				<ModalPortal>
-					<div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[120] p-4">
-						<button
-							type="button"
-							onClick={() => {
-								setShowAlertModal(false);
-								setSelectedAlert(null);
-							}}
-							className="fixed inset-0 cursor-default"
-							aria-label="Close modal"
-						/>
-						<div className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-3xl w-full mx-4 relative z-10 max-h-[90vh] overflow-y-auto">
-							<div className="px-6 py-4 border-b border-secondary-200 dark:border-secondary-600 sticky top-0 bg-white dark:bg-secondary-800">
-								<div className="flex items-center justify-between">
-									<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
-										Alert Details
-									</h3>
-									<button
-										type="button"
-										onClick={() => {
-											setShowAlertModal(false);
-											setSelectedAlert(null);
-										}}
-										className="text-secondary-400 hover:text-secondary-600 dark:text-white dark:hover:text-secondary-300"
-									>
-										<X className="h-5 w-5" />
-									</button>
-								</div>
-							</div>
-							<div className="px-6 py-4 space-y-4">
-								{/* Alert Info */}
-								<div className="grid grid-cols-2 gap-4">
-									<div>
-										<label className="text-xs font-medium text-secondary-500 dark:text-white">
-											Severity
-										</label>
-										<div className="mt-1">
-											{getSeverityBadge(selectedAlert.severity)}
-										</div>
-									</div>
-									<div>
-										<label className="text-xs font-medium text-secondary-500 dark:text-white">
-											Type
-										</label>
-										<div className="mt-1">
-											{getTypeBadge(selectedAlert.type)}
-										</div>
-									</div>
-									<div>
-										<label className="text-xs font-medium text-secondary-500 dark:text-white">
-											Status
-										</label>
-										<div className="mt-1">{getStatusBadge(selectedAlert)}</div>
-									</div>
-									<div>
-										<label className="text-xs font-medium text-secondary-500 dark:text-white">
-											Created
-										</label>
-										<div className="mt-1 text-sm text-secondary-900 dark:text-white">
-											{formatDate(selectedAlert.created_at)}
-										</div>
-									</div>
-									<div>
-										<label className="text-xs font-medium text-secondary-500 dark:text-white">
-											Assigned To
-										</label>
-										<select
-											value={selectedAlert.assigned_to_user_id || ""}
-											onChange={(e) => {
-												const newUserId = e.target.value;
-												handleInlineAssign(selectedAlert.id, newUserId);
-											}}
-											className="mt-1 w-full px-3 py-2 border border-secondary-300 dark:border-secondary-600 rounded-md bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white text-sm"
-											disabled={
-												assignAlertMutation.isPending ||
-												unassignAlertMutation.isPending
-											}
-										>
-											<option value="">Unassigned</option>
-											{usersData?.map((u) => (
-												<option key={u.id} value={u.id}>
-													{u.username || u.email}
-												</option>
-											))}
-										</select>
-									</div>
-								</div>
-
-								{/* Title */}
-								<div>
-									<label className="text-xs font-medium text-secondary-500 dark:text-white">
-										Title
-									</label>
-									<div className="mt-1 text-sm font-medium text-secondary-900 dark:text-white">
-										{selectedAlert.title}
-									</div>
-								</div>
-
-								{/* Message */}
-								<div>
-									<label className="text-xs font-medium text-secondary-500 dark:text-white">
-										Message
-									</label>
-									<div className="mt-1 text-sm text-secondary-700 dark:text-white whitespace-pre-wrap">
-										{selectedAlert.message}
-									</div>
-								</div>
-
-								{/* Metadata */}
-								{selectedAlert.metadata &&
-									Object.keys(selectedAlert.metadata).length > 0 && (
-										<div>
-											<label className="text-xs font-medium text-secondary-500 dark:text-white">
-												Metadata
-											</label>
-											<div className="mt-1 text-sm text-secondary-700 dark:text-white bg-secondary-50 dark:bg-secondary-900 p-3 rounded-md">
-												<pre className="whitespace-pre-wrap">
-													{JSON.stringify(selectedAlert.metadata, null, 2)}
-												</pre>
-											</div>
-										</div>
-									)}
-
-								{/* Actions */}
-								<div>
-									<label className="text-xs font-medium text-secondary-500 dark:text-white mb-2 block">
-										Actions
-									</label>
-									<div className="flex flex-wrap gap-2">
-										{workflowActions.map((action) => (
-											<button
-												key={action.name}
-												type="button"
-												onClick={() => {
-													handleAction(selectedAlert.id, action.name);
-													setShowAlertModal(false);
-													setSelectedAlert(null);
-												}}
-												className="btn-outline text-xs px-3 py-1"
-												disabled={performActionMutation.isPending}
-											>
-												{action.display_name}
-											</button>
-										))}
-										{resolutionActions.map((action) => (
-											<button
-												key={action.name}
-												type="button"
-												onClick={() => {
-													handleAction(selectedAlert.id, action.name);
-													setShowAlertModal(false);
-													setSelectedAlert(null);
-												}}
-												className="btn-outline text-xs px-3 py-1 border-red-300 text-red-700 hover:bg-red-50 dark:border-red-600 dark:text-red-400 dark:hover:bg-red-900"
-												disabled={performActionMutation.isPending}
-											>
-												{action.display_name}
-											</button>
-										))}
-									</div>
-								</div>
-
-								{/* History */}
-								<div>
-									<label className="text-xs font-medium text-secondary-500 dark:text-white mb-2 block">
-										History
-									</label>
-									<div className="space-y-2 max-h-64 overflow-y-auto">
-										{alertHistory && alertHistory.length > 0 ? (
-											alertHistory.map((historyItem) => (
-												<div
-													key={historyItem.id}
-													className="flex items-start gap-3 p-2 bg-secondary-50 dark:bg-secondary-900 rounded-md"
-												>
-													<div className="flex-1">
-														<div className="text-sm font-medium text-secondary-900 dark:text-white">
-															{historyItem.action}
-														</div>
-														<div className="text-xs text-secondary-500 dark:text-white">
-															by{" "}
-															{historyItem.users?.username ||
-																historyItem.users?.email ||
-																"System"}
-														</div>
-														<div className="text-xs text-secondary-400">
-															{formatDate(historyItem.created_at)}
-														</div>
-													</div>
-												</div>
-											))
-										) : (
-											<div className="text-sm text-secondary-500 dark:text-white">
-												No history available
-											</div>
-										)}
-									</div>
-								</div>
-							</div>
-							<div className="px-6 py-4 border-t border-secondary-200 dark:border-secondary-600 flex justify-end">
-								<button
-									type="button"
-									onClick={() => {
-										setShowAlertModal(false);
-										setSelectedAlert(null);
-									}}
-									className="px-4 py-2 text-sm font-medium text-white bg-primary-600 rounded-md hover:bg-primary-700"
-								>
-									Close
-								</button>
-							</div>
-						</div>
-					</div>
-				</ModalPortal>
+			{openAlertId && (
+				<AlertDrawer
+					alertId={openAlertId}
+					onClose={closeAlert}
+					me={me}
+					canListUsers={canListUsers}
+					users={assignmentUsers}
+					workflowActions={workflowActions}
+					resolutionActions={resolutionActions}
+					mutations={alertMutations}
+				/>
 			)}
 		</div>
 	);

@@ -7,8 +7,11 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"sync"
+
+	"patchmon-agent/ee/macos"
 )
 
 func (m *Manager) gatewayIP() string { return m.getGatewayIP() }
@@ -160,6 +163,15 @@ func (m *Manager) hexToIPv6(hexIP string) string {
 func (m *Manager) getDNSServers() []string {
 	// Initialize as empty slice (not nil) to ensure JSON marshals as [] instead of null
 	servers := []string{}
+
+	// resolv.conf on macOS shows only the primary resolver, not scoped or VPN ones.
+	if runtime.GOOS == "darwin" {
+		if dns, err := macos.DNSServers(); err == nil && len(dns) > 0 {
+			return dns
+		} else if err != nil {
+			m.logger.WithError(err).Debug("scutil --dns failed, falling back to /etc/resolv.conf")
+		}
+	}
 
 	// Read /etc/resolv.conf
 	data, err := os.ReadFile("/etc/resolv.conf")

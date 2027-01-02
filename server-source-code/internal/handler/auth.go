@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -9,13 +10,16 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"log/slog"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/authfail"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/jsonlimit"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
@@ -23,7 +27,6 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 	"github.com/go-chi/chi/v5"
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/jackc/pgx/v5"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -35,6 +38,7 @@ type AuthHandler struct {
 	resolved               *config.ResolvedConfig
 	users                  *store.UsersStore
 	sessions               *store.SessionsStore
+	terminals              *TerminalConns
 	trustedDevices         *store.TrustedDevicesStore
 	settings               *store.SettingsStore
 	tfaLockout             *store.TfaLockoutStore
@@ -61,6 +65,8 @@ type AuthHandler struct {
 // sign-in; a non-empty fallback is the reason it is allowed through regardless.
 type LocalAuthPolicy interface {
 	LocalAuthDecision(ctx context.Context) (disabled bool, fallback string)
+	// LocalAuthConfiguredOff ignores the fallback and never contacts the provider.
+	LocalAuthConfiguredOff(ctx context.Context) bool
 }
 
 // WithLocalAuthPolicy wires the per-context "disable local authentication" setting.
@@ -75,7 +81,15 @@ func (h *AuthHandler) localAuthDecision(ctx context.Context) (disabled bool, fal
 			return disabled, fallback
 		}
 	}
-	return h.cfg != nil && h.cfg.OidcEnabled && h.cfg.OidcDisableLocalAuth, ""
+	return h.envDisablesLocalAuth(ctx), ""
+}
+
+func (h *AuthHandler) envDisablesLocalAuth(ctx context.Context) bool {
+	return h.cfg != nil && h.cfg.OidcEnabled && h.cfg.OidcDisableLocalAuth && !inWorkspace(ctx)
+}
+
+func (h *AuthHandler) localAuthConfiguredOff(ctx context.Context) bool {
+	return (h.localAuth != nil && h.localAuth.LocalAuthConfiguredOff(ctx)) || h.envDisablesLocalAuth(ctx)
 }
 
 // dummyPasswordHash must stay a valid hash at the cost used for real passwords,
@@ -146,10 +160,24 @@ func (h *AuthHandler) upgradePasswordHash(ctx context.Context, user *models.User
 		return genErr
 	})
 	if err == nil {
-		_, err = h.users.UpgradePasswordHash(ctx, user.ID, *user.PasswordHash, string(newHash))
+		var upgraded bool
+		if upgraded, err = h.users.UpgradePasswordHash(ctx, user.ID, *user.PasswordHash, string(newHash)); upgraded {
+			v := string(newHash)
+			user.PasswordHash = &v
+		} else if err == nil {
+			h.readUpgradedHash(ctx, user, password)
+		}
 	}
 	if err != nil && h.log != nil {
 		h.log.Warn("password hash upgrade failed", "user_id", user.ID, "error", err)
+	}
+}
+
+// readUpgradedHash takes over the hash that another sign-in with the same password has just stored.
+func (h *AuthHandler) readUpgradedHash(ctx context.Context, user *models.User, password string) {
+	fresh, err := h.users.GetByID(ctx, user.ID)
+	if err == nil && fresh.PasswordHash != nil && loginBcrypt.compare(ctx, strings.TrimSpace(*fresh.PasswordHash), password) == nil {
+		user.PasswordHash = fresh.PasswordHash
 	}
 }
 
@@ -165,6 +193,12 @@ func (h *AuthHandler) resolvedFor(ctx context.Context) *config.ResolvedConfig {
 		return rc
 	}
 	return h.resolved
+}
+
+// WithTerminalConns lets ending a session close the SSH terminals opened from it.
+func (h *AuthHandler) WithTerminalConns(t *TerminalConns) *AuthHandler {
+	h.terminals = t
+	return h
 }
 
 // WithPermissions attaches a PermissionsStore to the handler. Returns the handler
@@ -300,14 +334,11 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		h.log.Debug("auth login attempt", "username", req.Username)
 	}
 
-	// Login lockout: check before password verification
-	if h.loginLockout != nil {
-		identifier := h.loginLockout.Identifier(h.clientIP(r), req.Username)
-		if locked, remainingSec := h.loginLockout.IsLocked(r.Context(), identifier); locked {
-			h.logLoginFailure(r, "locked_out", req.Username, "")
-			writeLoginLockedResponse(w, remainingSec)
-			return
-		}
+	attempt := h.loginAttempt(r, req.Username)
+	if allowed, retryAfter := attempt.reserve(); !allowed {
+		h.logLoginFailure(r, "locked_out", req.Username, "")
+		writeLoginLockedResponse(w, retryAfter)
+		return
 	}
 
 	user, err := h.users.GetByUsernameOrEmail(r.Context(), req.Username)
@@ -315,27 +346,22 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		// A DB failure is not a wrong username. Counting it would let an outage
 		// lock out the very people retrying a correct password.
 		if spendPasswordCheck(r.Context(), req.Password) != nil {
+			attempt.release()
 			h.writeLoginBusy(w, r, req.Username)
 			return
 		}
-		if !errors.Is(err, pgx.ErrNoRows) {
-			if h.log != nil {
-				h.log.Error("auth login lookup failed", "ip", h.clientIP(r), "error", err)
-			}
-			Error(w, http.StatusUnauthorized, "Invalid credentials")
+		if authfail.Outage(err) {
+			attempt.release()
+			authfail.WriteUnavailable(w, "auth login", err, "ip", h.clientIP(r))
 			return
 		}
 		// An unknown username consumes an attempt too, so that a 429 is reachable
 		// for names that do not exist and stops being an "account exists" signal.
 		// Deliberately no notification event: the username is unbounded attacker
 		// input and each distinct guess would write a row.
-		if h.loginLockout != nil {
-			identifier := h.loginLockout.Identifier(h.clientIP(r), req.Username)
-			if _, locked := h.loginLockout.RecordFailedAttempt(r.Context(), identifier); locked {
-				h.logLoginFailure(r, "user_not_found", req.Username, "", "locked", true)
-				writeLoginLockedResponse(w, h.lockoutRemaining(r.Context(), identifier))
-				return
-			}
+		if attempt.fail(w) {
+			h.logLoginFailure(r, "user_not_found", req.Username, "", "locked", true)
+			return
 		}
 		h.logLoginFailure(r, "user_not_found", req.Username, "")
 		Error(w, http.StatusUnauthorized, "Invalid credentials")
@@ -348,10 +374,11 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	// identify exactly the SSO-only accounts, now that unknown usernames do lock out.
 	if user.PasswordHash == nil {
 		if spendPasswordCheck(r.Context(), req.Password) != nil {
+			attempt.release()
 			h.writeLoginBusy(w, r, req.Username)
 			return
 		}
-		if locked := h.recordLoginFailure(w, r, req.Username); locked {
+		if attempt.fail(w) {
 			h.logLoginFailure(r, "no_password_set", req.Username, user.ID, "locked", true)
 			return
 		}
@@ -366,31 +393,27 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	password := strings.TrimSpace(req.Password)
 	if err := loginBcrypt.compare(r.Context(), hash, password); err != nil {
 		if errors.Is(err, errLoginBusy) {
+			attempt.release()
 			h.writeLoginBusy(w, r, req.Username)
 			return
 		}
-		if h.loginLockout != nil {
-			identifier := h.loginLockout.Identifier(h.clientIP(r), req.Username)
-			_, locked := h.loginLockout.RecordFailedAttempt(r.Context(), identifier)
-			if locked {
-				h.emitEventAsync(r, notifications.Event{
-					Type:          "account_locked",
-					Severity:      "error",
-					Title:         "Account Locked",
-					Message:       "Account locked due to too many failed login attempts for user " + user.Username + ".",
-					ReferenceType: "user",
-					ReferenceID:   user.ID,
-					Metadata: map[string]interface{}{
-						"user_id":    user.ID,
-						"username":   user.Username,
-						"ip_address": h.clientIP(r),
-						"user_agent": r.UserAgent(),
-					},
-				})
-				h.logLoginFailure(r, "invalid_password", req.Username, user.ID, "locked", true)
-				writeLoginLockedResponse(w, h.lockoutRemaining(r.Context(), identifier))
-				return
-			}
+		if attempt.fail(w) {
+			h.emitEventAsync(r, notifications.Event{
+				Type:          "account_locked",
+				Severity:      "error",
+				Title:         "Account Locked",
+				Message:       "Account locked due to too many failed login attempts for user " + user.Username + ".",
+				ReferenceType: "user",
+				ReferenceID:   user.ID,
+				Metadata: map[string]interface{}{
+					"user_id":    user.ID,
+					"username":   user.Username,
+					"ip_address": h.clientIP(r),
+					"user_agent": r.UserAgent(),
+				},
+			})
+			h.logLoginFailure(r, "invalid_password", req.Username, user.ID, "locked", true)
+			return
 		}
 		h.emitEventAsync(r, notifications.Event{
 			Type:          "user_login_failed",
@@ -417,7 +440,7 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 
 	// Only after the password is proven, so the message cannot confirm a disabled account to a guesser.
 	if !user.IsActive {
-		if locked := h.recordLoginFailure(w, r, req.Username); locked {
+		if attempt.fail(w) {
 			h.logLoginFailure(r, "account_disabled", req.Username, user.ID, "locked", true)
 			return
 		}
@@ -430,7 +453,7 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		// Answered like a wrong password, so an outage is not a password oracle for ordinary accounts.
 		if user.Role != "superadmin" {
 			h.recordAuditAsync(r, auditEventSSOFallbackRefused, user, false, map[string]any{"reason": "not_superadmin", "sso_reason": localAuthFallback})
-			if locked := h.recordLoginFailure(w, r, req.Username); locked {
+			if attempt.fail(w) {
 				h.logLoginFailure(r, "sso_fallback_not_superadmin", req.Username, user.ID, "locked", true)
 				return
 			}
@@ -455,7 +478,7 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 					"reason":     localAuthFallback,
 				},
 			})
-			if locked := h.recordLoginFailure(w, r, req.Username); locked {
+			if attempt.fail(w) {
 				h.logLoginFailure(r, "sso_fallback_tfa_required", req.Username, user.ID, "sso_reason", localAuthFallback, "locked", true)
 				return
 			}
@@ -465,26 +488,11 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	attempt.succeed()
+
 	// Rehash exactly what was just verified; bcrypt cannot hash more than 72 bytes.
 	if cost, err := bcrypt.Cost([]byte(hash)); err == nil && cost < passwordBcryptCost && len(password) <= 72 {
 		h.upgradePasswordHash(r.Context(), user, password)
-	}
-
-	// Clear lockout on success
-	if h.loginLockout != nil {
-		identifier := h.loginLockout.Identifier(h.clientIP(r), req.Username)
-		h.loginLockout.ClearFailedAttempts(r.Context(), identifier)
-	}
-
-	if h.log != nil {
-		attrs := []any{"user_id", user.ID, "username", user.Username, "ip", h.clientIP(r)}
-		if host := hostctx.TenantHostKey(r.Context()); host != "" {
-			attrs = append(attrs, "host", host)
-		}
-		h.log.Info("login succeeded", attrs...)
-		if localAuthFallback != "" {
-			h.log.Warn("sso fallback: superadmin password accepted, two-factor pending", append(attrs, "reason", localAuthFallback)...)
-		}
 	}
 
 	// TFA check: if enabled, require TFA verification unless a valid device-trust
@@ -504,13 +512,20 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 				Error(w, http.StatusInternalServerError, "Unable to start two-factor verification")
 				return
 			}
-			ticket, err := h.pendingLogin.Create(r.Context(), user.ID)
+			ticket, err := h.pendingLogin.Create(r.Context(), user)
 			if err != nil {
 				if h.log != nil {
 					h.log.Error("auth: failed to issue pending-login ticket", "user_id", user.ID, "error", err)
 				}
 				Error(w, http.StatusInternalServerError, "Unable to start two-factor verification")
 				return
+			}
+			if h.log != nil {
+				if localAuthFallback != "" {
+					h.log.Warn("sso fallback: superadmin password accepted, two-factor pending", append(h.loginAttrs(r, user), "reason", localAuthFallback)...)
+				} else {
+					h.log.Info("password accepted, two-factor pending", h.loginAttrs(r, user)...)
+				}
 			}
 			JSON(w, http.StatusOK, map[string]interface{}{
 				"message":     "TFA verification required",
@@ -526,7 +541,15 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	h.completeLogin(w, r, user, false)
+	h.completeLogin(w, r, user, false, "", "")
+}
+
+func (h *AuthHandler) loginAttrs(r *http.Request, user *models.User) []any {
+	attrs := []any{"user_id", user.ID, "username", user.Username, "ip", h.clientIP(r)}
+	if host := hostctx.TenantHostKey(r.Context()); host != "" {
+		attrs = append(attrs, "host", host)
+	}
+	return attrs
 }
 
 // VerifyTfaRequest is the request body for verify-tfa.
@@ -534,7 +557,7 @@ type VerifyTfaRequest struct {
 	Username   string `json:"username"`
 	Token      string `json:"token"`
 	RememberMe bool   `json:"remember_me"` // frontend sends snake_case
-	// Single-use proof of the first factor, issued by Login.
+	// Single-use proof of the first factor, issued by Login. Empty after Discord, whose ticket is in a cookie.
 	TfaTicket string `json:"tfa_ticket"`
 }
 
@@ -571,32 +594,46 @@ func (h *AuthHandler) VerifyTfa(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "Two-factor verification unavailable")
 		return
 	}
-	userID, err := h.pendingLogin.Consume(r.Context(), req.TfaTicket)
-	if err != nil {
+	ticket, fromCookie := req.TfaTicket, false
+	if c, err := r.Cookie(pendingTfaCookieName(r)); ticket == "" && err == nil && c.Value != "" {
+		if !middleware.SameOrigin(r) {
+			middleware.WriteOriginMismatch(w)
+			return
+		}
+		ticket, fromCookie = c.Value, true
+		setPendingTfaCookie(w, r, "", -1)
+	}
+	pending, err := h.pendingLogin.Consume(r.Context(), ticket)
+	if err != nil || fromCookie != (pending.Method == store.PendingLoginDiscord) {
 		// The username is whatever the client typed; the trusted identity comes
 		// from the ticket, which is exactly what failed here.
 		h.logLoginFailure(r, "tfa_ticket_invalid", "", "", "claimed_username", truncateForLog(req.Username, 64))
 		Error(w, http.StatusUnauthorized, "Login session expired, please sign in again")
 		return
 	}
-
-	user, err := h.users.GetByID(r.Context(), userID)
-	if err != nil || user == nil || !user.IsActive || !user.TfaEnabled || user.TfaSecret == nil || (ssoFallback != "" && user.Role != "superadmin") {
-		h.logLoginFailure(r, "tfa_user_ineligible", "", userID)
-		Error(w, http.StatusUnauthorized, "Invalid credentials or TFA not enabled")
+	if pending.Method == store.PendingLoginDiscord && ssoFallback != "" {
+		h.logLoginFailure(r, "local_auth_disabled", "", pending.UserID, "method", pending.Method)
+		Error(w, http.StatusForbidden, "Discord sign-in is disabled. Please use SSO.")
 		return
 	}
 
-	if h.tfaLockout != nil {
-		locked, _ := h.tfaLockout.IsTFALocked(r.Context(), user.ID)
-		if locked {
-			h.logLoginFailure(r, "tfa_locked_out", user.Username, user.ID)
-			Error(w, http.StatusTooManyRequests, "Too many failed TFA attempts. Please try again later.")
-			return
-		}
+	user, err := h.users.GetByID(r.Context(), pending.UserID)
+	if authfail.Outage(err) {
+		authfail.WriteUnavailable(w, "auth verify-tfa", err, "user_id", pending.UserID)
+		return
+	}
+	if err != nil || user == nil || !user.IsActive || !user.TfaEnabled || user.TfaSecret == nil || (ssoFallback != "" && user.Role != "superadmin") {
+		h.logLoginFailure(r, "tfa_user_ineligible", "", pending.UserID)
+		Error(w, http.StatusUnauthorized, "Invalid credentials or TFA not enabled")
+		return
+	}
+	if !pending.StillHolds(user) {
+		h.logLoginFailure(r, "tfa_ticket_outdated", user.Username, user.ID)
+		Error(w, http.StatusUnauthorized, "Login session expired, please sign in again")
+		return
 	}
 
-	verified, err := verifyTfaCode(r.Context(), h.users, h.tfaReplay, user, req.Token)
+	check, err := checkTfaCode(r.Context(), h.users, h.tfaReplay, h.tfaLockout, user, req.Token)
 	if err != nil {
 		if h.log != nil {
 			h.log.Error("auth: tfa verification failed", "user_id", user.ID, "error", err)
@@ -605,16 +642,21 @@ func (h *AuthHandler) VerifyTfa(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !verified {
+	if check.refused {
+		h.logLoginFailure(r, "tfa_locked_out", user.Username, user.ID)
+		Error(w, http.StatusTooManyRequests, "Too many failed TFA attempts. Please try again later.")
+		return
+	}
+
+	if !check.ok {
 		if h.tfaLockout != nil {
-			attempts, locked := h.tfaLockout.RecordFailedAttempt(r.Context(), user.ID)
-			if locked {
+			if check.locked {
 				h.logLoginFailure(r, "invalid_tfa_code", user.Username, user.ID, "locked", true)
 				Error(w, http.StatusTooManyRequests, "Too many failed TFA attempts. Please try again later.")
 				return
 			}
 			h.logLoginFailure(r, "invalid_tfa_code", user.Username, user.ID)
-			remaining := h.getMaxTfaAttempts(r.Context()) - attempts
+			remaining := h.getMaxTfaAttempts(r.Context()) - check.attempts
 			if remaining < 0 {
 				remaining = 0
 			}
@@ -629,15 +671,7 @@ func (h *AuthHandler) VerifyTfa(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if h.tfaLockout != nil {
-		h.tfaLockout.ClearFailedAttempts(r.Context(), user.ID)
-	}
-
-	if ssoFallback != "" {
-		h.recordSSOFallbackLogin(r, user, ssoFallback)
-		req.RememberMe = false
-	}
-	h.completeLogin(w, r, user, req.RememberMe)
+	h.completeLogin(w, r, user, req.RememberMe && ssoFallback == "", ssoFallback, pending.Method)
 }
 
 const (
@@ -665,6 +699,10 @@ func (h *AuthHandler) recordAudit(r *http.Request, event string, user *models.Us
 var pendingAuditWrites = make(chan struct{}, 16)
 
 func (h *AuthHandler) recordAuditAsync(r *http.Request, event string, user *models.User, success bool, metadata map[string]any) {
+	h.recordAuditAsyncFor(r, event, user.ID, success, metadata)
+}
+
+func (h *AuthHandler) recordAuditAsyncFor(r *http.Request, event, userID string, success bool, metadata map[string]any) {
 	if h.audit == nil {
 		return
 	}
@@ -672,18 +710,18 @@ func (h *AuthHandler) recordAuditAsync(r *http.Request, event string, user *mode
 	case pendingAuditWrites <- struct{}{}:
 	default:
 		if h.log != nil {
-			h.log.Warn("audit write dropped: too many pending", "event", event, "user_id", user.ID)
+			h.log.Warn("audit write dropped: too many pending", "event", event, "user_id", userID)
 		}
 		return
 	}
-	entry := newAuditEntry(r, event, user.ID, user.ID, success, metadata)
+	entry := newAuditEntry(r, event, userID, userID, success, metadata)
 	ctx := context.WithoutCancel(r.Context())
 	go func() {
 		defer func() { <-pendingAuditWrites }()
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		if err := h.audit.Record(ctx, entry); err != nil && h.log != nil {
-			h.log.Error("auth: audit write failed", "event", event, "user_id", user.ID, "error", err)
+			h.log.Error("auth: audit write failed", "event", event, "user_id", userID, "error", err)
 		}
 	}()
 }
@@ -771,41 +809,33 @@ func setAuthCookiesWithRemember(w http.ResponseWriter, r *http.Request, accessTo
 	})
 }
 
-// completeLogin creates tokens, optionally creates session for remember-me, sets cookies, returns JSON.
-func (h *AuthHandler) completeLogin(w http.ResponseWriter, r *http.Request, user *models.User, rememberMe bool) {
+// completeLogin creates tokens (ssoFallback is why a password was allowed although SSO is required, method is empty for a password), optionally creates session for remember-me, sets cookies, returns JSON.
+func (h *AuthHandler) completeLogin(w http.ResponseWriter, r *http.Request, user *models.User, rememberMe bool, ssoFallback, method string) {
 	expiresIn := h.getJwtExpiresInSeconds(r.Context())
-
-	// Losing a timestamp is not a reason to fail an otherwise valid sign-in.
-	if err := h.users.UpdateLastLogin(r.Context(), user.ID, time.Now()); err != nil && h.log != nil {
-		h.log.Error("failed to record last login", "user_id", user.ID, "error", err)
-	}
 
 	refreshExpSec := int64(7 * 24 * 3600)
 	if rememberMe {
 		refreshExpSec = 30 * 24 * 3600
 	}
-	refreshToken, _ := h.createRefreshToken(user.ID, user.Role, refreshExpSec)
+	refreshToken, err := h.createRefreshToken(user.ID, user.Role, refreshExpSec)
+	if err != nil {
+		if h.log != nil {
+			h.log.Error("auth token creation failed", "user_id", user.ID, "error", err)
+		}
+		Error(w, http.StatusInternalServerError, "Failed to create token")
+		return
+	}
 
 	// Always create/reuse a session so it shows in the active sessions list.
 	// Session reuse is keyed on X-Device-ID (stable across IP/UA changes).
-	var sessionID string
-	fingerprint := util.GenerateDeviceFingerprint(r)
-	deviceID := r.Header.Get("X-Device-ID")
-	expiresAtSession := time.Now().Add(time.Duration(refreshExpSec) * time.Second)
-	// Session rows no longer drive the TFA bypass decision — pass false/nil so the
-	// legacy tfa_remember_me / tfa_bypass_until columns stay at their defaults.
-	// Device trust lives in user_trusted_devices instead.
-	sess, sessErr := h.sessions.CreateOrReuseSession(r.Context(), user.ID, refreshToken, "", h.clientIP(r), r.UserAgent(), fingerprint, deviceID, expiresAtSession, false, nil)
-	if sessErr != nil {
-		if h.log != nil {
-			h.log.Error("session creation failed", "user_id", user.ID, "error", sessErr)
-		}
-	} else if sess != nil {
-		sessionID = sess.ID
+	in := h.newSession(r, refreshToken, refreshExpSec)
+	if ssoFallback != "" {
+		in.OnlyRole = "superadmin"
 	}
 
 	// Mint a device-trust token when the user asked to skip MFA on this device.
 	var trustExpiresAt time.Time
+	var trustToken string
 	if rememberMe && user.TfaEnabled && h.trustedDevices != nil {
 		trustDuration := parseTfaRememberDuration(h.getTfaRememberMeExpiresIn(r.Context()))
 		trustExpiresAt = time.Now().Add(trustDuration)
@@ -815,26 +845,51 @@ func (h *AuthHandler) completeLogin(w http.ResponseWriter, r *http.Request, user
 				h.log.Error("trust token generation failed", "user_id", user.ID, "error", genErr)
 			}
 		} else {
-			label := buildDeviceLabel(r.UserAgent())
-			if _, err := h.trustedDevices.Create(r.Context(), store.CreateTrustedDeviceParams{
+			trustToken = rawToken
+			in.TrustDevice = &store.CreateTrustedDeviceParams{
 				UserID:    user.ID,
 				TokenHash: tokenHash,
-				DeviceID:  deviceID,
-				UserAgent: r.UserAgent(),
-				IPAddress: h.clientIP(r),
-				Label:     label,
+				DeviceID:  in.DeviceID,
+				UserAgent: in.UserAgent,
+				IPAddress: in.IP,
+				Label:     buildDeviceLabel(in.UserAgent),
 				ExpiresAt: trustExpiresAt,
-			}); err != nil {
-				if h.log != nil {
-					h.log.Error("trusted device create failed", "user_id", user.ID, "error", err)
-				}
-			} else {
-				h.setDeviceTrustCookie(w, r, rawToken, trustExpiresAt)
 			}
 		}
 	}
 
-	accessToken, err := h.createAccessToken(user.ID, user.Role, sessionID, expiresIn)
+	signedIn, sessErr := h.sessions.SignIn(r.Context(), user, in)
+	if sessErr != nil {
+		h.logSessionRefused(r, cmp.Or(method, "password"), user, sessErr)
+	}
+	if errors.Is(sessErr, store.ErrSignInChanged) {
+		Error(w, http.StatusUnauthorized, signInChangedMessage)
+		return
+	}
+	if sessErr != nil {
+		Error(w, http.StatusInternalServerError, "Failed to create session")
+		return
+	}
+	if signedIn.TrustErr != nil {
+		if h.log != nil {
+			h.log.Error("trusted device create failed", "user_id", user.ID, "error", signedIn.TrustErr)
+		}
+	} else if in.TrustDevice != nil {
+		h.setDeviceTrustCookie(w, r, trustToken, trustExpiresAt)
+	}
+	h.recordLastLogin(r, user)
+	if h.log != nil {
+		attrs := h.loginAttrs(r, user)
+		if method != "" {
+			attrs = append(attrs, "method", method)
+		}
+		h.log.Info("login succeeded", attrs...)
+	}
+	if ssoFallback != "" {
+		h.recordSSOFallbackLogin(r, user, ssoFallback)
+	}
+
+	accessToken, err := h.createAccessToken(user.ID, user.Role, signedIn.Session.ID, expiresIn)
 	if err != nil {
 		if h.log != nil {
 			h.log.Error("auth token creation failed", "user_id", user.ID, "error", err)
@@ -847,26 +902,7 @@ func (h *AuthHandler) completeLogin(w http.ResponseWriter, r *http.Request, user
 
 	setAuthCookiesWithRemember(w, r, accessToken, refreshToken, expiresIn, rememberMe, h.cfg.Env, false, h.authBrowserSessionCookies(r.Context()))
 
-	// Emit user_login event
-	if h.notify != nil {
-		if d := h.db.DB(r.Context()); d != nil {
-			h.notify.EmitEvent(r.Context(), d, hostctx.TenantHostKey(r.Context()), notifications.Event{
-				Type:          "user_login",
-				Severity:      "informational",
-				Title:         "User Login",
-				Message:       "User " + user.Username + " logged in successfully.",
-				ReferenceType: "user",
-				ReferenceID:   user.ID,
-				Metadata: map[string]interface{}{
-					"user_id":    user.ID,
-					"username":   user.Username,
-					"role":       user.Role,
-					"ip_address": h.clientIP(r),
-					"user_agent": r.UserAgent(),
-				},
-			})
-		}
-	}
+	h.emitLogin(r, user, method)
 
 	resp := map[string]interface{}{
 		"message":       "Login successful",
@@ -919,25 +955,71 @@ const maxLoginIdentifierBytes = 254
 
 // truncateForLog bounds unauthenticated input before it reaches the log.
 func truncateForLog(s string, max int) string {
-	if len(s) <= max {
-		return s
+	end := ""
+	if len(s) > max {
+		s, end = s[:max], "..."
 	}
-	return strings.ToValidUTF8(s[:max], "") + "..."
+	return strings.ReplaceAll(strings.ToValidUTF8(s, ""), "\x00", "") + end
 }
 
 // pendingAuthEvents bounds the background goroutines sign-in events can hold,
 // so a spray of failures cannot pile them up behind a slow database.
-var pendingAuthEvents = make(chan struct{}, 64)
+var pendingAuthEvents = newEventSlots(64, 1024)
 
 // pendingSSOFallbackEvents is reserved so a spray of failed logins cannot crowd
 // out the outage-fallback alerts.
-var pendingSSOFallbackEvents = make(chan struct{}, 8)
+var pendingSSOFallbackEvents = newEventSlots(8, 128)
 
-func eventSlots(eventType string) chan struct{} {
+var pendingRoleSyncEvents = newEventSlots(8, 128)
+
+func slotsFor(eventType string) *eventSlots {
 	if strings.HasPrefix(eventType, "sso_fallback_") {
 		return pendingSSOFallbackEvents
 	}
+	if eventType == auditEventOidcRoleSyncRefused {
+		return pendingRoleSyncEvents
+	}
 	return pendingAuthEvents
+}
+
+// eventSlots caps pending events per context host, so a context whose webhook never answers
+// cannot take another context's share, under a process-wide ceiling.
+type eventSlots struct {
+	mu      sync.Mutex
+	perHost int
+	total   int
+	n       int
+	used    map[string]int
+}
+
+func newEventSlots(perHost, total int) *eventSlots {
+	return &eventSlots{perHost: perHost, total: total, used: map[string]int{}}
+}
+
+func (s *eventSlots) acquire(host string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.n >= s.total || s.used[host] >= s.perHost {
+		return false
+	}
+	s.n++
+	s.used[host]++
+	return true
+}
+
+func (s *eventSlots) release(host string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.n--
+	if s.used[host]--; s.used[host] <= 0 {
+		delete(s.used, host)
+	}
+}
+
+func (s *eventSlots) pending(host string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.used[host]
 }
 
 // emitEventAsync sends a notification event without making the caller wait on
@@ -954,19 +1036,17 @@ func (h *AuthHandler) emitEventAsync(r *http.Request, ev notifications.Event) {
 	if d == nil {
 		return
 	}
-	slots := eventSlots(ev.Type)
-	select {
-	case slots <- struct{}{}:
-	default:
+	slots := slotsFor(ev.Type)
+	host := hostctx.TenantHostKey(r.Context())
+	if !slots.acquire(host) {
 		if h.log != nil {
-			h.log.Warn("notification event dropped: too many pending", "event_type", ev.Type)
+			h.log.Warn("notification event dropped: too many pending", "event_type", ev.Type, "host", host)
 		}
 		return
 	}
 	ctx := context.WithoutCancel(r.Context())
-	host := hostctx.TenantHostKey(r.Context())
 	go func() {
-		defer func() { <-slots }()
+		defer slots.release(host)
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		emit(ctx, d, host, ev)
@@ -995,23 +1075,6 @@ func (h *AuthHandler) logLoginFailure(r *http.Request, reason, username, userID 
 		attrs = append(attrs, "host", host)
 	}
 	h.log.Warn("login failed", append(attrs, extra...)...)
-}
-
-// recordLoginFailure counts an attempt against the lockout for branches that
-// reject before a password is ever checked, and writes the 429 itself when that
-// attempt is the one that trips it. Returning 401 on the trip and only 429 on
-// the request after would make the lockout arrive a request later than it does
-// for an unknown username, which is the enumeration signal this exists to close.
-func (h *AuthHandler) recordLoginFailure(w http.ResponseWriter, r *http.Request, username string) (handled bool) {
-	if h.loginLockout == nil {
-		return false
-	}
-	identifier := h.loginLockout.Identifier(h.clientIP(r), username)
-	if _, locked := h.loginLockout.RecordFailedAttempt(r.Context(), identifier); !locked {
-		return false
-	}
-	writeLoginLockedResponse(w, h.lockoutRemaining(r.Context(), identifier))
-	return true
 }
 
 // lockoutRemaining returns seconds left on a lockout, falling back to the
@@ -1093,113 +1156,88 @@ func parseTfaRememberDuration(s string) time.Duration {
 
 // CompleteOidcLogin creates tokens, sets cookies (SameSite=Lax for IdP redirects), and redirects to success.
 // Used by OIDC callback after successful authentication.
-func (h *AuthHandler) CompleteOidcLogin(w http.ResponseWriter, r *http.Request, user *models.User) {
-	expiresIn := h.getJwtExpiresInSeconds(r.Context())
-	refreshExpSec := int64(7 * 24 * 3600)
-	refreshToken, _ := h.createRefreshToken(user.ID, user.Role, refreshExpSec)
-	var sessionID string
-	fingerprint := util.GenerateDeviceFingerprint(r)
-	deviceID := r.Header.Get("X-Device-ID")
-	expiresAtSession := time.Now().Add(time.Duration(refreshExpSec) * time.Second)
-	if sess, err := h.sessions.CreateOrReuseSession(r.Context(), user.ID, refreshToken, "", h.clientIP(r), r.UserAgent(), fingerprint, deviceID, expiresAtSession, false, nil); err != nil {
-		if h.log != nil {
-			h.log.Error("oidc session creation failed", "user_id", user.ID, "error", err)
-		}
-	} else if sess != nil {
-		sessionID = sess.ID
-	}
-	accessToken, err := h.createAccessToken(user.ID, user.Role, sessionID, expiresIn)
-	if err != nil {
-		if h.log != nil {
-			h.log.Error("oidc token creation failed", "user_id", user.ID, "error", err)
-		}
+func (h *AuthHandler) CompleteOidcLogin(w http.ResponseWriter, r *http.Request, user *models.User, returnTo string) {
+	if h.startOidcSession(w, r, user) != nil {
 		http.Redirect(w, r, "/login?error=Authentication+failed", http.StatusFound)
 		return
 	}
-	setAuthCookiesWithRemember(w, r, accessToken, refreshToken, expiresIn, false, h.cfg.Env, true, h.authBrowserSessionCookies(r.Context()))
-
-	// Emit user_login event for OIDC login
-	if h.notify != nil {
-		if d := h.db.DB(r.Context()); d != nil {
-			h.notify.EmitEvent(r.Context(), d, hostctx.TenantHostKey(r.Context()), notifications.Event{
-				Type:          "user_login",
-				Severity:      "informational",
-				Title:         "User Login",
-				Message:       "User " + user.Username + " logged in via OIDC.",
-				ReferenceType: "user",
-				ReferenceID:   user.ID,
-				Metadata: map[string]interface{}{
-					"user_id":    user.ID,
-					"username":   user.Username,
-					"role":       user.Role,
-					"ip_address": h.clientIP(r),
-					"user_agent": r.UserAgent(),
-					"method":     "oidc",
-				},
-			})
-		}
-	}
-
 	// Redirect to root (not /login) so the SPA auth bootstrap validates the fresh cookie
 	// via /auth/profile and renders the dashboard directly. Going to /login would force the
 	// Login page to mount first and flash before a second full reload. Relative redirect
 	// avoids ERR_INVALID_REDIRECT from malformed CORS_ORIGIN.
-	http.Redirect(w, r, "/?oidc=success", http.StatusFound)
+	http.Redirect(w, r, loginRedirect(returnTo, "/?oidc=success"), http.StatusFound)
 }
 
-// CompleteDiscordLogin creates tokens, sets cookies, and redirects to /?discord=success.
-// Used by Discord OAuth callback after successful authentication.
-func (h *AuthHandler) CompleteDiscordLogin(w http.ResponseWriter, r *http.Request, user *models.User) {
+// startOidcSession creates the session and sets the auth cookies for an SSO sign-in.
+func (h *AuthHandler) startOidcSession(w http.ResponseWriter, r *http.Request, user *models.User) error {
+	_, err := h.startSSOSession(w, r, user, "oidc")
+	return err
+}
+
+var ssoMethodLabels = map[string]string{"oidc": "OIDC", "portal": "the client portal", store.PendingLoginDiscord: "Discord"}
+
+// loginEvent describes a sign-in. An empty method is a password.
+func (h *AuthHandler) loginEvent(r *http.Request, user *models.User, method string) notifications.Event {
+	ev := notifications.Event{
+		Type:          "user_login",
+		Severity:      "informational",
+		Title:         "User Login",
+		Message:       "User " + user.Username + " logged in successfully.",
+		ReferenceType: "user",
+		ReferenceID:   user.ID,
+		Metadata: map[string]interface{}{
+			"user_id":    user.ID,
+			"username":   user.Username,
+			"role":       user.Role,
+			"ip_address": h.clientIP(r),
+			"user_agent": r.UserAgent(),
+		},
+	}
+	if method != "" {
+		ev.Message = "User " + user.Username + " logged in via " + ssoMethodLabels[method] + "."
+		ev.Metadata["method"] = method
+	}
+	return ev
+}
+
+func (h *AuthHandler) emitLogin(r *http.Request, user *models.User, method string) {
+	if h.notify == nil {
+		return
+	}
+	if d := h.db.DB(r.Context()); d != nil {
+		h.notify.EmitEvent(r.Context(), d, hostctx.TenantHostKey(r.Context()), h.loginEvent(r, user, method))
+	}
+}
+
+// startSSOSession creates the session, sets the auth cookies and returns the session id. It has logged the error it returns.
+func (h *AuthHandler) startSSOSession(w http.ResponseWriter, r *http.Request, user *models.User, method string) (string, error) {
 	expiresIn := h.getJwtExpiresInSeconds(r.Context())
 	refreshExpSec := int64(7 * 24 * 3600)
-	refreshToken, _ := h.createRefreshToken(user.ID, user.Role, refreshExpSec)
-	var sessionID string
-	fingerprint := util.GenerateDeviceFingerprint(r)
-	deviceID := r.Header.Get("X-Device-ID")
-	expiresAtSession := time.Now().Add(time.Duration(refreshExpSec) * time.Second)
-	if sess, err := h.sessions.CreateOrReuseSession(r.Context(), user.ID, refreshToken, "", h.clientIP(r), r.UserAgent(), fingerprint, deviceID, expiresAtSession, false, nil); err != nil {
+	refreshToken, err := h.createRefreshToken(user.ID, user.Role, refreshExpSec)
+	if err != nil {
 		if h.log != nil {
-			h.log.Error("discord session creation failed", "user_id", user.ID, "error", err)
+			h.log.Error("sso token creation failed", "method", method, "user_id", user.ID, "error", err)
 		}
-	} else if sess != nil {
-		sessionID = sess.ID
+		return "", err
 	}
+	signedIn, err := h.sessions.SignIn(r.Context(), user, h.newSession(r, refreshToken, refreshExpSec))
+	if err != nil {
+		h.logSessionRefused(r, method, user, err)
+		return "", err
+	}
+	h.recordLastLogin(r, user)
+	sessionID := signedIn.Session.ID
 	accessToken, err := h.createAccessToken(user.ID, user.Role, sessionID, expiresIn)
 	if err != nil {
 		if h.log != nil {
-			h.log.Error("discord token creation failed", "user_id", user.ID, "error", err)
+			h.log.Error("sso token creation failed", "method", method, "user_id", user.ID, "error", err)
 		}
-		http.Redirect(w, r, "/login?error=Authentication+failed", http.StatusFound)
-		return
+		return "", err
 	}
 	setAuthCookiesWithRemember(w, r, accessToken, refreshToken, expiresIn, false, h.cfg.Env, true, h.authBrowserSessionCookies(r.Context()))
 
-	// Emit user_login event for Discord login
-	if h.notify != nil {
-		if d := h.db.DB(r.Context()); d != nil {
-			h.notify.EmitEvent(r.Context(), d, hostctx.TenantHostKey(r.Context()), notifications.Event{
-				Type:          "user_login",
-				Severity:      "informational",
-				Title:         "User Login",
-				Message:       "User " + user.Username + " logged in via Discord.",
-				ReferenceType: "user",
-				ReferenceID:   user.ID,
-				Metadata: map[string]interface{}{
-					"user_id":    user.ID,
-					"username":   user.Username,
-					"role":       user.Role,
-					"ip_address": h.clientIP(r),
-					"user_agent": r.UserAgent(),
-					"method":     "discord",
-				},
-			})
-		}
-	}
-
-	// Redirect to root (not /login) so the SPA auth bootstrap validates the fresh cookie
-	// via /auth/profile and renders the dashboard directly. Relative redirect avoids
-	// ERR_INVALID_REDIRECT from malformed CORS_ORIGIN.
-	http.Redirect(w, r, "/?discord=success", http.StatusFound)
+	h.emitLogin(r, user, method)
+	return sessionID, nil
 }
 
 // isSecureRequest returns true if the request is over HTTPS (TLS or X-Forwarded-Proto).
@@ -1223,15 +1261,38 @@ const (
 
 // sessionID is mandatory: the middleware gates its whole session-validity
 // block on the claim being present, so a token without one is unrevocable.
-func (h *AuthHandler) createAccessToken(userID, role, sessionID string, expSec int64) (string, error) {
+func (h *AuthHandler) createAccessToken(userID, role, sessionID string, expSec int64, flags ...string) (string, error) {
 	if sessionID == "" {
 		return "", errors.New("refusing to mint a session-less access token")
 	}
-	return h.createToken(userID, role, expSec, sessionID, tokenTypeAccess)
+	return h.createToken(userID, role, expSec, sessionID, tokenTypeAccess, flags...)
 }
 
 func (h *AuthHandler) createRefreshToken(userID, role string, expSec int64) (string, error) {
 	return h.createToken(userID, role, expSec, "", tokenTypeRefresh)
+}
+
+// recordLastLogin must follow the session: a refused sign-in is not a login. Losing a timestamp is not a reason to fail a valid one.
+func (h *AuthHandler) recordLastLogin(r *http.Request, user *models.User) {
+	if err := h.users.UpdateLastLogin(r.Context(), user.ID, time.Now()); err != nil && h.log != nil {
+		h.log.Error("failed to record last login", "user_id", user.ID, "error", err)
+	}
+}
+
+const signInChangedMessage = "Your sign-in details changed. Please sign in again"
+
+// logSessionRefused logs why no session was made. A sign-in that was overtaken by a change is an ordinary refusal, not an error.
+func (h *AuthHandler) logSessionRefused(r *http.Request, method string, user *models.User, err error) {
+	if errors.Is(err, store.ErrSignInChanged) {
+		h.logLoginFailure(r, "sign_in_changed", user.Username, user.ID, "method", method)
+	} else if h.log != nil {
+		h.log.Error("session creation failed", "method", method, "user_id", user.ID, "error", err)
+	}
+}
+
+func (h *AuthHandler) newSession(r *http.Request, refreshToken string, seconds int64) store.NewSession {
+	return store.NewSession{RefreshToken: refreshToken, IP: h.clientIP(r), UserAgent: r.UserAgent(), DeviceFingerprint: util.GenerateDeviceFingerprint(r),
+		DeviceID: r.Header.Get("X-Device-ID"), ExpiresAt: time.Now().Add(time.Duration(seconds) * time.Second)}
 }
 
 // Used by first-run admin setup and signup, which log the new user straight in.
@@ -1240,19 +1301,11 @@ func (h *AuthHandler) issueSessionTokens(r *http.Request, u *models.User, expire
 	if err != nil {
 		return "", "", err
 	}
-	sess, err := h.sessions.CreateOrReuseSession(
-		r.Context(), u.ID, refreshToken, "",
-		h.clientIP(r), r.UserAgent(),
-		util.GenerateDeviceFingerprint(r), r.Header.Get("X-Device-ID"),
-		time.Now().Add(time.Duration(refreshExpSec)*time.Second), false, nil,
-	)
+	signedIn, err := h.sessions.SignIn(r.Context(), u, h.newSession(r, refreshToken, refreshExpSec))
 	if err != nil {
 		return "", "", err
 	}
-	if sess == nil {
-		return "", "", errors.New("session creation returned no session")
-	}
-	accessToken, err = h.createAccessToken(u.ID, u.Role, sess.ID, expiresIn)
+	accessToken, err = h.createAccessToken(u.ID, u.Role, signedIn.Session.ID, expiresIn)
 	if err != nil {
 		return "", "", err
 	}
@@ -1260,7 +1313,7 @@ func (h *AuthHandler) issueSessionTokens(r *http.Request, u *models.User, expire
 }
 
 // jti keeps refresh tokens unique; user_sessions.refresh_token is UNIQUE.
-func (h *AuthHandler) createToken(userID, role string, expSec int64, sessionID, tokenType string) (string, error) {
+func (h *AuthHandler) createToken(userID, role string, expSec int64, sessionID, tokenType string, flags ...string) (string, error) {
 	var jti [16]byte
 	if _, err := rand.Read(jti[:]); err != nil {
 		return "", err
@@ -1275,6 +1328,9 @@ func (h *AuthHandler) createToken(userID, role string, expSec int64, sessionID, 
 	}
 	if sessionID != "" {
 		claims["sessionId"] = sessionID
+	}
+	for _, f := range flags {
+		claims[f] = true
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 	return token.SignedString([]byte(h.cfg.JWTSecret))
@@ -1291,6 +1347,10 @@ func (h *AuthHandler) Profile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user, err := h.users.GetByID(r.Context(), userID)
+	if authfail.Outage(err) {
+		authfail.WriteUnavailable(w, "auth profile", err, "user_id", userID)
+		return
+	}
 	if err != nil {
 		Error(w, http.StatusNotFound, "User not found")
 		return
@@ -1326,6 +1386,10 @@ func (h *AuthHandler) MeContext(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user, err := h.users.GetByID(r.Context(), userID)
+	if authfail.Outage(err) {
+		authfail.WriteUnavailable(w, "auth profile", err, "user_id", userID)
+		return
+	}
 	if err != nil {
 		Error(w, http.StatusNotFound, "User not found")
 		return
@@ -1333,6 +1397,9 @@ func (h *AuthHandler) MeContext(w http.ResponseWriter, r *http.Request) {
 
 	// Resolve the multi-context entry (if any). Nil entry = single-context mode.
 	entry := hostctx.EntryFromContext(r.Context())
+	if inWorkspace(r.Context()) {
+		entry = nil
+	}
 	tenant := map[string]interface{}{
 		"multi_context": entry != nil,
 		"host":          "",
@@ -1375,7 +1442,7 @@ func (h *AuthHandler) MeContext(w http.ResponseWriter, r *http.Request) {
 	// alongside the can_manage_billing permission flag.
 	resp["admin_mode"] = h.cfg != nil && h.cfg.AdminMode
 
-	JSON(w, http.StatusOK, resp)
+	JSON(w, http.StatusOK, markWorkspace(r.Context(), resp))
 }
 
 // UpdateProfile handles PUT /auth/profile (update own profile: username, email, first_name, last_name).
@@ -1398,6 +1465,10 @@ func (h *AuthHandler) UpdateProfile(w http.ResponseWriter, r *http.Request) {
 	var req map[string]interface{}
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
+		return
+	}
+	if err := jsonlimit.CheckMap(req, map[string]int{"username": 255, "email": 255, "first_name": 255, "firstName": 255, "last_name": 255, "lastName": 255}); err != nil {
+		Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	extractStr := func(keys ...string) *string {
@@ -1427,59 +1498,80 @@ func (h *AuthHandler) UpdateProfile(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	}
-	username := extractStr("username")
-	email := extractStr("email")
-	firstName := extractName("first_name", "firstName")
-	lastName := extractName("last_name", "lastName")
-	u := *user
-	if username != nil {
-		if len(*username) < 3 {
-			Error(w, http.StatusBadRequest, "Username must be at least 3 characters")
+	ch := store.ProfileChanges{Username: extractStr("username"), Email: extractStr("email")}
+	if user.Role == models.RoleMSPClient {
+		// Checked before anything else looks at the values, so the answer never says whether another account has them.
+		if (ch.Username != nil && *ch.Username != user.Username) || (ch.Email != nil && !strings.EqualFold(*ch.Email, user.Email)) {
+			JSON(w, http.StatusForbidden, map[string]string{"error": "Your username and email are managed by your provider. Ask them to change it.", "code": "managed_by_provider"})
 			return
 		}
-		u.Username = *username
+		ch.Username, ch.Email = nil, nil
 	}
-	if email != nil {
-		lower := strings.ToLower(*email)
+	if ch.Username != nil && len(*ch.Username) < 3 {
+		Error(w, http.StatusBadRequest, "Username must be at least 3 characters")
+		return
+	}
+	if ch.Username != nil && !sameUsername(*ch.Username, user.Username) && usernameHasAt(*ch.Username) {
+		Error(w, http.StatusBadRequest, usernameAtMessage)
+		return
+	}
+	if ch.Email != nil {
+		lower := strings.ToLower(*ch.Email)
 		if lower == "" {
 			Error(w, http.StatusBadRequest, "Valid email is required")
 			return
 		}
-		u.Email = lower
+		if emailChangeInvalid(lower, user.Email) {
+			Error(w, http.StatusBadRequest, emailInvalidMessage)
+			return
+		}
+		ch.Email = &lower
 	}
-	// firstName/lastName: extractName returns nil if key present but empty (clear), or key not present (no change)
-	if _, hasFirst := req["first_name"]; hasFirst {
-		u.FirstName = firstName
-	} else if _, hasFirst := req["firstName"]; hasFirst {
-		u.FirstName = firstName
+	_, hasFirst := req["first_name"]
+	_, hasFirstCamel := req["firstName"]
+	if hasFirst || hasFirstCamel {
+		ch.SetFirstName, ch.FirstName = true, extractName("first_name", "firstName")
 	}
-	if _, hasLast := req["last_name"]; hasLast {
-		u.LastName = lastName
-	} else if _, hasLast := req["lastName"]; hasLast {
-		u.LastName = lastName
+	_, hasLast := req["last_name"]
+	_, hasLastCamel := req["lastName"]
+	if hasLast || hasLastCamel {
+		ch.SetLastName, ch.LastName = true, extractName("last_name", "lastName")
 	}
-	// Check username/email uniqueness excluding current user
-	checkUsername := u.Username
-	checkEmail := u.Email
-	if username != nil {
-		checkUsername = *username
+	checkUsername, checkEmail := user.Username, user.Email
+	if ch.Username != nil {
+		checkUsername = *ch.Username
 	}
-	if email != nil {
-		checkEmail = strings.ToLower(*email)
+	if ch.Email != nil {
+		checkEmail = *ch.Email
 	}
 	exists, _ := h.users.ExistsByUsernameOrEmail(r.Context(), checkUsername, checkEmail, userID)
 	if exists {
 		Error(w, http.StatusConflict, "Username or email already exists")
 		return
 	}
-	if err := h.users.Update(r.Context(), &u); err != nil {
+	if err := h.users.UpdateProfile(r.Context(), userID, ch); err != nil {
+		if errors.Is(err, store.ErrProfileManagedByOidc) {
+			Error(w, http.StatusForbidden, "Profile information is managed by your OIDC provider and cannot be modified here")
+			return
+		}
+		if errors.Is(err, store.ErrUserNotFound) {
+			Error(w, http.StatusNotFound, "User not found")
+			return
+		}
+		if errors.Is(err, store.ErrUsernameOrEmailTaken) {
+			Error(w, http.StatusConflict, "Username or email already exists")
+			return
+		}
+		if errors.Is(err, store.ErrLastWayIn) {
+			Error(w, http.StatusConflict, msgKeepWayIn)
+			return
+		}
 		Error(w, http.StatusInternalServerError, "Failed to update profile")
 		return
 	}
-	// Fetch fresh user for response
 	updated, _ := h.users.GetByID(r.Context(), userID)
 	if updated == nil {
-		updated = &u
+		updated = user
 	}
 	JSON(w, http.StatusOK, map[string]interface{}{
 		"message": "Profile updated successfully",
@@ -1512,6 +1604,10 @@ func newsletterDisplayName(u *models.User) string {
 // Subscribes the authenticated user to the marketing newsletter via the public
 // Listmonk list, then stamps the local newsletter_subscribed flag on success.
 func (h *AuthHandler) SubscribeNewsletter(w http.ResponseWriter, r *http.Request) {
+	if inWorkspace(r.Context()) {
+		Error(w, http.StatusForbidden, newsletterUnavailable)
+		return
+	}
 	userID, _ := r.Context().Value(middleware.UserIDKey).(string)
 	if userID == "" {
 		Error(w, http.StatusUnauthorized, "Unauthorized")
@@ -1559,6 +1655,7 @@ func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		CurrentPassword string `json:"currentPassword"`
 		NewPassword     string `json:"newPassword"`
+		Token           string `json:"token"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
@@ -1566,10 +1663,6 @@ func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	req.CurrentPassword = strings.TrimSpace(req.CurrentPassword)
 	req.NewPassword = strings.TrimSpace(req.NewPassword)
-	if req.CurrentPassword == "" {
-		Error(w, http.StatusBadRequest, "Current password is required")
-		return
-	}
 	if err := ValidatePasswordPolicy(h.resolvedFor(r.Context()), req.NewPassword); err != nil {
 		Error(w, http.StatusBadRequest, err.Error())
 		return
@@ -1580,11 +1673,20 @@ func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if user.PasswordHash == nil {
-		Error(w, http.StatusBadRequest, "Cannot change password for OIDC-only accounts")
+		if !canSetFirstPassword(user) {
+			Error(w, http.StatusBadRequest, "Cannot change password for accounts that sign in with SSO or Discord")
+			return
+		}
+		h.setFirstPassword(w, r, user, req.NewPassword, req.Token)
 		return
 	}
-	hash := strings.TrimSpace(*user.PasswordHash)
-	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.CurrentPassword)); err != nil {
+	if req.CurrentPassword == "" {
+		Error(w, http.StatusBadRequest, "Current password is required")
+		return
+	}
+	if right, answered := h.checkOwnPassword(w, r, user, req.CurrentPassword); answered {
+		return
+	} else if !right {
 		Error(w, http.StatusUnauthorized, "Current password is incorrect")
 		return
 	}
@@ -1602,30 +1704,103 @@ func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "Failed to hash password")
 		return
 	}
-	if err := h.users.UpdatePassword(r.Context(), userID, string(newHash)); err != nil {
+	currentSessionID, _ := r.Context().Value(middleware.SessionIDKey).(string)
+	revoke := store.AccessRevocation{Sessions: true, KeepSessionID: currentSessionID, TrustedDevices: true, MCP: mcpRevocation(r, "password_changed")}
+	err = h.users.ChangeOwnPasswordRevoking(r.Context(), userID, currentSessionID, *user.PasswordHash, string(newHash), revoke)
+	if errors.Is(err, store.ErrSessionEnded) {
+		Error(w, http.StatusUnauthorized, "Session expired")
+		return
+	}
+	if errors.Is(err, store.ErrPasswordChanged) {
+		Error(w, http.StatusConflict, "Your password was changed in the meantime. Try again with the current one")
+		return
+	}
+	if err != nil {
+		if h.log != nil {
+			h.log.Error("change password failed", "user_id", userID, "error", err)
+		}
 		Error(w, http.StatusInternalServerError, "Failed to change password")
 		return
 	}
-	// Security baseline: invalidate everything that grants access without
-	// re-entering the new password on another browser.
-	//   * Trusted-device rows → attacker with a trust cookie cannot skip MFA.
-	//   * Other sessions     → attacker with a refresh_token cannot keep a live session.
-	// We keep the caller's own session alive so the UI doesn't log them out
-	// mid-action after a successful password change.
-	if h.trustedDevices != nil {
-		if err := h.trustedDevices.RevokeAllForUser(r.Context(), userID); err != nil && h.log != nil {
-			h.log.Error("change password revoke trusted devices failed", "user_id", userID, "error", err)
-		}
-	}
-	currentSessionID, _ := r.Context().Value(middleware.SessionIDKey).(string)
-	if h.sessions != nil {
-		if err := h.sessions.RevokeAllForUser(r.Context(), userID, currentSessionID); err != nil && h.log != nil {
-			h.log.Error("change password revoke sessions failed", "user_id", userID, "error", err)
-		}
-	}
+	h.terminals.CloseOtherSessions(r.Context(), userID, currentSessionID, TerminalCloseSessionEnded)
 	clearDeviceTrustCookie(w, r)
 	JSON(w, http.StatusOK, map[string]string{"message": "Password changed successfully"})
 }
+
+// setFirstPassword needs a session-bound access token that signed in recently: a stolen session must not add a lasting credential.
+func (h *AuthHandler) setFirstPassword(w http.ResponseWriter, r *http.Request, user *models.User, newPassword, token string) {
+	ctx := r.Context()
+	sessionID, _ := ctx.Value(middleware.SessionIDKey).(string)
+	if sessionID == "" {
+		Error(w, http.StatusForbidden, "Setting a first password needs a signed-in session")
+		return
+	}
+	iat, _ := ctx.Value(middleware.TokenIssuedAtKey).(int64)
+	issuedAt := time.Unix(iat, 0)
+	if !h.writeFirstPasswordSessionError(w, user.ID, h.sessions.SessionReauthState(ctx, sessionID, user.ID, issuedAt)) {
+		return
+	}
+	if user.TfaEnabled {
+		token = strings.TrimSpace(token)
+		if token == "" {
+			JSON(w, http.StatusBadRequest, map[string]string{"error": "Enter the code from your authenticator app", "code": "tfa_required"})
+			return
+		}
+		check, err := checkTfaCode(ctx, h.users, h.tfaReplay, h.tfaLockout.Apart("first-password"), user, token)
+		if err != nil {
+			Error(w, http.StatusInternalServerError, "Two-factor verification unavailable")
+			return
+		}
+		if check.refused || check.locked {
+			Error(w, http.StatusTooManyRequests, "Too many failed TFA attempts. Please try again later.")
+			return
+		}
+		if !check.ok {
+			JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid verification code", "code": "invalid_tfa_code"})
+			return
+		}
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(newPassword), 12)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "Failed to hash password")
+		return
+	}
+	audit := newAuditEntry(r, auditEventFirstPasswordSet, user.ID, user.ID, true, nil)
+	revoke := store.AccessRevocation{Sessions: true, KeepSessionID: sessionID, TrustedDevices: true, MCP: mcpRevocation(r, "password_set")}
+	err = h.users.SetFirstPasswordRevoking(ctx, user.ID, sessionID, issuedAt, string(hash), revoke, audit)
+	if errors.Is(err, store.ErrPasswordAlreadySet) {
+		Error(w, http.StatusConflict, "This account already has a password or signs in with SSO. Reload the page.")
+		return
+	}
+	if !h.writeFirstPasswordSessionError(w, user.ID, err) {
+		return
+	}
+	h.terminals.CloseOtherSessions(ctx, user.ID, sessionID, TerminalCloseSessionEnded)
+	clearDeviceTrustCookie(w, r)
+	if h.log != nil {
+		h.log.Info("first password set", "user_id", user.ID)
+	}
+	JSON(w, http.StatusOK, map[string]string{"message": "Password set"})
+}
+
+func (h *AuthHandler) writeFirstPasswordSessionError(w http.ResponseWriter, userID string, err error) bool {
+	switch {
+	case err == nil:
+		return true
+	case errors.Is(err, store.ErrSessionEnded):
+		Error(w, http.StatusUnauthorized, "Session expired")
+	case errors.Is(err, store.ErrReauthRequired):
+		JSON(w, http.StatusForbidden, map[string]string{"error": "Sign in again to set a password", "code": "reauth_required"})
+	default:
+		if h.log != nil {
+			h.log.Error("set first password failed", "user_id", userID, "error", err)
+		}
+		Error(w, http.StatusInternalServerError, "Failed to set password")
+	}
+	return false
+}
+
+const auditEventFirstPasswordSet = "user_password_set"
 
 // Logout handles POST /auth/logout.
 // Revokes the current session server-side and clears auth cookies on the client.
@@ -1638,13 +1813,49 @@ func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
 	if h.log != nil {
 		h.log.Debug("auth request", "method", r.Method, "path", r.URL.Path, "user_id", userID, "session_id", sessionID)
 	}
+	if sessionID == "" {
+		userID, sessionID = h.sessionFromRefreshCookie(r)
+	}
 	if sessionID != "" && userID != "" && h.sessions != nil {
 		if err := h.sessions.RevokeByID(r.Context(), sessionID, userID); err != nil && h.log != nil {
 			h.log.Error("logout revoke session failed", "user_id", userID, "session_id", sessionID, "error", err)
 		}
+		h.terminals.CloseSession(r.Context(), userID, sessionID, TerminalCloseSessionEnded)
 	}
 	clearAuthCookies(w, r)
 	JSON(w, http.StatusOK, map[string]string{"message": "Logged out"})
+}
+
+func (h *AuthHandler) sessionFromRefreshCookie(r *http.Request) (userID, sessionID string) {
+	if h.sessions == nil || h.cfg == nil {
+		return "", ""
+	}
+	c, err := r.Cookie("refresh_token")
+	if err != nil || c.Value == "" {
+		return "", ""
+	}
+	claims := jwt.MapClaims{}
+	t, err := jwt.ParseWithClaims(c.Value, &claims, func(_ *jwt.Token) (interface{}, error) {
+		return []byte(h.cfg.JWTSecret), nil
+	}, jwt.WithValidMethods([]string{"HS256"}))
+	if err != nil || !t.Valid {
+		return "", ""
+	}
+	if typ, _ := claims["typ"].(string); typ != tokenTypeRefresh {
+		return "", ""
+	}
+	sub, _ := claims["sub"].(string)
+	if sub == "" {
+		return "", ""
+	}
+	sess, err := h.sessions.GetByRefreshToken(r.Context(), c.Value)
+	if authfail.Outage(err) && !errors.Is(err, context.Canceled) && h.log != nil {
+		h.log.Error("logout session lookup failed, session not revoked", "user_id", sub, "error", err)
+	}
+	if err != nil || sess == nil || sess.UserID != sub {
+		return "", ""
+	}
+	return sess.UserID, sess.ID
 }
 
 // Heartbeat handles POST /auth/heartbeat. It exists purely so the UI has
@@ -1705,6 +1916,10 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 	// GetByRefreshToken already filters on is_revoked and expires_at, so a logged
 	// out or reaped session cannot be refreshed.
 	sess, err := h.sessions.GetByRefreshToken(r.Context(), c.Value)
+	if authfail.Outage(err) {
+		authfail.WriteUnavailable(w, "auth refresh: session", err, "user_id", userID)
+		return
+	}
 	if err != nil || sess == nil || sess.UserID != userID {
 		deny("Session expired")
 		return
@@ -1723,6 +1938,10 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user, err := h.users.GetByID(r.Context(), userID)
+	if authfail.Outage(err) {
+		authfail.WriteUnavailable(w, "auth refresh: user", err, "user_id", userID)
+		return
+	}
 	if err != nil || user == nil || !user.IsActive {
 		deny("Session expired")
 		return
@@ -1731,7 +1950,7 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 	expiresIn := h.getJwtExpiresInSeconds(r.Context())
 	// Role comes from the database, not the refresh token, so a demotion takes
 	// effect on the next refresh rather than at the end of the refresh window.
-	accessToken, err := h.createAccessToken(user.ID, user.Role, sess.ID, expiresIn)
+	accessToken, err := h.createAccessToken(user.ID, user.Role, sess.ID, expiresIn, middleware.RefreshedClaim)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to refresh session")
 		return
@@ -1867,6 +2086,7 @@ func (h *AuthHandler) RevokeSession(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusNotFound, "Session not found")
 		return
 	}
+	h.terminals.CloseSession(r.Context(), userID, sessionIDParam, TerminalCloseSessionEnded)
 	JSON(w, http.StatusOK, map[string]string{"message": "Session revoked successfully"})
 }
 
@@ -1878,13 +2098,15 @@ func (h *AuthHandler) RevokeAllSessions(w http.ResponseWriter, r *http.Request) 
 		Error(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
-	if err := h.sessions.RevokeAllForUser(r.Context(), userID, currentSessionID); err != nil {
+	revoke := store.AccessRevocation{Sessions: true, KeepSessionID: currentSessionID, MCP: mcpRevocation(r, "sessions_revoked")}
+	if err := h.users.RevokeAccess(r.Context(), userID, revoke); err != nil {
 		if h.log != nil {
 			h.log.Error("revoke all sessions failed", "user_id", userID, "error", err)
 		}
 		Error(w, http.StatusInternalServerError, "Failed to revoke sessions")
 		return
 	}
+	h.terminals.CloseOtherSessions(r.Context(), userID, currentSessionID, TerminalCloseSessionEnded)
 	JSON(w, http.StatusOK, map[string]string{"message": "All other sessions revoked successfully"})
 }
 
@@ -1898,7 +2120,7 @@ func (h *AuthHandler) SignupEnabled(w http.ResponseWriter, r *http.Request) {
 		JSON(w, http.StatusOK, map[string]bool{"signupEnabled": false})
 		return
 	}
-	JSON(w, http.StatusOK, map[string]bool{"signupEnabled": s.SignupEnabled})
+	JSON(w, http.StatusOK, map[string]bool{"signupEnabled": signUpOpen(r.Context(), h.cfg, s)})
 }
 
 const (
@@ -1940,11 +2162,19 @@ func (h *AuthHandler) SetupAdmin(w http.ResponseWriter, r *http.Request) {
 	if h.log != nil {
 		h.log.Debug("auth request", "method", r.Method, "path", r.URL.Path)
 	}
+	if err := h.users.MayCreateFirst(r.Context(), false); err != nil {
+		if h.log != nil {
+			h.log.Warn("setup-admin refused", "reason", err, "host", hostctx.TenantHostKey(r.Context()), "ip", h.clientIP(r))
+		}
+		msg, _ := firstUserRefusal(err)
+		Error(w, http.StatusForbidden, msg)
+		return
+	}
 	var req struct {
-		FirstName string `json:"firstName"`
-		LastName  string `json:"lastName"`
-		Username  string `json:"username"`
-		Email     string `json:"email"`
+		FirstName string `json:"firstName" max:"255"`
+		LastName  string `json:"lastName" max:"255"`
+		Username  string `json:"username" max:"255"`
+		Email     string `json:"email" max:"255"`
 		Password  string `json:"password"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
@@ -1954,6 +2184,15 @@ func (h *AuthHandler) SetupAdmin(w http.ResponseWriter, r *http.Request) {
 	req.Password = strings.TrimSpace(req.Password)
 	if req.FirstName == "" || req.LastName == "" || req.Username == "" || req.Email == "" || req.Password == "" {
 		Error(w, http.StatusBadRequest, "All fields are required")
+		return
+	}
+	if usernameHasAt(req.Username) {
+		Error(w, http.StatusBadRequest, usernameAtMessage)
+		return
+	}
+	req.Email = strings.TrimSpace(req.Email)
+	if !validEmail(req.Email) {
+		Error(w, http.StatusBadRequest, emailInvalidMessage)
 		return
 	}
 	if err := ValidatePasswordPolicy(h.resolvedFor(r.Context()), req.Password); err != nil {
@@ -1992,6 +2231,10 @@ func (h *AuthHandler) SetupAdmin(w http.ResponseWriter, r *http.Request) {
 	if err := h.users.CreateFirstAdmin(r.Context(), u, audit); err != nil {
 		if errors.Is(err, store.ErrSetupCompleted) {
 			Error(w, http.StatusBadRequest, setupCompletedMessage)
+			return
+		}
+		if store.IsUserIdentityConflict(err) {
+			Error(w, http.StatusBadRequest, "Username or email already exists")
 			return
 		}
 		Error(w, http.StatusInternalServerError, "Failed to create admin")
@@ -2035,16 +2278,20 @@ func (h *AuthHandler) Signup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s, err := h.settings.GetFirst(r.Context())
-	if err != nil || s == nil || !s.SignupEnabled {
+	if authfail.Outage(err) {
+		authfail.WriteUnavailable(w, "auth signup: settings", err)
+		return
+	}
+	if err != nil || !signUpOpen(r.Context(), h.cfg, s) {
 		Error(w, http.StatusForbidden, "User signup is currently disabled")
 		return
 	}
 
 	var req struct {
-		FirstName string `json:"firstName"`
-		LastName  string `json:"lastName"`
-		Username  string `json:"username"`
-		Email     string `json:"email"`
+		FirstName string `json:"firstName" max:"255"`
+		LastName  string `json:"lastName" max:"255"`
+		Username  string `json:"username" max:"255"`
+		Email     string `json:"email" max:"255"`
 		Password  string `json:"password"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
@@ -2060,6 +2307,15 @@ func (h *AuthHandler) Signup(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, "Username must be at least 3 characters")
 		return
 	}
+	if usernameHasAt(req.Username) {
+		Error(w, http.StatusBadRequest, usernameAtMessage)
+		return
+	}
+	req.Email = strings.TrimSpace(req.Email)
+	if !validEmail(req.Email) {
+		Error(w, http.StatusBadRequest, emailInvalidMessage)
+		return
+	}
 	if err := ValidatePasswordPolicy(h.resolvedFor(r.Context()), req.Password); err != nil {
 		Error(w, http.StatusBadRequest, err.Error())
 		return
@@ -2071,13 +2327,7 @@ func (h *AuthHandler) Signup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	role := s.DefaultUserRole
-	if role == "" && h.resolved != nil {
-		role = h.resolvedFor(r.Context()).DefaultUserRole
-	}
-	if role == "" {
-		role = "user"
-	}
+	role := signUpRole(r.Context(), h.cfg, s)
 
 	hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), 12)
 	if err != nil {
@@ -2096,12 +2346,21 @@ func (h *AuthHandler) Signup(w http.ResponseWriter, r *http.Request) {
 		LastName:     &req.LastName,
 	}
 	if err := h.users.Create(r.Context(), u); err != nil {
+		if store.IsUserIdentityConflict(err) {
+			Error(w, http.StatusConflict, "Username or email already exists")
+			return
+		}
+		if msg, refused := firstUserRefusal(err); refused {
+			Error(w, http.StatusForbidden, msg)
+			return
+		}
 		Error(w, http.StatusInternalServerError, "Failed to create account")
 		return
 	}
 	AutoSubscribeIfHosted(r.Context(), h.cfg != nil && h.cfg.AdminMode, h.users, h.log, u)
 
-	accessToken, _, err := h.issueSessionTokens(r, u, h.getJwtExpiresInSeconds(r.Context()), 7*24*3600)
+	expiresIn := h.getJwtExpiresInSeconds(r.Context())
+	accessToken, refreshToken, err := h.issueSessionTokens(r, u, expiresIn, 7*24*3600)
 	if err != nil {
 		if h.log != nil {
 			h.log.Error("signup session creation failed", "user_id", u.ID, "error", err)
@@ -2109,6 +2368,7 @@ func (h *AuthHandler) Signup(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "Failed to create session")
 		return
 	}
+	setAuthCookiesWithRemember(w, r, accessToken, refreshToken, expiresIn, false, h.cfg.Env, false, h.authBrowserSessionCookies(r.Context()))
 
 	JSON(w, http.StatusCreated, map[string]interface{}{
 		"message": "Account created successfully",
@@ -2118,12 +2378,16 @@ func (h *AuthHandler) Signup(w http.ResponseWriter, r *http.Request) {
 }
 
 func userToResponse(u *models.User, acceptedVersions []string) map[string]interface{} {
+	uiPrefs := parseUIPreferences(u.UIPreferences)
 	res := map[string]interface{}{
 		"id": u.ID, "username": u.Username, "email": u.Email, "role": u.Role,
 		"is_active": u.IsActive, "theme_preference": strVal(u.ThemePreference, "dark"),
 		"color_theme":              strVal(u.ColorTheme, "cyber_blue"),
+		"ui_style":                 uiStyleFrom(uiPrefs),
+		"reduce_motion":            reduceMotionFrom(uiPrefs),
 		"updated_at":               u.UpdatedAt,
 		"has_password":             u.PasswordHash != nil && *u.PasswordHash != "",
+		"can_set_first_password":   canSetFirstPassword(u),
 		"tfa_enrolment_required":   u.TfaEnrolmentPending(),
 		"password_change_required": u.PasswordChangePending(),
 	}
@@ -2168,11 +2432,16 @@ func strVal(s *string, def string) string {
 	return def
 }
 
-// buildUserResponse returns the user map for API responses, including accepted_release_notes_versions.
+// buildUserResponse returns the signed-in user's own map for API responses, including accepted_release_notes_versions.
 func (h *AuthHandler) buildUserResponse(ctx context.Context, u *models.User) map[string]interface{} {
 	var accepted []string
 	if h.releaseNotesAcceptance != nil {
 		accepted, _ = h.releaseNotesAcceptance.GetAcceptedVersions(ctx, u.ID)
 	}
-	return userToResponse(u, accepted)
+	res := userToResponse(u, accepted)
+	res["show_backup_password_reminder"] = h.showBackupPasswordReminder(ctx, u)
+	if inWorkspace(ctx) {
+		res["workspace"] = true
+	}
+	return res
 }

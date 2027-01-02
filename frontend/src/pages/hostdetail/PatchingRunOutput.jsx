@@ -1,14 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
 import { RefreshCw } from "lucide-react";
+import LoadError from "../../components/LoadError";
 import { patchingAPI } from "../../utils/patchingApi";
-import { runMessageNotice } from "../../utils/patchRun";
+import { noOutputText, runMessageNotice } from "../../utils/patchRun";
 
 const PatchingRunOutput = ({ runId }) => {
-	const {
-		data: run,
-		isLoading,
-		error,
-	} = useQuery({
+	const runQuery = useQuery({
 		queryKey: ["patching-run", runId],
 		queryFn: () => patchingAPI.getRunById(runId),
 		enabled: !!runId,
@@ -20,6 +17,8 @@ const PatchingRunOutput = ({ runId }) => {
 		},
 	});
 
+	const { data: run, isLoading } = runQuery;
+
 	if (isLoading) {
 		return (
 			<div className="flex items-center justify-center h-24 py-4">
@@ -28,10 +27,10 @@ const PatchingRunOutput = ({ runId }) => {
 		);
 	}
 
-	if (error || !run) {
+	if (!run) {
 		return (
-			<div className="py-4 text-sm text-red-600 dark:text-red-400">
-				Failed to load run output
+			<div className="py-4">
+				<LoadError query={runQuery} what="the output of the run" compact />
 			</div>
 		);
 	}
@@ -39,7 +38,7 @@ const PatchingRunOutput = ({ runId }) => {
 	const shellDisplay =
 		run.shell_output != null && run.shell_output !== ""
 			? run.shell_output.replace(/\r\n/g, "\n").replace(/\r/g, "\n")
-			: "(No output yet)";
+			: noOutputText(run);
 
 	const notice = runMessageNotice(run);
 

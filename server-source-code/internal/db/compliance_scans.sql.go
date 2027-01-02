@@ -76,14 +76,34 @@ const createComplianceScan = `-- name: CreateComplianceScan :one
 INSERT INTO compliance_scans (
     id, host_id, profile_id, started_at, completed_at, status,
     total_rules, passed, failed, warnings, skipped, not_applicable,
-    score, error_message, raw_output, created_at, updated_at
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, NOW(), NOW())
+    score, error_message, raw_output, created_at, updated_at, api_credential_id, api_credential_name
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, NOW(), NOW(), $16, $17)
 RETURNING id, host_id, profile_id, started_at, completed_at, status,
           total_rules, passed, failed, warnings, skipped, not_applicable,
           score, error_message, raw_output, created_at, updated_at
 `
 
 type CreateComplianceScanParams struct {
+	ID                string           `json:"id"`
+	HostID            string           `json:"host_id"`
+	ProfileID         string           `json:"profile_id"`
+	StartedAt         pgtype.Timestamp `json:"started_at"`
+	CompletedAt       pgtype.Timestamp `json:"completed_at"`
+	Status            string           `json:"status"`
+	TotalRules        int32            `json:"total_rules"`
+	Passed            int32            `json:"passed"`
+	Failed            int32            `json:"failed"`
+	Warnings          int32            `json:"warnings"`
+	Skipped           int32            `json:"skipped"`
+	NotApplicable     int32            `json:"not_applicable"`
+	Score             *float64         `json:"score"`
+	ErrorMessage      *string          `json:"error_message"`
+	RawOutput         *string          `json:"raw_output"`
+	ApiCredentialID   *string          `json:"api_credential_id"`
+	ApiCredentialName *string          `json:"api_credential_name"`
+}
+
+type CreateComplianceScanRow struct {
 	ID            string           `json:"id"`
 	HostID        string           `json:"host_id"`
 	ProfileID     string           `json:"profile_id"`
@@ -99,9 +119,11 @@ type CreateComplianceScanParams struct {
 	Score         *float64         `json:"score"`
 	ErrorMessage  *string          `json:"error_message"`
 	RawOutput     *string          `json:"raw_output"`
+	CreatedAt     pgtype.Timestamp `json:"created_at"`
+	UpdatedAt     pgtype.Timestamp `json:"updated_at"`
 }
 
-func (q *Queries) CreateComplianceScan(ctx context.Context, arg CreateComplianceScanParams) (ComplianceScan, error) {
+func (q *Queries) CreateComplianceScan(ctx context.Context, arg CreateComplianceScanParams) (CreateComplianceScanRow, error) {
 	row := q.db.QueryRow(ctx, createComplianceScan,
 		arg.ID,
 		arg.HostID,
@@ -118,8 +140,10 @@ func (q *Queries) CreateComplianceScan(ctx context.Context, arg CreateCompliance
 		arg.Score,
 		arg.ErrorMessage,
 		arg.RawOutput,
+		arg.ApiCredentialID,
+		arg.ApiCredentialName,
 	)
-	var i ComplianceScan
+	var i CreateComplianceScanRow
 	err := row.Scan(
 		&i.ID,
 		&i.HostID,
@@ -142,6 +166,64 @@ func (q *Queries) CreateComplianceScan(ctx context.Context, arg CreateCompliance
 	return i, err
 }
 
+const createRunningComplianceScan = `-- name: CreateRunningComplianceScan :exec
+INSERT INTO compliance_scans (id, host_id, profile_id, started_at, status, updated_at, api_credential_id, api_credential_name)
+VALUES ($1, $2, $3, clock_timestamp() AT TIME ZONE 'UTC', 'running', NOW(), $4, $5)
+`
+
+type CreateRunningComplianceScanParams struct {
+	ID                string  `json:"id"`
+	HostID            string  `json:"host_id"`
+	ProfileID         string  `json:"profile_id"`
+	ApiCredentialID   *string `json:"api_credential_id"`
+	ApiCredentialName *string `json:"api_credential_name"`
+}
+
+func (q *Queries) CreateRunningComplianceScan(ctx context.Context, arg CreateRunningComplianceScanParams) error {
+	_, err := q.db.Exec(ctx, createRunningComplianceScan,
+		arg.ID,
+		arg.HostID,
+		arg.ProfileID,
+		arg.ApiCredentialID,
+		arg.ApiCredentialName,
+	)
+	return err
+}
+
+const databaseClock = `-- name: DatabaseClock :one
+SELECT (clock_timestamp() AT TIME ZONE 'UTC')::TIMESTAMP
+`
+
+func (q *Queries) DatabaseClock(ctx context.Context) (pgtype.Timestamp, error) {
+	row := q.db.QueryRow(ctx, databaseClock)
+	var column_1 pgtype.Timestamp
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const deleteComplianceQueuedScan = `-- name: DeleteComplianceQueuedScan :exec
+DELETE FROM compliance_queued_scans WHERE host_id = $1
+`
+
+func (q *Queries) DeleteComplianceQueuedScan(ctx context.Context, hostID string) error {
+	_, err := q.db.Exec(ctx, deleteComplianceQueuedScan, hostID)
+	return err
+}
+
+const deleteComplianceQueuedScanIfUnchanged = `-- name: DeleteComplianceQueuedScanIfUnchanged :exec
+DELETE FROM compliance_queued_scans WHERE host_id = $1 AND queued_at = $2
+`
+
+type DeleteComplianceQueuedScanIfUnchangedParams struct {
+	HostID   string           `json:"host_id"`
+	QueuedAt pgtype.Timestamp `json:"queued_at"`
+}
+
+func (q *Queries) DeleteComplianceQueuedScanIfUnchanged(ctx context.Context, arg DeleteComplianceQueuedScanIfUnchangedParams) error {
+	_, err := q.db.Exec(ctx, deleteComplianceQueuedScanIfUnchanged, arg.HostID, arg.QueuedAt)
+	return err
+}
+
 const deletePreviousFinishedScansByHostAndProfile = `-- name: DeletePreviousFinishedScansByHostAndProfile :exec
 DELETE FROM compliance_scans
 WHERE host_id = $1 AND profile_id = $2 AND status IN ('completed', 'failed')
@@ -157,13 +239,66 @@ func (q *Queries) DeletePreviousFinishedScansByHostAndProfile(ctx context.Contex
 	return err
 }
 
-const deleteRunningComplianceScansByHost = `-- name: DeleteRunningComplianceScansByHost :exec
-DELETE FROM compliance_scans
-WHERE host_id = $1 AND status = 'running'
+const deleteRunningComplianceScans = `-- name: DeleteRunningComplianceScans :exec
+DELETE FROM compliance_scans WHERE id = ANY($1::TEXT[]) AND status = 'running'
 `
 
-func (q *Queries) DeleteRunningComplianceScansByHost(ctx context.Context, hostID string) error {
-	_, err := q.db.Exec(ctx, deleteRunningComplianceScansByHost, hostID)
+func (q *Queries) DeleteRunningComplianceScans(ctx context.Context, ids []string) error {
+	_, err := q.db.Exec(ctx, deleteRunningComplianceScans, ids)
+	return err
+}
+
+const deleteRunningComplianceScansOfHost = `-- name: DeleteRunningComplianceScansOfHost :exec
+DELETE FROM compliance_scans WHERE host_id = $1 AND status = 'running'
+`
+
+func (q *Queries) DeleteRunningComplianceScansOfHost(ctx context.Context, hostID string) error {
+	_, err := q.db.Exec(ctx, deleteRunningComplianceScansOfHost, hostID)
+	return err
+}
+
+const deleteUnsentComplianceScans = `-- name: DeleteUnsentComplianceScans :exec
+DELETE FROM compliance_scans
+WHERE id = ANY($1::TEXT[]) AND (status = 'running' OR (status = 'failed' AND error_message = $2::TEXT))
+`
+
+type DeleteUnsentComplianceScansParams struct {
+	Ids  []string `json:"ids"`
+	Lost string   `json:"lost"`
+}
+
+func (q *Queries) DeleteUnsentComplianceScans(ctx context.Context, arg DeleteUnsentComplianceScansParams) error {
+	_, err := q.db.Exec(ctx, deleteUnsentComplianceScans, arg.Ids, arg.Lost)
+	return err
+}
+
+const failStalledComplianceScansOfHost = `-- name: FailStalledComplianceScansOfHost :execrows
+UPDATE compliance_scans
+SET status = 'failed', completed_at = NOW(), error_message = $1
+WHERE host_id = $2 AND (status = 'running' OR (completed_at IS NULL AND status != 'failed')) AND started_at < $3
+`
+
+type FailStalledComplianceScansOfHostParams struct {
+	ErrorMessage *string          `json:"error_message"`
+	HostID       string           `json:"host_id"`
+	Before       pgtype.Timestamp `json:"before"`
+}
+
+func (q *Queries) FailStalledComplianceScansOfHost(ctx context.Context, arg FailStalledComplianceScansOfHostParams) (int64, error) {
+	result, err := q.db.Exec(ctx, failStalledComplianceScansOfHost, arg.ErrorMessage, arg.HostID, arg.Before)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const forgetCredentialOfRunningScans = `-- name: ForgetCredentialOfRunningScans :exec
+UPDATE compliance_scans SET api_credential_id = NULL, api_credential_name = NULL
+WHERE host_id = $1 AND status = 'running' AND api_credential_id IS NOT NULL
+`
+
+func (q *Queries) ForgetCredentialOfRunningScans(ctx context.Context, hostID string) error {
+	_, err := q.db.Exec(ctx, forgetCredentialOfRunningScans, hostID)
 	return err
 }
 
@@ -339,7 +474,7 @@ func (q *Queries) GetLatestCompletedScans(ctx context.Context) ([]GetLatestCompl
 const getLatestCompletedScansByHostAllTypes = `-- name: GetLatestCompletedScansByHostAllTypes :many
 SELECT DISTINCT ON (cp.type)
        cs.id, cs.host_id, cs.profile_id, cs.completed_at, cs.passed, cs.failed,
-       cs.warnings, cs.skipped, cs.not_applicable, cs.score, cs.total_rules,
+       cs.warnings, cs.skipped, cs.not_applicable, cs.score, cs.total_rules, cs.api_credential_id, cs.api_credential_name,
        cp.name as profile_name, cp.type as profile_type
 FROM compliance_scans cs
 JOIN compliance_profiles cp ON cp.id = cs.profile_id
@@ -348,19 +483,21 @@ ORDER BY cp.type, cs.completed_at DESC
 `
 
 type GetLatestCompletedScansByHostAllTypesRow struct {
-	ID            string           `json:"id"`
-	HostID        string           `json:"host_id"`
-	ProfileID     string           `json:"profile_id"`
-	CompletedAt   pgtype.Timestamp `json:"completed_at"`
-	Passed        int32            `json:"passed"`
-	Failed        int32            `json:"failed"`
-	Warnings      int32            `json:"warnings"`
-	Skipped       int32            `json:"skipped"`
-	NotApplicable int32            `json:"not_applicable"`
-	Score         *float64         `json:"score"`
-	TotalRules    int32            `json:"total_rules"`
-	ProfileName   string           `json:"profile_name"`
-	ProfileType   string           `json:"profile_type"`
+	ID                string           `json:"id"`
+	HostID            string           `json:"host_id"`
+	ProfileID         string           `json:"profile_id"`
+	CompletedAt       pgtype.Timestamp `json:"completed_at"`
+	Passed            int32            `json:"passed"`
+	Failed            int32            `json:"failed"`
+	Warnings          int32            `json:"warnings"`
+	Skipped           int32            `json:"skipped"`
+	NotApplicable     int32            `json:"not_applicable"`
+	Score             *float64         `json:"score"`
+	TotalRules        int32            `json:"total_rules"`
+	ApiCredentialID   *string          `json:"api_credential_id"`
+	ApiCredentialName *string          `json:"api_credential_name"`
+	ProfileName       string           `json:"profile_name"`
+	ProfileType       string           `json:"profile_type"`
 }
 
 func (q *Queries) GetLatestCompletedScansByHostAllTypes(ctx context.Context, hostID string) ([]GetLatestCompletedScansByHostAllTypesRow, error) {
@@ -384,6 +521,8 @@ func (q *Queries) GetLatestCompletedScansByHostAllTypes(ctx context.Context, hos
 			&i.NotApplicable,
 			&i.Score,
 			&i.TotalRules,
+			&i.ApiCredentialID,
+			&i.ApiCredentialName,
 			&i.ProfileName,
 			&i.ProfileType,
 		); err != nil {
@@ -465,7 +604,7 @@ func (q *Queries) GetLatestCompletedScansByProfile(ctx context.Context, profileI
 const getLatestComplianceScanByHost = `-- name: GetLatestComplianceScanByHost :one
 SELECT cs.id, cs.host_id, cs.profile_id, cs.started_at, cs.completed_at, cs.status,
        cs.total_rules, cs.passed, cs.failed, cs.warnings, cs.skipped, cs.not_applicable,
-       cs.score, cs.error_message, cs.raw_output, cs.created_at, cs.updated_at,
+       cs.score, cs.error_message, cs.raw_output, cs.created_at, cs.updated_at, cs.api_credential_id, cs.api_credential_name,
        cp.name as profile_name, cp.type as profile_type
 FROM compliance_scans cs
 JOIN compliance_profiles cp ON cp.id = cs.profile_id
@@ -475,25 +614,27 @@ LIMIT 1
 `
 
 type GetLatestComplianceScanByHostRow struct {
-	ID            string           `json:"id"`
-	HostID        string           `json:"host_id"`
-	ProfileID     string           `json:"profile_id"`
-	StartedAt     pgtype.Timestamp `json:"started_at"`
-	CompletedAt   pgtype.Timestamp `json:"completed_at"`
-	Status        string           `json:"status"`
-	TotalRules    int32            `json:"total_rules"`
-	Passed        int32            `json:"passed"`
-	Failed        int32            `json:"failed"`
-	Warnings      int32            `json:"warnings"`
-	Skipped       int32            `json:"skipped"`
-	NotApplicable int32            `json:"not_applicable"`
-	Score         *float64         `json:"score"`
-	ErrorMessage  *string          `json:"error_message"`
-	RawOutput     *string          `json:"raw_output"`
-	CreatedAt     pgtype.Timestamp `json:"created_at"`
-	UpdatedAt     pgtype.Timestamp `json:"updated_at"`
-	ProfileName   string           `json:"profile_name"`
-	ProfileType   string           `json:"profile_type"`
+	ID                string           `json:"id"`
+	HostID            string           `json:"host_id"`
+	ProfileID         string           `json:"profile_id"`
+	StartedAt         pgtype.Timestamp `json:"started_at"`
+	CompletedAt       pgtype.Timestamp `json:"completed_at"`
+	Status            string           `json:"status"`
+	TotalRules        int32            `json:"total_rules"`
+	Passed            int32            `json:"passed"`
+	Failed            int32            `json:"failed"`
+	Warnings          int32            `json:"warnings"`
+	Skipped           int32            `json:"skipped"`
+	NotApplicable     int32            `json:"not_applicable"`
+	Score             *float64         `json:"score"`
+	ErrorMessage      *string          `json:"error_message"`
+	RawOutput         *string          `json:"raw_output"`
+	CreatedAt         pgtype.Timestamp `json:"created_at"`
+	UpdatedAt         pgtype.Timestamp `json:"updated_at"`
+	ApiCredentialID   *string          `json:"api_credential_id"`
+	ApiCredentialName *string          `json:"api_credential_name"`
+	ProfileName       string           `json:"profile_name"`
+	ProfileType       string           `json:"profile_type"`
 }
 
 func (q *Queries) GetLatestComplianceScanByHost(ctx context.Context, hostID string) (GetLatestComplianceScanByHostRow, error) {
@@ -517,6 +658,8 @@ func (q *Queries) GetLatestComplianceScanByHost(ctx context.Context, hostID stri
 		&i.RawOutput,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ApiCredentialID,
+		&i.ApiCredentialName,
 		&i.ProfileName,
 		&i.ProfileType,
 	)
@@ -526,7 +669,7 @@ func (q *Queries) GetLatestComplianceScanByHost(ctx context.Context, hostID stri
 const getLatestComplianceScanByHostAndType = `-- name: GetLatestComplianceScanByHostAndType :one
 SELECT cs.id, cs.host_id, cs.profile_id, cs.started_at, cs.completed_at, cs.status,
        cs.total_rules, cs.passed, cs.failed, cs.warnings, cs.skipped, cs.not_applicable,
-       cs.score, cs.error_message, cs.raw_output, cs.created_at, cs.updated_at,
+       cs.score, cs.error_message, cs.raw_output, cs.created_at, cs.updated_at, cs.api_credential_id, cs.api_credential_name,
        cp.name as profile_name, cp.type as profile_type
 FROM compliance_scans cs
 JOIN compliance_profiles cp ON cp.id = cs.profile_id
@@ -541,25 +684,27 @@ type GetLatestComplianceScanByHostAndTypeParams struct {
 }
 
 type GetLatestComplianceScanByHostAndTypeRow struct {
-	ID            string           `json:"id"`
-	HostID        string           `json:"host_id"`
-	ProfileID     string           `json:"profile_id"`
-	StartedAt     pgtype.Timestamp `json:"started_at"`
-	CompletedAt   pgtype.Timestamp `json:"completed_at"`
-	Status        string           `json:"status"`
-	TotalRules    int32            `json:"total_rules"`
-	Passed        int32            `json:"passed"`
-	Failed        int32            `json:"failed"`
-	Warnings      int32            `json:"warnings"`
-	Skipped       int32            `json:"skipped"`
-	NotApplicable int32            `json:"not_applicable"`
-	Score         *float64         `json:"score"`
-	ErrorMessage  *string          `json:"error_message"`
-	RawOutput     *string          `json:"raw_output"`
-	CreatedAt     pgtype.Timestamp `json:"created_at"`
-	UpdatedAt     pgtype.Timestamp `json:"updated_at"`
-	ProfileName   string           `json:"profile_name"`
-	ProfileType   string           `json:"profile_type"`
+	ID                string           `json:"id"`
+	HostID            string           `json:"host_id"`
+	ProfileID         string           `json:"profile_id"`
+	StartedAt         pgtype.Timestamp `json:"started_at"`
+	CompletedAt       pgtype.Timestamp `json:"completed_at"`
+	Status            string           `json:"status"`
+	TotalRules        int32            `json:"total_rules"`
+	Passed            int32            `json:"passed"`
+	Failed            int32            `json:"failed"`
+	Warnings          int32            `json:"warnings"`
+	Skipped           int32            `json:"skipped"`
+	NotApplicable     int32            `json:"not_applicable"`
+	Score             *float64         `json:"score"`
+	ErrorMessage      *string          `json:"error_message"`
+	RawOutput         *string          `json:"raw_output"`
+	CreatedAt         pgtype.Timestamp `json:"created_at"`
+	UpdatedAt         pgtype.Timestamp `json:"updated_at"`
+	ApiCredentialID   *string          `json:"api_credential_id"`
+	ApiCredentialName *string          `json:"api_credential_name"`
+	ProfileName       string           `json:"profile_name"`
+	ProfileType       string           `json:"profile_type"`
 }
 
 func (q *Queries) GetLatestComplianceScanByHostAndType(ctx context.Context, arg GetLatestComplianceScanByHostAndTypeParams) (GetLatestComplianceScanByHostAndTypeRow, error) {
@@ -583,6 +728,8 @@ func (q *Queries) GetLatestComplianceScanByHostAndType(ctx context.Context, arg 
 		&i.RawOutput,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ApiCredentialID,
+		&i.ApiCredentialName,
 		&i.ProfileName,
 		&i.ProfileType,
 	)
@@ -687,8 +834,71 @@ func (q *Queries) GetRemediationProfileNameByHost(ctx context.Context, arg GetRe
 	return name, err
 }
 
+const hostHasGivenUpComplianceScan = `-- name: HostHasGivenUpComplianceScan :one
+SELECT EXISTS (SELECT 1 FROM compliance_scans WHERE host_id = $1 AND completed_at >= $2
+    AND (status = 'cancelled' OR (status = 'failed' AND error_message = ANY($3::TEXT[]))))
+`
+
+type HostHasGivenUpComplianceScanParams struct {
+	HostID   string           `json:"host_id"`
+	Since    pgtype.Timestamp `json:"since"`
+	Messages []string         `json:"messages"`
+}
+
+func (q *Queries) HostHasGivenUpComplianceScan(ctx context.Context, arg HostHasGivenUpComplianceScanParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hostHasGivenUpComplianceScan, arg.HostID, arg.Since, arg.Messages)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const hostHasRunningComplianceScan = `-- name: HostHasRunningComplianceScan :one
+SELECT EXISTS (SELECT 1 FROM compliance_scans
+    WHERE host_id = $1 AND (status = 'running' OR (completed_at IS NULL AND status != 'failed')))
+`
+
+func (q *Queries) HostHasRunningComplianceScan(ctx context.Context, hostID string) (bool, error) {
+	row := q.db.QueryRow(ctx, hostHasRunningComplianceScan, hostID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const insertComplianceQueuedScanIfAbsent = `-- name: InsertComplianceQueuedScanIfAbsent :exec
+INSERT INTO compliance_queued_scans (host_id, profile_type, queued_at)
+VALUES ($1, $2, $3)
+ON CONFLICT (host_id) DO NOTHING
+`
+
+type InsertComplianceQueuedScanIfAbsentParams struct {
+	HostID      string           `json:"host_id"`
+	ProfileType string           `json:"profile_type"`
+	QueuedAt    pgtype.Timestamp `json:"queued_at"`
+}
+
+func (q *Queries) InsertComplianceQueuedScanIfAbsent(ctx context.Context, arg InsertComplianceQueuedScanIfAbsentParams) error {
+	_, err := q.db.Exec(ctx, insertComplianceQueuedScanIfAbsent, arg.HostID, arg.ProfileType, arg.QueuedAt)
+	return err
+}
+
+const keepSentComplianceScans = `-- name: KeepSentComplianceScans :exec
+UPDATE compliance_scans SET status = 'running', started_at = (statement_timestamp() - make_interval(secs => $1::FLOAT8)) AT TIME ZONE 'UTC', completed_at = NULL, error_message = NULL
+WHERE id = ANY($2::TEXT[]) AND (status = 'running' OR (status = 'failed' AND error_message = $3::TEXT))
+`
+
+type KeepSentComplianceScansParams struct {
+	SentSecondsAgo float64  `json:"sent_seconds_ago"`
+	Ids            []string `json:"ids"`
+	Lost           string   `json:"lost"`
+}
+
+func (q *Queries) KeepSentComplianceScans(ctx context.Context, arg KeepSentComplianceScansParams) error {
+	_, err := q.db.Exec(ctx, keepSentComplianceScans, arg.SentSecondsAgo, arg.Ids, arg.Lost)
+	return err
+}
+
 const listActiveComplianceScans = `-- name: ListActiveComplianceScans :many
-SELECT cs.id, cs.host_id, cs.profile_id, cs.started_at, cs.status,
+SELECT cs.id, cs.host_id, cs.profile_id, cs.started_at, cs.status, cs.api_credential_id, cs.api_credential_name,
        h.hostname, h.friendly_name, h.api_id,
        cp.name as profile_name, cp.type as profile_type
 FROM compliance_scans cs
@@ -699,16 +909,18 @@ ORDER BY cs.started_at DESC
 `
 
 type ListActiveComplianceScansRow struct {
-	ID           string           `json:"id"`
-	HostID       string           `json:"host_id"`
-	ProfileID    string           `json:"profile_id"`
-	StartedAt    pgtype.Timestamp `json:"started_at"`
-	Status       string           `json:"status"`
-	Hostname     *string          `json:"hostname"`
-	FriendlyName string           `json:"friendly_name"`
-	ApiID        string           `json:"api_id"`
-	ProfileName  string           `json:"profile_name"`
-	ProfileType  string           `json:"profile_type"`
+	ID                string           `json:"id"`
+	HostID            string           `json:"host_id"`
+	ProfileID         string           `json:"profile_id"`
+	StartedAt         pgtype.Timestamp `json:"started_at"`
+	Status            string           `json:"status"`
+	ApiCredentialID   *string          `json:"api_credential_id"`
+	ApiCredentialName *string          `json:"api_credential_name"`
+	Hostname          *string          `json:"hostname"`
+	FriendlyName      string           `json:"friendly_name"`
+	ApiID             string           `json:"api_id"`
+	ProfileName       string           `json:"profile_name"`
+	ProfileType       string           `json:"profile_type"`
 }
 
 func (q *Queries) ListActiveComplianceScans(ctx context.Context) ([]ListActiveComplianceScansRow, error) {
@@ -726,6 +938,8 @@ func (q *Queries) ListActiveComplianceScans(ctx context.Context) ([]ListActiveCo
 			&i.ProfileID,
 			&i.StartedAt,
 			&i.Status,
+			&i.ApiCredentialID,
+			&i.ApiCredentialName,
 			&i.Hostname,
 			&i.FriendlyName,
 			&i.ApiID,
@@ -742,10 +956,53 @@ func (q *Queries) ListActiveComplianceScans(ctx context.Context) ([]ListActiveCo
 	return items, nil
 }
 
+const listComplianceQueuedScans = `-- name: ListComplianceQueuedScans :many
+SELECT q.host_id, q.profile_type, q.queued_at, h.hostname, h.friendly_name, h.api_id
+FROM compliance_queued_scans q
+JOIN hosts h ON h.id = q.host_id
+ORDER BY q.queued_at DESC
+`
+
+type ListComplianceQueuedScansRow struct {
+	HostID       string           `json:"host_id"`
+	ProfileType  string           `json:"profile_type"`
+	QueuedAt     pgtype.Timestamp `json:"queued_at"`
+	Hostname     *string          `json:"hostname"`
+	FriendlyName string           `json:"friendly_name"`
+	ApiID        string           `json:"api_id"`
+}
+
+func (q *Queries) ListComplianceQueuedScans(ctx context.Context) ([]ListComplianceQueuedScansRow, error) {
+	rows, err := q.db.Query(ctx, listComplianceQueuedScans)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListComplianceQueuedScansRow
+	for rows.Next() {
+		var i ListComplianceQueuedScansRow
+		if err := rows.Scan(
+			&i.HostID,
+			&i.ProfileType,
+			&i.QueuedAt,
+			&i.Hostname,
+			&i.FriendlyName,
+			&i.ApiID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listComplianceScansByHost = `-- name: ListComplianceScansByHost :many
 SELECT cs.id, cs.host_id, cs.profile_id, cs.started_at, cs.completed_at, cs.status,
        cs.total_rules, cs.passed, cs.failed, cs.warnings, cs.skipped, cs.not_applicable,
-       cs.score, cs.error_message, cs.created_at, cs.updated_at,
+       cs.score, cs.error_message, cs.created_at, cs.updated_at, cs.api_credential_id, cs.api_credential_name,
        cp.name as profile_name, cp.type as profile_type
 FROM compliance_scans cs
 JOIN compliance_profiles cp ON cp.id = cs.profile_id
@@ -761,24 +1018,26 @@ type ListComplianceScansByHostParams struct {
 }
 
 type ListComplianceScansByHostRow struct {
-	ID            string           `json:"id"`
-	HostID        string           `json:"host_id"`
-	ProfileID     string           `json:"profile_id"`
-	StartedAt     pgtype.Timestamp `json:"started_at"`
-	CompletedAt   pgtype.Timestamp `json:"completed_at"`
-	Status        string           `json:"status"`
-	TotalRules    int32            `json:"total_rules"`
-	Passed        int32            `json:"passed"`
-	Failed        int32            `json:"failed"`
-	Warnings      int32            `json:"warnings"`
-	Skipped       int32            `json:"skipped"`
-	NotApplicable int32            `json:"not_applicable"`
-	Score         *float64         `json:"score"`
-	ErrorMessage  *string          `json:"error_message"`
-	CreatedAt     pgtype.Timestamp `json:"created_at"`
-	UpdatedAt     pgtype.Timestamp `json:"updated_at"`
-	ProfileName   string           `json:"profile_name"`
-	ProfileType   string           `json:"profile_type"`
+	ID                string           `json:"id"`
+	HostID            string           `json:"host_id"`
+	ProfileID         string           `json:"profile_id"`
+	StartedAt         pgtype.Timestamp `json:"started_at"`
+	CompletedAt       pgtype.Timestamp `json:"completed_at"`
+	Status            string           `json:"status"`
+	TotalRules        int32            `json:"total_rules"`
+	Passed            int32            `json:"passed"`
+	Failed            int32            `json:"failed"`
+	Warnings          int32            `json:"warnings"`
+	Skipped           int32            `json:"skipped"`
+	NotApplicable     int32            `json:"not_applicable"`
+	Score             *float64         `json:"score"`
+	ErrorMessage      *string          `json:"error_message"`
+	CreatedAt         pgtype.Timestamp `json:"created_at"`
+	UpdatedAt         pgtype.Timestamp `json:"updated_at"`
+	ApiCredentialID   *string          `json:"api_credential_id"`
+	ApiCredentialName *string          `json:"api_credential_name"`
+	ProfileName       string           `json:"profile_name"`
+	ProfileType       string           `json:"profile_type"`
 }
 
 func (q *Queries) ListComplianceScansByHost(ctx context.Context, arg ListComplianceScansByHostParams) ([]ListComplianceScansByHostRow, error) {
@@ -807,6 +1066,8 @@ func (q *Queries) ListComplianceScansByHost(ctx context.Context, arg ListComplia
 			&i.ErrorMessage,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.ApiCredentialID,
+			&i.ApiCredentialName,
 			&i.ProfileName,
 			&i.ProfileType,
 		); err != nil {
@@ -823,7 +1084,7 @@ func (q *Queries) ListComplianceScansByHost(ctx context.Context, arg ListComplia
 const listComplianceScansHistory = `-- name: ListComplianceScansHistory :many
 SELECT cs.id, cs.host_id, cs.status, cs.started_at, cs.completed_at,
        cs.total_rules, cs.passed, cs.failed, cs.warnings, cs.skipped, cs.not_applicable,
-       cs.score, cs.error_message,
+       cs.score, cs.error_message, cs.api_credential_id, cs.api_credential_name,
        h.hostname, h.friendly_name,
        cp.name as profile_name, cp.type as profile_type
 FROM compliance_scans cs
@@ -847,23 +1108,25 @@ type ListComplianceScansHistoryParams struct {
 }
 
 type ListComplianceScansHistoryRow struct {
-	ID            string           `json:"id"`
-	HostID        string           `json:"host_id"`
-	Status        string           `json:"status"`
-	StartedAt     pgtype.Timestamp `json:"started_at"`
-	CompletedAt   pgtype.Timestamp `json:"completed_at"`
-	TotalRules    int32            `json:"total_rules"`
-	Passed        int32            `json:"passed"`
-	Failed        int32            `json:"failed"`
-	Warnings      int32            `json:"warnings"`
-	Skipped       int32            `json:"skipped"`
-	NotApplicable int32            `json:"not_applicable"`
-	Score         *float64         `json:"score"`
-	ErrorMessage  *string          `json:"error_message"`
-	Hostname      *string          `json:"hostname"`
-	FriendlyName  string           `json:"friendly_name"`
-	ProfileName   string           `json:"profile_name"`
-	ProfileType   string           `json:"profile_type"`
+	ID                string           `json:"id"`
+	HostID            string           `json:"host_id"`
+	Status            string           `json:"status"`
+	StartedAt         pgtype.Timestamp `json:"started_at"`
+	CompletedAt       pgtype.Timestamp `json:"completed_at"`
+	TotalRules        int32            `json:"total_rules"`
+	Passed            int32            `json:"passed"`
+	Failed            int32            `json:"failed"`
+	Warnings          int32            `json:"warnings"`
+	Skipped           int32            `json:"skipped"`
+	NotApplicable     int32            `json:"not_applicable"`
+	Score             *float64         `json:"score"`
+	ErrorMessage      *string          `json:"error_message"`
+	ApiCredentialID   *string          `json:"api_credential_id"`
+	ApiCredentialName *string          `json:"api_credential_name"`
+	Hostname          *string          `json:"hostname"`
+	FriendlyName      string           `json:"friendly_name"`
+	ProfileName       string           `json:"profile_name"`
+	ProfileType       string           `json:"profile_type"`
 }
 
 func (q *Queries) ListComplianceScansHistory(ctx context.Context, arg ListComplianceScansHistoryParams) ([]ListComplianceScansHistoryRow, error) {
@@ -896,10 +1159,54 @@ func (q *Queries) ListComplianceScansHistory(ctx context.Context, arg ListCompli
 			&i.NotApplicable,
 			&i.Score,
 			&i.ErrorMessage,
+			&i.ApiCredentialID,
+			&i.ApiCredentialName,
 			&i.Hostname,
 			&i.FriendlyName,
 			&i.ProfileName,
 			&i.ProfileType,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRunningComplianceScansOfHost = `-- name: ListRunningComplianceScansOfHost :many
+SELECT cs.id, cs.started_at, cp.type AS profile_type, cs.api_credential_id, cs.api_credential_name
+FROM compliance_scans cs JOIN compliance_profiles cp ON cp.id = cs.profile_id
+WHERE cs.host_id = $1 AND cs.status = 'running'
+ORDER BY cs.started_at, cs.id
+FOR UPDATE OF cs
+`
+
+type ListRunningComplianceScansOfHostRow struct {
+	ID                string           `json:"id"`
+	StartedAt         pgtype.Timestamp `json:"started_at"`
+	ProfileType       string           `json:"profile_type"`
+	ApiCredentialID   *string          `json:"api_credential_id"`
+	ApiCredentialName *string          `json:"api_credential_name"`
+}
+
+func (q *Queries) ListRunningComplianceScansOfHost(ctx context.Context, hostID string) ([]ListRunningComplianceScansOfHostRow, error) {
+	rows, err := q.db.Query(ctx, listRunningComplianceScansOfHost, hostID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRunningComplianceScansOfHostRow
+	for rows.Next() {
+		var i ListRunningComplianceScansOfHostRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.StartedAt,
+			&i.ProfileType,
+			&i.ApiCredentialID,
+			&i.ApiCredentialName,
 		); err != nil {
 			return nil, err
 		}
@@ -1007,6 +1314,17 @@ func (q *Queries) ListStalledComplianceScansWithDetails(ctx context.Context, sta
 	return items, nil
 }
 
+const tryLockScansOfHost = `-- name: TryLockScansOfHost :one
+SELECT pg_try_advisory_xact_lock(hashtextextended('compliance_scan:' || $1::TEXT, 0))
+`
+
+func (q *Queries) TryLockScansOfHost(ctx context.Context, hostID string) (bool, error) {
+	row := q.db.QueryRow(ctx, tryLockScansOfHost, hostID)
+	var pg_try_advisory_xact_lock bool
+	err := row.Scan(&pg_try_advisory_xact_lock)
+	return pg_try_advisory_xact_lock, err
+}
+
 const updateStalledComplianceScans = `-- name: UpdateStalledComplianceScans :exec
 UPDATE compliance_scans
 SET status = 'failed', completed_at = NOW(), error_message = $2
@@ -1022,4 +1340,24 @@ type UpdateStalledComplianceScansParams struct {
 func (q *Queries) UpdateStalledComplianceScans(ctx context.Context, arg UpdateStalledComplianceScansParams) error {
 	_, err := q.db.Exec(ctx, updateStalledComplianceScans, arg.StartedAt, arg.ErrorMessage)
 	return err
+}
+
+const upsertComplianceQueuedScan = `-- name: UpsertComplianceQueuedScan :one
+INSERT INTO compliance_queued_scans (host_id, profile_type, queued_at)
+VALUES ($1, $2, $3)
+ON CONFLICT (host_id) DO UPDATE SET profile_type = EXCLUDED.profile_type, queued_at = EXCLUDED.queued_at
+RETURNING queued_at
+`
+
+type UpsertComplianceQueuedScanParams struct {
+	HostID      string           `json:"host_id"`
+	ProfileType string           `json:"profile_type"`
+	QueuedAt    pgtype.Timestamp `json:"queued_at"`
+}
+
+func (q *Queries) UpsertComplianceQueuedScan(ctx context.Context, arg UpsertComplianceQueuedScanParams) (pgtype.Timestamp, error) {
+	row := q.db.QueryRow(ctx, upsertComplianceQueuedScan, arg.HostID, arg.ProfileType, arg.QueuedAt)
+	var queued_at pgtype.Timestamp
+	err := row.Scan(&queued_at)
+	return queued_at, err
 }

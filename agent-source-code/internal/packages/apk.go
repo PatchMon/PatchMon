@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"patchmon-agent/internal/logutil"
+	"patchmon-agent/internal/privileged"
 	"patchmon-agent/internal/repositories"
 	"patchmon-agent/pkg/models"
 
@@ -20,6 +21,7 @@ type APKManager struct {
 	logger       *logrus.Logger
 	secdb        *apkSecDB
 	secdbEnabled bool
+	refresher    Refresher
 }
 
 // NewAPKManager creates a new APK package manager
@@ -121,6 +123,14 @@ func (m *APKManager) SetSecDBEnabled(enabled bool) {
 }
 
 func (m *APKManager) refreshIndexes() {
+	if m.refresher != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), networkCollectorTimeout)
+		defer cancel()
+		if err := m.refresher(ctx, "apk"); err != nil {
+			m.logger.WithError(err).Warn("Failed to update package index")
+		}
+		return
+	}
 	select {
 	case apkBusy <- struct{}{}:
 		defer func() { <-apkBusy }()
@@ -128,7 +138,7 @@ func (m *APKManager) refreshIndexes() {
 		m.logger.Debug("Patch run in progress, using the indexes it refreshed")
 		return
 	}
-	updateCmd, cancel := boundedCommand(networkCollectorTimeout, "apk", "update", "-q")
+	updateCmd, cancel := boundedCommand(networkCollectorTimeout, "apk", apkRefreshArgs...)
 	defer cancel()
 	if err := updateCmd.Run(); err != nil {
 		m.logger.WithError(err).Warn("Failed to update package index")
@@ -190,6 +200,7 @@ func (m *APKManager) enrichWithRepoAttribution(packages []models.Package) {
 	for i := range packages {
 		names[i] = packages[i].Name
 	}
+	names = privileged.ValidPackageNames("apk", names)
 
 	pkgIdx := make(map[string][]int, len(packages))
 	for i, p := range packages {
@@ -201,7 +212,7 @@ func (m *APKManager) enrichWithRepoAttribution(packages []models.Package) {
 
 	for start := 0; start < len(names); start += batchSize {
 		end := min(start+batchSize, len(names))
-		args := append([]string{"policy"}, names[start:end]...)
+		args := append([]string{"policy", "--"}, names[start:end]...)
 		// Scoped so each batch releases its context.
 		output, err := func() ([]byte, error) {
 			cmd, cancel := boundedCommand(collectorTimeout, "apk", args...)

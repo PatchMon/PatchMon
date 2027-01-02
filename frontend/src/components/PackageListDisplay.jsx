@@ -2,6 +2,7 @@ import { Package } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { packageDetailPath } from "../utils/packageLinks";
+import { unlistedAffectedCount } from "../utils/patchRun";
 
 const COLLAPSE_THRESHOLD = 2;
 
@@ -106,7 +107,7 @@ export function CompactPackageSummary({ run, className = "" }) {
 				className={`flex items-center gap-1.5 text-sm text-secondary-500 dark:text-secondary-400 min-w-0 max-w-full ${className}`}
 			>
 				<Package className="h-4 w-4 shrink-0" />
-				<span className="truncate">—</span>
+				<span className="truncate">-</span>
 			</span>
 		);
 	}
@@ -157,6 +158,8 @@ export function PackageListDisplay({ run }) {
 		run.packages_affected?.filter((p) => !requestedSet.has(p.toLowerCase())) ||
 		[];
 
+	const extraCount = extraDeps.length + unlistedAffectedCount(run);
+
 	if (requested.length === 0) {
 		return " -";
 	}
@@ -166,7 +169,7 @@ export function PackageListDisplay({ run }) {
 			<PackageNameList packages={requested} packageIds={run.package_ids} />
 			{extraDeps.length > 0 && (
 				<span className="text-xs text-amber-600 dark:text-amber-400 flex items-center gap-1 flex-wrap">
-					(+ {extraDeps.length} dep{extraDeps.length !== 1 ? "s" : ""}:{" "}
+					(+ {extraCount} dep{extraCount !== 1 ? "s" : ""}:{" "}
 					<PackageNameList
 						packages={extraDeps}
 						packageIds={run.package_ids}

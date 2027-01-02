@@ -32,6 +32,44 @@ export const anchorVertically = (rect, desiredHeight) => {
 };
 
 // Keeps a popover of `width` inside the window when its trigger sits close to
-// the right edge.
-export const clampHorizontally = (left, width) =>
-	Math.max(MARGIN, Math.min(left, window.innerWidth - width - MARGIN));
+// the right edge, and right of `minLeft` (see `contentLeftEdge`).
+export const clampHorizontally = (left, width, minLeft = 0) =>
+	Math.max(
+		minLeft + MARGIN,
+		Math.min(left, window.innerWidth - width - MARGIN),
+	);
+
+// The left edge of the page content holding `el`, which the fixed desktop
+// sidebar covers up to.
+export const contentLeftEdge = (el) =>
+	el?.closest("main")?.getBoundingClientRect().left ?? 0;
+
+const WINDOW_MARGIN = 8;
+const TRIGGER_GAP = 8;
+
+const within = (at, size, room) =>
+	Math.max(WINDOW_MARGIN, Math.min(at, room - WINDOW_MARGIN - size));
+
+// Above or below the trigger where it fits, and never outside the window.
+export const placeInWindow = (
+	trigger,
+	{ width, height },
+	side = "top",
+	view = { width: window.innerWidth, height: window.innerHeight },
+) => {
+	const above = trigger.top - TRIGGER_GAP - height;
+	const below = trigger.bottom + TRIGGER_GAP;
+	const fitsAbove = above >= WINDOW_MARGIN;
+	const fitsBelow = below + height <= view.height - WINDOW_MARGIN;
+	const top = (side === "bottom" ? fitsBelow || !fitsAbove : !fitsAbove)
+		? below
+		: above;
+	return {
+		top: within(top, height, view.height),
+		left: within(
+			trigger.left + trigger.width / 2 - width / 2,
+			width,
+			view.width,
+		),
+	};
+};

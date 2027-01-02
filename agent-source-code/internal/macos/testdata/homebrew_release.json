@@ -1,0 +1,10 @@
+{
+	"tag_name": "7.0.9",
+	"assets": [
+		{
+			"name": "Homebrew.pkg",
+			"size": 149711309,
+			"browser_download_url": "https://github.com/Homebrew/brew/releases/download/7.0.9/Homebrew.pkg"
+		}
+	]
+}

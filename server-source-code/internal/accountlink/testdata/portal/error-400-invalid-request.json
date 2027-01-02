@@ -1,0 +1,7 @@
+{
+	"error": "invalid_request",
+	"error_description": "grant_type and refresh_token are required.",
+	"reason": null,
+	"fields": null,
+	"retry_after": null
+}

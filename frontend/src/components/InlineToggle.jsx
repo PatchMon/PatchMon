@@ -1,4 +1,5 @@
 import { useState } from "react";
+import Toggle from "./ui/Toggle";
 
 const InlineToggle = ({
 	value,
@@ -7,6 +8,8 @@ const InlineToggle = ({
 	disabled = false,
 	trueLabel = "Yes",
 	falseLabel = "No",
+	ariaLabel = "Toggle",
+	showLabel = true,
 }) => {
 	const [isLoading, setIsLoading] = useState(false);
 	const [error, setError] = useState("");
@@ -31,11 +34,6 @@ const InlineToggle = ({
 		}
 	};
 
-	const handleToggle = () => {
-		if (disabled || isLoading) return;
-		handleSave(!value);
-	};
-
 	const displayValue = (
 		<span
 			className={`text-sm font-medium ${
@@ -50,25 +48,15 @@ const InlineToggle = ({
 
 	return (
 		<div className={`flex items-center gap-2 group ${className}`}>
-			{displayValue}
+			{showLabel && displayValue}
 			{!disabled && (
-				<button
-					type="button"
-					onClick={handleToggle}
-					disabled={isLoading}
-					className={`relative inline-flex h-5 w-9 items-center rounded-md transition-colors focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed ${
-						value
-							? "bg-primary-600 dark:bg-primary-500"
-							: "bg-secondary-200 dark:bg-secondary-600"
-					}`}
-					title={`Toggle ${value ? "off" : "on"}`}
-				>
-					<span
-						className={`inline-block h-3 w-3 transform rounded-md bg-white transition-transform ${
-							value ? "translate-x-5" : "translate-x-1"
-						}`}
-					/>
-				</button>
+				<Toggle
+					size="sm"
+					checked={Boolean(value)}
+					onChange={(next) => handleSave(next)}
+					loading={isLoading}
+					ariaLabel={ariaLabel}
+				/>
 			)}
 			{error && (
 				<span className="text-xs text-red-600 dark:text-red-400">{error}</span>

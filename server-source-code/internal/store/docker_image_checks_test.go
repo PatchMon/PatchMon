@@ -475,11 +475,14 @@ func TestDockerOrphanImagesHiddenFromListsAndCounts(t *testing.T) {
 		}
 	}
 
-	results, err := p.d.Queries.GlobalSearch(p.ctx, repo)
+	results, err := NewSearchStore(p.d).GlobalSearch(p.ctx, repo, SearchMaxPerCategory, SearchScope{Docker: true}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, r := range results {
+	if got := results.Totals["docker_image"]; got != int64(len(results.Results)) {
+		t.Fatalf("global search counted the orphan image: total %d, %d results", got, len(results.Results))
+	}
+	for _, r := range results.Results {
 		if r.ID == orphanID {
 			t.Fatal("global search returned the orphan image")
 		}

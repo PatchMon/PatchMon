@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store/storetest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 )
 
@@ -76,7 +78,7 @@ func newSSOFallbackFixture(t *testing.T, maxAttempts int) *ssoFallbackFixture {
 				t.Fatal(err)
 			}
 			codes := "[]"
-			if err := f.h.users.UpdateTfaEnabled(ctx, u.ID, &codes); err != nil {
+			if err := f.h.users.UpdateTfaEnabledRevoking(ctx, u.ID, &codes, store.AccessRevocation{}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -165,6 +167,9 @@ func TestSSOFallbackSuperadminSignsInThroughTFA(t *testing.T) {
 		t.Fatalf("password step: got %d %s, want a two-factor challenge and no session", rec.Code, rec.Body.String())
 	}
 
+	if strings.Contains(f.logs.String(), "login succeeded") || strings.Contains(f.logs.String(), fallbackUsedLog) {
+		t.Fatalf("a sign-in was recorded before the second factor:\n%s", f.logs)
+	}
 	rec = f.verifyTfa(t, step1.Ticket, true)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"token"`) {
 		t.Fatalf("two-factor step: got %d %s, want a session", rec.Code, rec.Body.String())
@@ -180,13 +185,44 @@ func TestSSOFallbackSuperadminSignsInThroughTFA(t *testing.T) {
 	}
 }
 
+func TestARefusedSessionIsNotRecordedAsASignIn(t *testing.T) {
+	for name, sql := range map[string]string{
+		"password reset":       `UPDATE users SET password_hash = 'x' WHERE id = $1`,
+		"no longer superadmin": `UPDATE users SET role = 'admin' WHERE id = $1`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			f := newSSOFallbackFixture(t, 1000)
+			u, err := f.h.users.GetByUsernameOrEmail(ctx, f.superTFA)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.db.Exec(ctx, sql, u.ID); err != nil {
+				t.Fatal(err)
+			}
+			rec := httptest.NewRecorder()
+			f.h.completeLogin(rec, httptest.NewRequest(http.MethodPost, "/api/v1/auth/verify-tfa", nil), u, false, "discovery returned HTTP 503", "")
+			if rec.Code != http.StatusUnauthorized || len(rec.Result().Cookies()) != 0 {
+				t.Errorf("%d %s", rec.Code, rec.Body)
+			}
+			logs := f.logs.String()
+			if strings.Contains(logs, "login succeeded") || strings.Contains(logs, fallbackUsedLog) || !strings.Contains(logs, "sign_in_changed") {
+				t.Errorf("logs:\n%s", logs)
+			}
+			if rows := f.auditRows(t, f.superTFA); len(rows) != 0 {
+				t.Errorf("audited: %v", rows)
+			}
+		})
+	}
+}
+
 func TestSSOFallbackTFAStepRefusesTicketsForOtherRoles(t *testing.T) {
 	f := newSSOFallbackFixture(t, 1000)
 	u, err := f.h.users.GetByUsernameOrEmail(context.Background(), f.userTFA)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ticket, err := f.h.pendingLogin.Create(context.Background(), u.ID)
+	ticket, err := f.h.pendingLogin.Create(context.Background(), u)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +243,7 @@ func TestSSOFallbackIgnoresDeviceTrust(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.h.trustedDevices.Create(ctx, store.CreateTrustedDeviceParams{UserID: u.ID, TokenHash: hash, DeviceID: "d1", ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+	if _, err := storetest.TrustedDevice(ctx, f.db, u.ID, hash); err != nil {
 		t.Fatal(err)
 	}
 
@@ -308,20 +344,25 @@ func TestSSOFallbackLoginRaisesEvent(t *testing.T) {
 	}
 }
 
+// fillSlots takes every free slot of s for host and returns a func that gives them back.
+func fillSlots(s *eventSlots, host string) func() {
+	n := 0
+	for s.acquire(host) {
+		n++
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			for i := 0; i < n; i++ {
+				s.release(host)
+			}
+		})
+	}
+}
+
 func TestEmitEventAsyncDropsWhenFull(t *testing.T) {
 	f := newSSOFallbackFixture(t, 1000)
-	for i := 0; i < cap(pendingAuthEvents); i++ {
-		pendingAuthEvents <- struct{}{}
-	}
-	drained := false
-	drain := func() {
-		if !drained {
-			for i := 0; i < cap(pendingAuthEvents); i++ {
-				<-pendingAuthEvents
-			}
-			drained = true
-		}
-	}
+	drain := fillSlots(pendingAuthEvents, "")
 	t.Cleanup(drain)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", nil)
@@ -341,24 +382,17 @@ func TestEmitEventAsyncDropsWhenFull(t *testing.T) {
 		t.Fatalf("got %q once slots were free", ev.Type)
 	}
 	deadline := time.Now().Add(5 * time.Second)
-	for len(pendingAuthEvents) != 0 && time.Now().Before(deadline) {
+	for pendingAuthEvents.pending("") != 0 && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
-	if n := len(pendingAuthEvents); n != 0 {
+	if n := pendingAuthEvents.pending(""); n != 0 {
 		t.Fatalf("%d event slots were never released", n)
 	}
 }
 
 func TestSSOFallbackEventsSurviveAFullEventPool(t *testing.T) {
 	f := newSSOFallbackFixture(t, 1000)
-	for i := 0; i < cap(pendingAuthEvents); i++ {
-		pendingAuthEvents <- struct{}{}
-	}
-	t.Cleanup(func() {
-		for i := 0; i < cap(pendingAuthEvents); i++ {
-			<-pendingAuthEvents
-		}
-	})
+	t.Cleanup(fillSlots(pendingAuthEvents, ""))
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", nil)
 	for _, typ := range []string{"sso_fallback_login", "sso_fallback_refused"} {
@@ -369,6 +403,66 @@ func TestSSOFallbackEventsSurviveAFullEventPool(t *testing.T) {
 	}
 	if strings.Contains(f.logs.String(), "notification event dropped") {
 		t.Fatalf("a fallback event was dropped:\n%s", f.logs.String())
+	}
+}
+
+func TestEventSlotsAreSharedOutPerContext(t *testing.T) {
+	f := newSSOFallbackFixture(t, 1000)
+	hang := make(chan struct{})
+	var stuck sync.WaitGroup
+	f.h.emitEvent = func(_ context.Context, _ *database.DB, host string, ev notifications.Event) {
+		if host == "stuck.example.com" {
+			defer stuck.Done()
+			<-hang
+			return
+		}
+		f.events <- ev
+	}
+	t.Cleanup(func() { close(hang); stuck.Wait() })
+	from := func(host string) *http.Request {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", nil)
+		return req.WithContext(hostctx.WithEntry(req.Context(), &hostctx.Entry{ID: host, Host: host}))
+	}
+	types := []string{"user_login_failed", "sso_fallback_login", auditEventOidcRoleSyncRefused}
+	for _, typ := range types {
+		for i := 0; i < 2000; i++ {
+			stuck.Add(1)
+			before := strings.Count(f.logs.String(), "notification event dropped")
+			f.h.emitEventAsync(from("stuck.example.com"), notifications.Event{Type: typ})
+			if strings.Count(f.logs.String(), "notification event dropped") > before {
+				stuck.Done()
+				break
+			}
+		}
+	}
+	for _, typ := range types {
+		f.h.emitEventAsync(from("healthy.example.com"), notifications.Event{Type: typ})
+		if ev := f.nextEvent(t); ev.Type != typ {
+			t.Fatalf("got %q while another context's webhook hung, want %q", ev.Type, typ)
+		}
+	}
+}
+
+func TestEventSlotsCeiling(t *testing.T) {
+	t.Parallel()
+	s := newEventSlots(2, 3)
+	for i, want := range []bool{true, true, false} {
+		if got := s.acquire("a"); got != want {
+			t.Fatalf("acquire %d for one context: %v, want %v", i+1, got, want)
+		}
+	}
+	if !s.acquire("b") || s.acquire("c") {
+		t.Fatal("process-wide ceiling of 3 not applied")
+	}
+	s.release("a")
+	if !s.acquire("c") {
+		t.Fatal("released slot not reusable")
+	}
+	s.release("a")
+	s.release("b")
+	s.release("c")
+	if s.n != 0 || len(s.used) != 0 {
+		t.Fatalf("slots leaked: n=%d used=%v", s.n, s.used)
 	}
 }
 

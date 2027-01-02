@@ -5,7 +5,7 @@ import "time"
 // Host matches hosts table.
 type Host struct {
 	ID                           string     `db:"id"`
-	MachineID                    *string    `db:"machine_id"`
+	MachineID                    *string    `db:"machine_id" json:"-"`
 	FriendlyName                 string     `db:"friendly_name"`
 	IP                           *string    `db:"ip"`
 	OSType                       string     `db:"os_type"`
@@ -37,6 +37,8 @@ type Host struct {
 	Notes                        *string    `db:"notes"`
 	NeedsReboot                  *bool      `db:"needs_reboot"`
 	RebootReason                 *string    `db:"reboot_reason"`
+	InstallWarning               *string    `db:"install_warning"`
+	LicenseRefusedPlatform       *string    `db:"license_refused_platform"`
 	DockerEnabled                bool       `db:"docker_enabled"`
 	ComplianceEnabled            bool       `db:"compliance_enabled"`
 	ComplianceOnDemandOnly       bool       `db:"compliance_on_demand_only"`
@@ -50,22 +52,29 @@ type Host struct {
 	PackageManager               *string    `db:"package_manager"`
 	PrimaryInterface             *string    `db:"primary_interface"`
 	AwaitingPostPatchReportRunID *string    `db:"awaiting_post_patch_report_run_id"`
-	PackagesHash                 *string    `db:"packages_hash"`
-	ReposHash                    *string    `db:"repos_hash"`
-	InterfacesHash               *string    `db:"interfaces_hash"`
-	HostnameHash                 *string    `db:"hostname_hash"`
-	DockerHash                   *string    `db:"docker_hash"`
-	ComplianceHash               *string    `db:"compliance_hash"`
+	PackagesHash                 *string    `db:"packages_hash" json:"-"`
+	ReposHash                    *string    `db:"repos_hash" json:"-"`
+	InterfacesHash               *string    `db:"interfaces_hash" json:"-"`
+	HostnameHash                 *string    `db:"hostname_hash" json:"-"`
+	DockerHash                   *string    `db:"docker_hash" json:"-"`
+	ComplianceHash               *string    `db:"compliance_hash" json:"-"`
 	LastFullReportAt             *time.Time `db:"last_full_report_at"`
 	ConfigVersion                *string    `db:"config_version"`
 	ReportedHostID               *string    `db:"reported_host_id"`
-	EnrolmentTokenID             *string    `db:"enrolment_token_id"`
+	EnrolmentTokenID             *string    `db:"enrolment_token_id" json:"-"`
 	CredentialsReissuedAt        *time.Time `db:"credentials_reissued_at"`
-	IdentityFingerprint          *string    `db:"identity_fingerprint"`
-	IdentityPrevFingerprint      *string    `db:"identity_prev_fingerprint"`
-	IdentityFingerprintChangedAt *time.Time `db:"identity_fingerprint_changed_at"`
-	IdentityConflictAt           *time.Time `db:"identity_conflict_at"`
-	EnrolmentMachineID           *string    `db:"enrolment_machine_id"`
+	IdentityFingerprint          *string    `db:"identity_fingerprint" json:"-"`
+	IdentityPrevFingerprint      *string    `db:"identity_prev_fingerprint" json:"-"`
+	IdentityFingerprintChangedAt *time.Time `db:"identity_fingerprint_changed_at" json:"-"`
+	IdentityConflictAt           *time.Time `db:"identity_conflict_at" json:"-"`
+	EnrolmentMachineID           *string    `db:"enrolment_machine_id" json:"-"`
+	AgentPermissions             JSON       `db:"agent_permissions"`
+	AgentPermissionsUpdatedAt    *time.Time `db:"agent_permissions_updated_at"`
+	ReportRejectedAt             *time.Time `db:"report_rejected_at" json:"-"`
+	ReportRejectedReason         *string    `db:"report_rejected_reason" json:"-"`
+	ReportRejectedMessage        *string    `db:"report_rejected_message" json:"-"`
+	ReadOnlyAt                   *time.Time `db:"read_only_at" json:"-"`
+	ReadOnlyReleasedAt           *time.Time `db:"read_only_released_at" json:"-"`
 }
 
 // HostIDMismatch reports whether the agent last claimed a host_id other than

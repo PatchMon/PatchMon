@@ -2,9 +2,11 @@ package database
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
@@ -24,11 +26,18 @@ type DB struct {
 	pool    *pgxpool.Pool
 	Queries *db.Queries
 	cfg     *config.Config
+
+	mu      sync.Mutex
+	closed  bool
+	derived []func()
 }
+
+// ErrClosed is returned by Derive on a database that has been closed.
+var ErrClosed = errors.New("database is closed")
 
 // NewDB creates a pgx pool and sqlc Queries with retry logic.
 func NewDB(ctx context.Context, cfg *config.Config) (*DB, error) {
-	poolCfg, err := pgxpool.ParseConfig(cfg.DatabaseURL)
+	poolCfg, err := pgxpool.ParseConfig(NormalizeURL(cfg.DatabaseURL))
 	if err != nil {
 		return nil, fmt.Errorf("parse pool config: %w", err)
 	}
@@ -37,6 +46,7 @@ func NewDB(ctx context.Context, cfg *config.Config) (*DB, error) {
 	// Force UTC session time zone so NOW()/CURRENT_TIMESTAMP stored into tz-naive
 	// TIMESTAMP columns are UTC wall-clock, matching pgx's UTC assumption on read.
 	setUTCTimeZone(poolCfg)
+	WithoutJIT(poolCfg)
 	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
 	if err != nil {
 		return nil, fmt.Errorf("create pgx pool: %w", err)
@@ -62,7 +72,7 @@ func NewFromURL(ctx context.Context, databaseURL string, maxConns, minConns int,
 	if databaseURL == "" {
 		return nil, fmt.Errorf("database URL is required")
 	}
-	poolCfg, err := pgxpool.ParseConfig(databaseURL)
+	poolCfg, err := pgxpool.ParseConfig(NormalizeURL(databaseURL))
 	if err != nil {
 		return nil, fmt.Errorf("parse pool config: %w", err)
 	}
@@ -76,7 +86,9 @@ func NewFromURL(ctx context.Context, databaseURL string, maxConns, minConns int,
 	poolCfg.MinConns = safeconv.ClampToInt32(minConns)
 	poolCfg.ConnConfig.ConnectTimeout = time.Duration(cfg.DBConnectTimeout) * time.Second
 	poolCfg.HealthCheckPeriod = 30 * time.Second
+	limitContextConns(poolCfg, cfg)
 	setUTCTimeZone(poolCfg)
+	WithoutJIT(poolCfg)
 	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
 	if err != nil {
 		return nil, fmt.Errorf("create pgx pool: %w", err)
@@ -90,6 +102,28 @@ func NewFromURL(ctx context.Context, databaseURL string, maxConns, minConns int,
 		Queries: db.New(pool),
 		cfg:     cfg,
 	}, nil
+}
+
+// Derive opens a second pool on the same database with its own limits and connection hooks. It does not connect.
+// Closing d closes the new pool too, after calling onClose.
+func (d *DB) Derive(ctx context.Context, configure func(*pgxpool.Config), onClose func()) (*DB, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed {
+		return nil, ErrClosed
+	}
+	poolCfg := d.pool.Config()
+	configure(poolCfg)
+	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
+	if err != nil {
+		return nil, fmt.Errorf("create pgx pool: %w", err)
+	}
+	child := &DB{pool: pool, Queries: db.New(pool), cfg: d.cfg}
+	d.derived = append(d.derived, func() {
+		onClose()
+		child.Close()
+	})
+	return child, nil
 }
 
 // waitForDB retries connection until DB is available.
@@ -119,13 +153,28 @@ func (d *DB) DB(ctx context.Context) *DB {
 	return d
 }
 
+// MaxConns is the pool's connection limit, or 0 when there is no pool.
+func (d *DB) MaxConns() int {
+	if d == nil || d.pool == nil {
+		return 0
+	}
+	return int(d.pool.Config().MaxConns)
+}
+
 // Health checks database and returns nil if healthy.
 func (d *DB) Health(ctx context.Context) error {
 	return d.pool.Ping(ctx)
 }
 
-// Close closes the pool.
+// Close closes the pool and every pool derived from it.
 func (d *DB) Close() {
+	d.mu.Lock()
+	derived := d.derived
+	d.closed, d.derived = true, nil
+	d.mu.Unlock()
+	for _, closeDerived := range derived {
+		closeDerived()
+	}
 	d.pool.Close()
 }
 
@@ -161,6 +210,25 @@ func (d *DB) BeginLong(ctx context.Context) (pgx.Tx, error) {
 		}
 	}
 	return tx, nil
+}
+
+// BeginRepeatableRead runs first (LOCK TABLE, not a query) before any snapshot exists, so the snapshot follows the lock.
+func (d *DB) BeginRepeatableRead(ctx context.Context, statementTimeout time.Duration, first ...string) (pgx.Tx, error) {
+	tx, err := d.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	if err != nil {
+		return nil, err
+	}
+	for _, sql := range append(first, "SET LOCAL statement_timeout = "+strconv.FormatInt(statementTimeout.Milliseconds(), 10)) {
+		if _, err := tx.Exec(ctx, sql); err != nil {
+			_ = tx.Rollback(context.WithoutCancel(ctx))
+			return nil, err
+		}
+	}
+	return tx, nil
+}
+
+func (d *DB) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
+	return d.pool.BeginTx(ctx, opts)
 }
 
 // Raw executes a raw query using the pgx pool (for information_schema, etc).

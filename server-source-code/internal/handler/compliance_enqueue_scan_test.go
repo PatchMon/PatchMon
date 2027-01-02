@@ -70,7 +70,7 @@ func TestExpediteComplianceScanKeepsPayload(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	expediteComplianceScan(inspector, "api", hostID, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	expediteComplianceScan(inspector, hostID, slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	info, err := inspector.GetTaskInfo(queue.QueueCompliance, queue.RunScanTaskID(hostID))
 	if err != nil {
@@ -108,7 +108,7 @@ func TestExpediteScannerInstall(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	expediteScannerInstall(ctx, inspector, statusStore, "api", hostID, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	expediteScannerInstall(ctx, inspector, statusStore, hostID, slog.New(slog.NewTextHandler(io.Discard, nil)))
 
 	got, err := inspector.GetTaskInfo(queue.QueueCompliance, info.ID)
 	if err != nil {

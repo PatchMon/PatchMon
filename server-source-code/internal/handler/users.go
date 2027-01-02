@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/authfail"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
@@ -39,9 +40,19 @@ type UsersHandler struct {
 	cfgResolver          *hostctx.ConfigResolver
 	cfg                  *config.Config
 	trustUnverifiedEmail func(context.Context) bool
+	passwords            *AuthHandler
 	tfaLockout           *store.TfaLockoutStore
 	audit                *store.AuditLogsStore
 	tfaReplay            *store.TfaReplayStore
+	terminals            *TerminalConns
+	outputStreams        *TerminalConns
+	joining              func(context.Context) bool
+}
+
+// WithTerminalConns lets disabling or deleting a user close the SSH terminals they opened.
+func (h *UsersHandler) WithTerminalConns(t *TerminalConns) *UsersHandler {
+	h.terminals = t
+	return h
 }
 
 // WithConfigResolver wires the per-context config resolver.
@@ -102,12 +113,20 @@ func (h *UsersHandler) List(w http.ResponseWriter, r *http.Request) {
 	perm, _ := h.permissions.GetByRole(r.Context(), callerRole)
 	canManage := perm != nil && perm.CanManageUsers
 
+	var confirmable func(*models.User) bool
+	if canManage && h.joining != nil && h.joining(r.Context()) {
+		confirmable = h.emailConfirmable(r, callerRole)
+	}
+
 	// Build response without password_hash
 	data := make([]map[string]interface{}, len(users))
 	for i, u := range users {
 		data[i] = userToAdminResponse(&u)
 		if !canManage {
 			delete(data[i], "tfa_enabled")
+		}
+		if confirmable != nil && confirmable(&u) {
+			data[i]["email_confirmable"] = true
 		}
 	}
 
@@ -139,32 +158,19 @@ func (h *UsersHandler) ListForAssignment(w http.ResponseWriter, r *http.Request)
 // Create creates a new user.
 func (h *UsersHandler) Create(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Username  string  `json:"username"`
-		Email     string  `json:"email"`
+		Username  string  `json:"username" max:"255"`
+		Email     string  `json:"email" max:"255"`
 		Password  string  `json:"password"`
-		FirstName *string `json:"first_name"`
-		LastName  *string `json:"last_name"`
-		Role      string  `json:"role"`
+		FirstName *string `json:"first_name" max:"255"`
+		LastName  *string `json:"last_name" max:"255"`
+		Role      string  `json:"role" max:"255"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
-	req.Password = strings.TrimSpace(req.Password)
-	if len(req.Username) < 3 {
-		Error(w, http.StatusBadRequest, "Username must be at least 3 characters")
-		return
-	}
-	if req.Email == "" {
-		Error(w, http.StatusBadRequest, "Valid email is required")
-		return
-	}
-	if req.Password == "" {
-		Error(w, http.StatusBadRequest, "Password is required")
-		return
-	}
-	if err := ValidatePasswordPolicy(h.resolvedFor(r.Context()), req.Password); err != nil {
-		Error(w, http.StatusBadRequest, err.Error())
+	if msg := h.NewUserProblem(r.Context(), req.Username, &req.Email, &req.Password); msg != "" {
+		Error(w, http.StatusBadRequest, msg)
 		return
 	}
 
@@ -223,7 +229,19 @@ func (h *UsersHandler) Create(w http.ResponseWriter, r *http.Request) {
 		FirstName:    req.FirstName,
 		LastName:     req.LastName,
 	}
-	if err := h.users.Create(r.Context(), u); err != nil {
+	callerID, _ := r.Context().Value(middleware.UserIDKey).(string)
+	if err := h.users.CreateByAdmin(r.Context(), u, callerExpect(r, callerRole, callerStillGrants)); err != nil {
+		if writeAdminActRefusal(w, err) != "" {
+			return
+		}
+		if errors.Is(err, store.ErrRoleGone) {
+			Error(w, http.StatusConflict, "The role "+role+" no longer exists; choose another role and try again")
+			return
+		}
+		if store.IsUserIdentityConflict(err) {
+			Error(w, http.StatusConflict, "Username or email already exists")
+			return
+		}
 		Error(w, http.StatusInternalServerError, "Failed to create user")
 		return
 	}
@@ -232,7 +250,6 @@ func (h *UsersHandler) Create(w http.ResponseWriter, r *http.Request) {
 	// Emit user_created event
 	if h.notify != nil {
 		if d := h.db.DB(r.Context()); d != nil {
-			callerID, _ := r.Context().Value(middleware.UserIDKey).(string)
 			h.notify.EmitEvent(r.Context(), d, hostctx.TenantHostKey(r.Context()), notifications.Event{
 				Type:          "user_created",
 				Severity:      "informational",
@@ -271,11 +288,11 @@ func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Username  *string `json:"username"`
-		Email     *string `json:"email"`
-		FirstName *string `json:"first_name"`
-		LastName  *string `json:"last_name"`
-		Role      *string `json:"role"`
+		Username  *string `json:"username" max:"255"`
+		Email     *string `json:"email" max:"255"`
+		FirstName *string `json:"first_name" max:"255"`
+		LastName  *string `json:"last_name" max:"255"`
+		Role      *string `json:"role" max:"255"`
 		IsActive  *bool   `json:"is_active"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
@@ -297,23 +314,22 @@ func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Build update
-	u := *existing
-	if req.Username != nil {
-		u.Username = *req.Username
+	if req.Username != nil && !sameUsername(*req.Username, existing.Username) && usernameHasAt(*req.Username) {
+		Error(w, http.StatusBadRequest, usernameAtMessage)
+		return
 	}
-	if req.Email != nil {
-		u.Email = *req.Email
+	if req.Email != nil && emailChangeInvalid(*req.Email, existing.Email) {
+		Error(w, http.StatusBadRequest, emailInvalidMessage)
+		return
 	}
-	if req.FirstName != nil {
-		u.FirstName = req.FirstName
-	}
-	if req.LastName != nil {
-		u.LastName = req.LastName
-	}
+	ch := store.AdminUserChanges{Username: req.Username, Email: req.Email, FirstName: req.FirstName, LastName: req.LastName}
 	if req.Role != nil {
 		trimmed := strings.TrimSpace(*req.Role)
 		req.Role = &trimmed
+		if existing.Role == models.RoleMSPClient && trimmed != existing.Role {
+			Error(w, http.StatusConflict, "This is a client user. Change their role or client on the Users page")
+			return
+		}
 		currentUserID, _ := r.Context().Value(middleware.UserIDKey).(string)
 		// The token's role can be stale right after a demotion.
 		assignerRole := ""
@@ -334,7 +350,7 @@ func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 			Error(w, http.StatusForbidden, "Cannot change the role of a user whose role is equal to or above yours")
 			return
 		}
-		u.Role = *req.Role
+		ch.Role = req.Role
 	}
 	if req.IsActive != nil {
 		currentUserID, _ := r.Context().Value(middleware.UserIDKey).(string)
@@ -342,12 +358,12 @@ func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 			Error(w, http.StatusBadRequest, "Cannot deactivate your own account")
 			return
 		}
-		u.IsActive = *req.IsActive
+		ch.IsActive = req.IsActive
 	}
 
 	// Check duplicates
-	username := u.Username
-	email := u.Email
+	username := existing.Username
+	email := existing.Email
 	if req.Username != nil {
 		username = *req.Username
 	}
@@ -360,12 +376,23 @@ func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.users.UpdateKeepingAdmin(r.Context(), &u); err != nil {
+	before, after, err := h.users.ApplyAdminEdit(r.Context(), userID,
+		store.AdminEditExpect{Role: existing.Role, IsActive: existing.IsActive},
+		callerExpect(r, callerRole, callerStillCovers), ch)
+	if err != nil {
 		switch {
+		case errors.Is(err, store.ErrUserChanged):
+			Error(w, http.StatusConflict, "User was changed by someone else; reload and try again")
+		case errors.Is(err, store.ErrCallerChanged):
+			Error(w, http.StatusConflict, "Your role or account status has changed since you signed in; sign in again and retry")
+		case errors.Is(err, store.ErrUsernameOrEmailTaken):
+			Error(w, http.StatusConflict, "Username or email already exists")
 		case errors.Is(err, store.ErrLastSuperadmin):
 			Error(w, http.StatusBadRequest, "Cannot deactivate or demote the last active superadmin")
 		case errors.Is(err, store.ErrLastAdmin):
 			Error(w, http.StatusBadRequest, "Cannot deactivate or demote the last active admin")
+		case errors.Is(err, store.ErrLastWayIn):
+			Error(w, http.StatusConflict, msgKeepWayIn)
 		case errors.Is(err, pgx.ErrNoRows):
 			Error(w, http.StatusNotFound, "User not found")
 		default:
@@ -375,7 +402,7 @@ func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Emit user_role_changed event when role actually changed.
-	roleChanged := req.Role != nil && *req.Role != existing.Role
+	roleChanged := before.Role != after.Role
 	if roleChanged {
 		if h.notify != nil {
 			if d := h.db.DB(r.Context()); d != nil {
@@ -384,14 +411,14 @@ func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 					Type:          "user_role_changed",
 					Severity:      "warning",
 					Title:         "User Role Changed",
-					Message:       "User " + u.Username + " role changed from " + existing.Role + " to " + *req.Role + ".",
+					Message:       "User " + after.Username + " role changed from " + before.Role + " to " + after.Role + ".",
 					ReferenceType: "user",
-					ReferenceID:   u.ID,
+					ReferenceID:   after.ID,
 					Metadata: map[string]interface{}{
-						"user_id":    u.ID,
-						"username":   u.Username,
-						"old_role":   existing.Role,
-						"new_role":   *req.Role,
+						"user_id":    after.ID,
+						"username":   after.Username,
+						"old_role":   before.Role,
+						"new_role":   after.Role,
 						"changed_by": changedBy,
 					},
 				})
@@ -399,25 +426,18 @@ func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Revoke all sessions when role changes or account is deactivated,
-	// so the old JWT privileges are immediately invalidated.
-	// Deactivation also revokes MFA trust so that re-activation can't bypass MFA
-	// using a trust row that predates the deactivation window.
-	deactivated := req.IsActive != nil && !*req.IsActive && existing.IsActive
-	if roleChanged || deactivated {
-		if err := h.sessions.RevokeAllForUser(r.Context(), userID, ""); err != nil && h.log != nil {
-			h.log.Error("failed to revoke sessions after user update", "user_id", userID, "error", err)
+	if before.IsActive && !after.IsActive {
+		if err := h.users.ClearOidcRelinkAllowance(r.Context(), userID); err != nil && h.log != nil {
+			h.log.Error("failed to clear the SSO relink allowance after deactivation", "user_id", userID, "error", err)
 		}
 	}
-	if deactivated && h.trustedDevices != nil {
-		if err := h.trustedDevices.RevokeAllForUser(r.Context(), userID); err != nil && h.log != nil {
-			h.log.Error("failed to revoke trusted devices after deactivation", "user_id", userID, "error", err)
-		}
+	if roleChanged || (before.IsActive && !after.IsActive) {
+		h.CloseLiveConnections(r, userID)
 	}
 
 	JSON(w, http.StatusOK, map[string]interface{}{
 		"message": "User updated successfully",
-		"user":    userToAdminResponse(&u),
+		"user":    userToAdminResponse(after),
 	})
 }
 
@@ -451,12 +471,20 @@ func (h *UsersHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if err := h.users.DeleteKeepingAdmin(r.Context(), userID); err != nil {
+	if err := h.users.DeleteKeepingAdmin(r.Context(), userID,
+		store.AdminEditExpect{Role: existing.Role, IsActive: existing.IsActive},
+		callerExpect(r, callerRole, callerStillCovers)); err != nil {
 		switch {
+		case errors.Is(err, store.ErrUserChanged):
+			Error(w, http.StatusConflict, "User was changed by someone else; reload and try again")
+		case errors.Is(err, store.ErrCallerChanged):
+			Error(w, http.StatusConflict, "Your role or account status has changed since you signed in; sign in again and retry")
 		case errors.Is(err, store.ErrLastSuperadmin):
 			Error(w, http.StatusBadRequest, "Cannot delete the last superadmin user")
 		case errors.Is(err, store.ErrLastAdmin):
 			Error(w, http.StatusBadRequest, "Cannot delete the last admin user")
+		case errors.Is(err, store.ErrLastWayIn):
+			Error(w, http.StatusConflict, msgKeepWayIn)
 		case errors.Is(err, pgx.ErrNoRows):
 			Error(w, http.StatusNotFound, "User not found")
 		default:
@@ -464,6 +492,8 @@ func (h *UsersHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+
+	h.CloseLiveConnections(r, userID)
 
 	JSON(w, http.StatusOK, map[string]string{"message": "User deleted successfully"})
 }
@@ -506,10 +536,26 @@ func (h *UsersHandler) UnlinkOidc(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, "Cannot unlink a superadmin while SSO trusts unverified email addresses. Turn off Trust unverified email (OIDC_TRUST_UNVERIFIED_EMAIL) first")
 		return
 	}
-	if err := h.users.ClearOidcLink(r.Context(), userID); err != nil {
+	revoke := store.AccessRevocation{Sessions: true, TrustedDevices: true, MCP: mcpRevocation(r, "oidc_unlinked"),
+		By: adminAct(r, callerRole, existing, callerStillOutranks, func(now *models.User) bool { return strVal(now.OidcSub, "") == strVal(existing.OidcSub, "") })}
+	relinkUntil, err := h.users.ClearOidcLinkRevoking(r.Context(), userID, revoke)
+	if reason := writeAdminActRefusal(w, err); reason != "" {
+		h.recordUnlinkAudit(r, callerID, existing.ID, false, map[string]any{"reason": reason})
+		return
+	}
+	if errors.Is(err, store.ErrLastWayIn) {
+		h.recordUnlinkAudit(r, callerID, existing.ID, false, map[string]any{"reason": "last_way_in"})
+		Error(w, http.StatusConflict, msgKeepWayIn)
+		return
+	}
+	if err != nil {
+		if h.log != nil {
+			h.log.Error("oidc unlink failed", "user_id", userID, "error", err)
+		}
 		Error(w, http.StatusInternalServerError, "Failed to unlink SSO identity")
 		return
 	}
+	h.CloseLiveConnections(r, userID)
 
 	if h.log != nil {
 		h.log.Warn("oidc identity unlinked by admin",
@@ -517,10 +563,11 @@ func (h *UsersHandler) UnlinkOidc(w http.ResponseWriter, r *http.Request) {
 			"previous_sub", strVal(existing.OidcSub, ""), "previous_provider", strVal(existing.OidcProvider, ""))
 	}
 	h.recordUnlinkAudit(r, callerID, existing.ID, true, map[string]any{
-		"previous_sub":      strVal(existing.OidcSub, ""),
-		"previous_provider": strVal(existing.OidcProvider, ""),
+		"previous_sub":         strVal(existing.OidcSub, ""),
+		"previous_provider":    strVal(existing.OidcProvider, ""),
+		"relink_allowed_until": relinkUntil.UTC().Format(time.RFC3339),
 	})
-	JSON(w, http.StatusOK, map[string]interface{}{"message": "SSO identity unlinked"})
+	JSON(w, http.StatusOK, map[string]interface{}{"message": "SSO identity unlinked", "relink_allowed_until": relinkUntil.UTC().Format(time.RFC3339)})
 }
 
 func (h *UsersHandler) recordUnlinkAudit(r *http.Request, actorID, targetID string, success bool, metadata map[string]any) {
@@ -539,13 +586,17 @@ func (h *UsersHandler) oidcTrustUnverifiedEmail(ctx context.Context) bool {
 	if h.cfg == nil || h.settings == nil {
 		return false
 	}
-	resolved, _ := config.ResolveOidcConfig(ctx, h.cfg, h.settings.GetFirst)
+	resolved, _ := config.ResolveOidcConfig(ctx, ContextConfig(ctx, h.cfg), h.settings.GetFirst)
 	return resolved.TrustUnverifiedEmail
 }
 
 // ResetPassword resets a user's password.
 func (h *UsersHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 	userID := chi.URLParam(r, "userId")
+	if actorID, _ := r.Context().Value(middleware.UserIDKey).(string); actorID == userID {
+		Error(w, http.StatusBadRequest, "Use My Profile to set or change your own password")
+		return
+	}
 	var req struct {
 		NewPassword string `json:"newPassword"`
 	}
@@ -560,6 +611,10 @@ func (h *UsersHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 	}
 
 	existing, err := h.users.GetByID(r.Context(), userID)
+	if authfail.Outage(err) {
+		authfail.WriteUnavailable(w, "password reset: target", err, "user_id", userID)
+		return
+	}
 	if err != nil || existing == nil {
 		Error(w, http.StatusNotFound, "User not found")
 		return
@@ -571,20 +626,35 @@ func (h *UsersHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 
 	// Prevent resetting the password of users with a higher-privilege role.
 	callerRole, _ := r.Context().Value(middleware.UserRoleKey).(string)
-	if !roleCovers(r.Context(), h.permissions, callerRole, existing.Role) {
+	covers, err := roleCoverage(r.Context(), h.permissions, callerRole, existing.Role)
+	if err != nil {
+		authfail.WriteUnavailable(w, "password reset: role permissions", err, "role", callerRole)
+		return
+	}
+	if !covers {
 		Error(w, http.StatusForbidden, "Cannot reset password for a user with a higher-privilege role")
 		return
 	}
 	if existing.Role == "superadmin" && callerRole != "superadmin" {
 		perm, permErr := h.permissions.GetByRole(r.Context(), callerRole)
+		if authfail.Outage(permErr) {
+			authfail.WriteUnavailable(w, "password reset: role permissions", permErr, "role", callerRole)
+			return
+		}
 		if permErr != nil || perm == nil || !perm.CanManageSuperusers {
 			Error(w, http.StatusForbidden, "You do not have permission to reset superadmin passwords")
 			return
 		}
 	}
+	stillAllowed := callerStillCovers
 	if existing.TfaEnrolmentRequired || existing.PasswordChangeRequired {
+		stillAllowed = callerStillOutranks
 		callerID, _ := r.Context().Value(middleware.UserIDKey).(string)
 		caller, err := h.users.GetByID(r.Context(), callerID)
+		if authfail.Outage(err) {
+			authfail.WriteUnavailable(w, "password reset: caller", err, "user_id", callerID)
+			return
+		}
 		if err != nil || caller == nil || !h.canResetTfaOf(r.Context(), caller, existing) {
 			Error(w, http.StatusForbidden, "This user is part-way through a two-factor reset. Only a superadmin or a user with a higher role can reset their password now.")
 			return
@@ -602,22 +672,22 @@ func (h *UsersHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.users.UpdatePassword(r.Context(), userID, string(hash)); err != nil {
+	revoke := store.AccessRevocation{Sessions: true, TrustedDevices: true, AccountLink: true, MCP: mcpRevocation(r, "password_reset"),
+		By: adminAct(r, callerRole, existing, stillAllowed, func(now *models.User) bool {
+			return now.TfaEnrolmentRequired == existing.TfaEnrolmentRequired && now.PasswordChangeRequired == existing.PasswordChangeRequired
+		})}
+	if err := h.users.UpdatePasswordRevoking(r.Context(), userID, string(hash), revoke); err != nil {
+		if writeAdminActRefusal(w, err) != "" {
+			return
+		}
+		if h.log != nil {
+			h.log.Error("password reset failed", "user_id", userID, "error", err)
+		}
 		Error(w, http.StatusInternalServerError, "Failed to reset password")
 		return
 	}
-
-	// Revoke all sessions and trusted devices for the target user after password
-	// reset. An admin reset is the canonical post-compromise action; leaving
-	// either surface alive would let an attacker retain access despite the reset.
-	if err := h.sessions.RevokeAllForUser(r.Context(), userID, ""); err != nil && h.log != nil {
-		h.log.Error("failed to revoke sessions after password reset", "user_id", userID, "error", err)
-	}
-	if h.trustedDevices != nil {
-		if err := h.trustedDevices.RevokeAllForUser(r.Context(), userID); err != nil && h.log != nil {
-			h.log.Error("failed to revoke trusted devices after password reset", "user_id", userID, "error", err)
-		}
-	}
+	h.passwords.clearOwnPasswordCount(r.Context(), userID)
+	h.CloseLiveConnections(r, userID)
 
 	JSON(w, http.StatusOK, map[string]interface{}{
 		"message": "Password reset successfully",
@@ -642,8 +712,41 @@ func userToAdminResponse(u *models.User) map[string]interface{} {
 	}
 	res["avatar_url"] = u.AvatarURL
 	res["oidc_linked"] = u.OidcSub != nil || u.OidcProvider != nil
+	res["discord_linked"] = u.DiscordID != nil
+	res["portal_linked"] = u.PortalSubject != nil
+	if u.PortalRelinkUntil != nil {
+		res["portal_relink_allowed_until"] = u.PortalRelinkUntil.UTC().Format(time.RFC3339)
+	}
+	if u.OidcRelinkUntil != nil {
+		res["oidc_relink_allowed_until"] = u.OidcRelinkUntil.UTC().Format(time.RFC3339)
+	}
 	if u.OidcProvider != nil {
 		res["oidc_provider"] = *u.OidcProvider
 	}
 	return res
+}
+
+// CreatedTokens lists the active API and enrolment tokens a user created, so disabling them can warn first.
+func (h *UsersHandler) CreatedTokens(w http.ResponseWriter, r *http.Request) {
+	userID := chi.URLParam(r, "userId")
+	target, err := h.users.GetByID(r.Context(), userID)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && target == nil) {
+		Error(w, http.StatusNotFound, "User not found")
+		return
+	}
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "Failed to load user")
+		return
+	}
+	callerRole, _ := r.Context().Value(middleware.UserRoleKey).(string)
+	if !roleCovers(r.Context(), h.permissions, callerRole, target.Role) {
+		Error(w, http.StatusForbidden, "Cannot view the tokens of a user with a higher-privilege role")
+		return
+	}
+	tokens, err := h.users.ActiveTokensCreatedBy(r.Context(), userID)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "Failed to list the user's tokens")
+		return
+	}
+	JSON(w, http.StatusOK, map[string]any{"tokens": tokens})
 }

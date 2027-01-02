@@ -27,7 +27,12 @@ echo "[DEBUG] Script Version: $SCRIPT_VERSION ($(date +%Y-%m-%d\ %H:%M:%S))"
 PATCHMON_URL="${PATCHMON_URL:-https://patchmon.example.com}"
 AUTO_ENROLLMENT_KEY="${AUTO_ENROLLMENT_KEY:-}"
 AUTO_ENROLLMENT_SECRET="${AUTO_ENROLLMENT_SECRET:-}"
+# pct exec hands its environment to the container.
+export -n AUTO_ENROLLMENT_KEY AUTO_ENROLLMENT_SECRET
 CURL_FLAGS="${CURL_FLAGS:--s}"
+# Forwarded into each container's installer; anything but 1 means the default
+run_as_root=0
+[ "${PATCHMON_RUN_AS_ROOT:-0}" = "1" ] && run_as_root=1
 DRY_RUN="${DRY_RUN:-false}"
 HOST_PREFIX="${HOST_PREFIX:-}"
 FORCE_INSTALL="${FORCE_INSTALL:-false}"
@@ -133,7 +138,34 @@ declare -A dpkg_error_containers
 
 # Track all failed containers for summary
 declare -A failed_containers
+
+# Containers whose agent service is disabled
+declare -A switched_off_containers
 info "Statistics initialized"
+
+# Headers go to curl as a config file on stdin, so keys never show in ps. Not -H @-: curl before 7.55 (RHEL 7) sends that text as is.
+curl_headers() {
+    while [ $# -gt 1 ]; do
+        printf 'header = "%s: %s"\n' "$1" "$(printf '%s' "$2" | sed 's/[\\"]/\\&/g')"
+        shift 2
+    done
+}
+
+# Usage: run_agent_install VMID API_ID API_KEY URL. Runs in the container's sh, which is busybox ash on Alpine.
+# The script is saved before it runs because piping it would take the installer's stdin.
+run_agent_install() {
+    curl_headers X-API-ID "$2" X-API-KEY "$3" | timeout 300 pct exec "$1" -- sh -c '
+        export CURL_FLAGS="$1"
+        export PATCHMON_RUN_AS_ROOT="$2"
+        cd /
+        dir=$(mktemp -d /tmp/patchmon.XXXXXX) || exit 1
+        trap '\''rm -rf "$dir"'\'' EXIT
+        trap "exit 1" HUP INT TERM
+        rc=0
+        curl $CURL_FLAGS -K - -o "$dir/install.sh" "$3" && sh "$dir/install.sh" </dev/null || rc=$?
+        exit $rc
+    ' _ "$CURL_FLAGS" "$run_as_root" "$4" 2>&1
+}
 
 # Must stay stable across reruns: the server dedupes enrolments on machine_id and name
 derive_machine_id() {
@@ -149,35 +181,119 @@ derive_machine_id() {
 }
 
 # Run inside containers through pct exec, so keep these POSIX sh; the node re-checks their output
-patchmon_identity() {
+patchmon_identity() (
     _pi_dir="${1:-/etc/patchmon}"
+    _pi_me=$(id -u)
+    _pi_os=$(uname -s 2>/dev/null) || _pi_os=""
+    _pi_priv=""
+    _pi_strict=""
+    _pi_ls=$(ls -ldn -- "$_pi_dir" 2>/dev/null) || _pi_ls=""
+    case $(printf '%s\n' "$_pi_ls" | awk 'NR == 1 { print $3, $1 }') in
+        "$_pi_me "d????-??-?*) _pi_strict=1 ;;
+        "$_pi_me "d????????[tT]*) ;;
+        *) _pi_dir="" ;;
+    esac
+    if [ -n "$_pi_dir" ]; then
+        for _pi_old in "$_pi_dir"/.identity.* "$_pi_dir"/.stub.*; do
+            _pi_o=$(ls -ldn -- "$_pi_old" 2>/dev/null) || continue
+            case $(printf '%s\n' "$_pi_o" | awk 'NR == 1 { print $3, $1 }') in
+                "$_pi_me "drwx------*) ;;
+                *) continue ;;
+            esac
+            _pu_live=""
+            _pu_pid=${_pi_old##*/}
+            _pu_pid=${_pu_pid#.*.}
+            _pu_pid=${_pu_pid%%.*}
+            case $_pu_pid in
+                ""|*[!0-9]*) ;;
+                *)
+                    if [ "$_pu_pid" != "$$" ] && kill -0 "$_pu_pid" 2>/dev/null; then
+                        _pu_live=1
+                        _pu_now=$(date +%s 2>/dev/null) || _pu_now=""
+                        case $_pu_now in
+                            ""|*[!0-9]*) ;;
+                            *)
+                                _pu_since=$((_pu_now - 300))
+                                _pu_ticks=$(sed 's/.*) //' "/proc/$_pu_pid/stat" 2>/dev/null | awk '{ print $20 }') || _pu_ticks=""
+                                _pu_up=$(awk '{ print int($1) }' /proc/uptime 2>/dev/null) || _pu_up=""
+                                _pu_hz=$(getconf CLK_TCK 2>/dev/null) || _pu_hz=100
+                                case "$_pu_ticks:$_pu_up:$_pu_hz" in
+                                    *[!0-9:]*|:*|*::*|*:) ;;
+                                    *)
+                                        _pu_start=$((_pu_now - _pu_up + _pu_ticks / _pu_hz - 2))
+                                        if [ "$_pu_start" -gt "$_pu_since" ]; then _pu_since=$_pu_start; fi
+                                        ;;
+                                esac
+                                _pu_stamp=$(TZ=UTC0 date -d "@$_pu_since" +%Y%m%d%H%M.%S 2>/dev/null || TZ=UTC0 date -r "$_pu_since" +%Y%m%d%H%M.%S 2>/dev/null) || _pu_stamp=""
+                                _pu_mark=$(mktemp 2>/dev/null) || _pu_mark=""
+                                if [ -n "$_pu_stamp" ] && [ -n "$_pu_mark" ] && TZ=UTC0 touch -t "$_pu_stamp" "$_pu_mark" 2>/dev/null && [ "$_pi_old" -ot "$_pu_mark" ]; then
+                                    _pu_live=""
+                                fi
+                                if [ -n "$_pu_mark" ]; then rm -f -- "$_pu_mark"; fi
+                                ;;
+                        esac
+                    fi
+                    ;;
+            esac
+            if [ -n "$_pu_live" ]; then
+                echo "Skipped $_pi_old: process $_pu_pid, which may have created it, is still running" >&2
+                continue
+            fi
+            rm -f -- "$_pi_old/f" "$_pi_old/config.yml"
+            rmdir -- "$_pi_old" 2>/dev/null || echo "Left $_pi_old in place because it is not empty" >&2
+        done
+        trap 'if [ -n "$_pi_priv" ]; then rm -f -- "$_pi_priv/f"; rmdir -- "$_pi_priv" 2>/dev/null; fi' EXIT
+        trap 'exit 130' INT TERM HUP
+        _pi_priv=$(mktemp -d "$_pi_dir/.identity.$$.XXXXXX" 2>/dev/null) || _pi_priv=""
+    fi
     _pi_id=""
     _pi_key=""
     _pi_host=""
-    for _pi_file in "$_pi_dir/credentials.yml" $(ls -t "$_pi_dir"/credentials.yml.backup.* 2>/dev/null); do
-        [ -f "$_pi_file" ] || continue
-        _pi_id=$(sed -n 's/^api_id:[[:space:]]*//p' "$_pi_file" | head -n 1 | tr -d "\"' \r")
-        _pi_key=$(sed -n 's/^api_key:[[:space:]]*//p' "$_pi_file" | head -n 1 | tr -d "\"' \r")
-        if [ -n "$_pi_id" ] && [ -n "$_pi_key" ]; then
-            break
-        fi
-        _pi_id=""
-        _pi_key=""
-    done
     _pi_server=""
-    for _pi_file in "$_pi_dir/config.yml" $(ls -t "$_pi_dir"/config.yml.backup.* 2>/dev/null); do
-        [ -f "$_pi_file" ] || continue
-        _pi_server=$(sed -n 's/^patchmon_server:[[:space:]]*//p' "$_pi_file" | head -n 1 | tr -d "\"' \r")
-        [ -n "$_pi_server" ] || continue
-        _pi_host=$(sed -n 's/^host_id:[[:space:]]*//p' "$_pi_file" | head -n 1 | tr -d "\"' \r")
-        break
+    for _pi_kind in credentials config; do
+        [ -n "$_pi_priv" ] || [ -n "$_pi_strict" ] || break
+        set --
+        for _pi_file in "$_pi_dir/$_pi_kind".yml.backup.*; do
+            case ${_pi_file##*.backup.} in ""|*[!0-9_]*) continue ;; esac
+            set -- "$_pi_file" "$@"
+        done
+        for _pi_file in "$_pi_dir/$_pi_kind.yml" "$@"; do
+            _pi_text=$(
+                _pi_e=$(ls -ldn -- "$_pi_file" 2>/dev/null) || exit 1
+                _pi_e=$(printf '%s\n' "$_pi_e" | awk 'NR == 1 { print substr($1, 1, 1), $2, $3 }')
+                case $_pi_e in ("- 1 "*) ;; (*) exit 1 ;; esac
+                if [ -n "$_pi_priv" ] && rm -f -- "$_pi_priv/f" &&
+                    { ln -P -- "$_pi_file" "$_pi_priv/f" 2>/dev/null || { [ "$_pi_os" = Linux ] && ln -- "$_pi_file" "$_pi_priv/f" 2>/dev/null; }; }; then
+                    _pi_p=$(ls -ldn -- "$_pi_priv/f" 2>/dev/null) || exit 1
+                    _pi_p=$(printf '%s\n' "$_pi_p" | awk 'NR == 1 { print substr($1, 1, 1), $2, $3 }')
+                    [ "$_pi_p" = "- 2 ${_pi_e##* }" ] || exit 1
+                    exec dd bs=65536 count=1 < "$_pi_priv/f" 2>/dev/null
+                fi
+                [ -n "$_pi_strict" ] && [ "${_pi_e##* }" = "$_pi_me" ] || exit 1
+                exec dd bs=65536 count=1 < "$_pi_file" 2>/dev/null
+            ) || continue
+            if [ "$_pi_kind" = credentials ]; then
+                _pi_id=$(printf '%s\n' "$_pi_text" | sed -n 's/^api_id:[[:space:]]*//p' | head -n 1 | tr -d "\"' \r")
+                _pi_key=$(printf '%s\n' "$_pi_text" | sed -n 's/^api_key:[[:space:]]*//p' | head -n 1 | tr -d "\"' \r")
+                if [ -n "$_pi_id" ] && [ -n "$_pi_key" ]; then
+                    break
+                fi
+                _pi_id=""
+                _pi_key=""
+            else
+                _pi_server=$(printf '%s\n' "$_pi_text" | sed -n 's/^patchmon_server:[[:space:]]*//p' | head -n 1 | tr -d "\"' \r")
+                [ -n "$_pi_server" ] || continue
+                _pi_host=$(printf '%s\n' "$_pi_text" | sed -n 's/^host_id:[[:space:]]*//p' | head -n 1 | tr -d "\"' \r")
+                break
+            fi
+        done
     done
     case "$_pi_id" in *[!A-Za-z0-9_]*) _pi_id="" ;; esac
     case "$_pi_key" in *[!A-Za-z0-9]*) _pi_key="" ;; esac
     case "$_pi_host" in *[!A-Za-z0-9-]*) _pi_host="" ;; esac
     case "$_pi_server" in *[!A-Za-z0-9:/._-]*) _pi_server="" ;; esac
     printf 'api_id=%s\napi_key=%s\nhost_id=%s\nserver=%s\n' "$_pi_id" "$_pi_key" "$_pi_host" "$_pi_server"
-}
+)
 
 identity_value() {
     _iv=$(printf '%s\n' "$1" | sed -n "s/^$2=//p" | head -n 1)
@@ -208,11 +324,16 @@ enrol_outcome() {
 set_aside_identity() {
     _sa_dir="${1:-/etc/patchmon}"
     _sa_to="$_sa_dir/pre-force-new-$(date +%Y%m%d_%H%M%S)"
+    _sa_made=""
     for _sa_f in "$_sa_dir"/config.yml "$_sa_dir"/config.yml.backup.* "$_sa_dir"/credentials.yml "$_sa_dir"/credentials.yml.backup.*; do
         [ -f "$_sa_f" ] || continue
-        mkdir -p "$_sa_to" && chmod 700 "$_sa_to" && mv "$_sa_f" "$_sa_to/" || return 1
+        if [ -z "$_sa_made" ]; then
+            mkdir -m 700 -- "$_sa_to" || return 1
+            _sa_made=1
+        fi
+        mv "$_sa_f" "$_sa_to/" || return 1
     done
-    if [ -d "$_sa_to" ]; then
+    if [ -n "$_sa_made" ]; then
         printf '%s\n' "$_sa_to"
     fi
     return 0
@@ -229,11 +350,63 @@ restore_identity() {
     return 0
 }
 
+# OpenRC reports its supervisor as started even while the agent keeps failing, so look for the agent itself.
+agent_service_running() {
+    if [ "$1" = "systemd" ]; then
+        systemctl is-active --quiet patchmon-agent.service 2>/dev/null
+    else
+        rc-service patchmon-agent status >/dev/null 2>&1 &&
+            { ! command -v pgrep >/dev/null 2>&1 || pgrep -f '^/usr/local/bin/patchmon-agent serve' >/dev/null 2>&1; }
+    fi
+}
+
+# Looks for up to 15 seconds: a service that restarts is down for 10, and a failing one is up for a moment.
+installed_service_stopped() {
+    if [ -d /run/systemd/system ] && [ -f /etc/systemd/system/patchmon-agent.service ]; then
+        _is_init=systemd
+    elif [ -f /etc/init.d/patchmon-agent ] && command -v rc-service >/dev/null 2>&1; then
+        _is_init=openrc
+    else
+        return 1
+    fi
+    _is_ok=0
+    _is_left=15
+    while [ "$_is_left" -gt 0 ]; do
+        if agent_service_running "$_is_init"; then
+            _is_ok=$((_is_ok + 1))
+            if [ "$_is_ok" -ge 3 ]; then
+                return 1
+            fi
+        else
+            _is_ok=0
+        fi
+        _is_left=$((_is_left - 1))
+        sleep 1
+    done
+    return 0
+}
+
+agent_service_disabled() {
+    if [ -d /run/systemd/system ]; then
+        ! systemctl is-enabled --quiet patchmon-agent.service 2>/dev/null
+    else
+        ! rc-update show default 2>/dev/null | grep -q patchmon-agent
+    fi
+}
+
 write_stub_config() {
-    [ -f "$1/config.yml" ] && return 0
+    if [ -e "$1/config.yml" ] || [ -L "$1/config.yml" ]; then
+        return 0
+    fi
     case "$3" in ""|*[!A-Za-z0-9-]*) return 0 ;; esac
     mkdir -p "$1" || return 0
-    (umask 077 && printf 'patchmon_server: "%s"\nhost_id: "%s"\n' "$2" "$3" > "$1/config.yml") || true
+    _ws_tmp=$(mktemp -d "$1/.stub.$$.XXXXXX" 2>/dev/null) || return 0
+    if (umask 077 && printf 'patchmon_server: "%s"\nhost_id: "%s"\n' "$2" "$3" > "$_ws_tmp/config.yml"); then
+        mv -f -- "$_ws_tmp/config.yml" "$1/" 2>/dev/null || true
+    fi
+    rm -f -- "$_ws_tmp/config.yml"
+    rmdir -- "$_ws_tmp" 2>/dev/null || true
+    return 0
 }
 
 force_new_host_for() {
@@ -356,10 +529,32 @@ while read -r vmid status; do
     " 2>/dev/null </dev/null || echo "error")
 
     if [[ "$config_check" == "ping_success" ]]; then
+        config_check=$(timeout 40 pct exec "$vmid" -- sh -c "$(declare -f agent_service_running installed_service_stopped agent_service_disabled)
+            if ! installed_service_stopped; then echo ping_success; elif agent_service_disabled; then echo service_off; else echo service_down; fi" 2>/dev/null </dev/null || echo "ping_success")
+    fi
+    if [[ "$config_check" == "service_down" ]]; then
+        installed_server=$(identity_value "$(timeout 10 pct exec "$vmid" -- sh -c "$(declare -f patchmon_identity); patchmon_identity /etc/patchmon" 2>/dev/null </dev/null || true)" server)
+        if [[ -n "$installed_server" ]] && ! same_server "$installed_server" "$PATCHMON_URL"; then
+            info "  ⊘ The agent in $friendly_name belongs to another PatchMon server ($installed_server) - skipping"
+            ((skipped_count++)) || true
+            echo ""
+            continue
+        fi
+    fi
+
+    if [[ "$config_check" == "ping_success" ]]; then
         info "  ✓ Host already enrolled and agent ping successful - skipping enrollment"
         ((skipped_count++)) || true
         echo ""
         continue
+    elif [[ "$config_check" == "service_off" ]]; then
+        warn "  ⊘ The agent's service in $friendly_name is disabled, so nothing was changed - skipping"
+        switched_off_containers["$vmid"]="$friendly_name"
+        ((skipped_count++)) || true
+        echo ""
+        continue
+    elif [[ "$config_check" == "service_down" ]]; then
+        warn "  ⚠ Host is enrolled, but the agent's service is not running - reinstalling"
     elif [[ "$config_check" == "ping_failed" ]]; then
         warn "  ⚠ Agent configuration exists but ping failed - repairing"
     elif [[ "$config_check" == "binary_missing" ]]; then
@@ -394,9 +589,7 @@ while read -r vmid status; do
     reused_credentials=false
     if [[ -n "$existing_api_id" && -n "$existing_api_key" ]]; then
         info "  Found existing credentials ($existing_api_id), checking them with PatchMon..."
-        cred_code=$(curl $CURL_FLAGS -o /dev/null -w "%{http_code}" \
-            -H "X-API-ID: $existing_api_id" \
-            -H "X-API-KEY: $existing_api_key" \
+        cred_code=$(curl_headers X-API-ID "$existing_api_id" X-API-KEY "$existing_api_key" | curl $CURL_FLAGS -K - -o /dev/null -w "%{http_code}" \
             "$install_url" 2>/dev/null) || cred_code="000"
         case "$cred_code" in
             200)
@@ -436,9 +629,7 @@ while read -r vmid status; do
             --arg os_info "$os_info" \
             '{friendly_name: $friendly_name, machine_id: $machine_id, metadata: {vmid: $vmid, proxmox_node: $proxmox_node, ip_address: $ip_address, os_info: $os_info}} + (if $host_id != "" then {host_id: $host_id} else {} end)')
 
-        response=$(curl $CURL_FLAGS -X POST \
-            -H "X-Auto-Enrollment-Key: $AUTO_ENROLLMENT_KEY" \
-            -H "X-Auto-Enrollment-Secret: $AUTO_ENROLLMENT_SECRET" \
+        response=$(curl_headers X-Auto-Enrollment-Key "$AUTO_ENROLLMENT_KEY" X-Auto-Enrollment-Secret "$AUTO_ENROLLMENT_SECRET" | curl $CURL_FLAGS -X POST -K - \
             -H "Content-Type: application/json" \
             -d "$enroll_payload" \
             "$PATCHMON_URL/api/v1/auto-enrollment/enroll" \
@@ -579,20 +770,7 @@ while read -r vmid status; do
     # Reset exit code for this container
     install_exit_code=0
     
-    # Download and execute in separate steps to avoid stdin issues with piping
-    # Pass CURL_FLAGS as environment variable to container
-    # Use sh -c for POSIX compatibility (Alpine uses ash, not bash)
-    install_output=$(timeout 180 pct exec "$vmid" -- sh -c "
-        export CURL_FLAGS='$CURL_FLAGS'
-        cd /tmp
-        curl \$CURL_FLAGS \
-            -H \"X-API-ID: $api_id\" \
-            -H \"X-API-KEY: $api_key\" \
-            -o patchmon-install.sh \
-            '$install_url' && \
-        sh patchmon-install.sh && \
-        rm -f patchmon-install.sh
-    " 2>&1 </dev/null) || install_exit_code=$?
+    install_output=$(run_agent_install "$vmid" "$api_id" "$api_key" "$install_url") || install_exit_code=$?
 
     # Check both exit code AND success message in output for reliability
     if [[ $install_exit_code -eq 0 ]] || [[ "$install_output" == *"PatchMon Agent installation completed successfully"* ]]; then
@@ -603,10 +781,10 @@ while read -r vmid status; do
         fi
         ((enrolled_count++)) || true
     elif [[ $install_exit_code -eq 124 ]]; then
-        warn "  ⏱ Agent installation timed out (>180s) in $friendly_name"
+        warn "  ⏱ Agent installation timed out (>300s) in $friendly_name"
         info "  Install output: $install_output"
         # Store failure details
-        failed_containers["$vmid"]="$friendly_name|Timeout (>180s)|$install_output"
+        failed_containers["$vmid"]="$friendly_name|Timeout (>300s)|$install_output"
         ((failed_count++)) || true
     else
         # Check if it's a dpkg error
@@ -615,6 +793,9 @@ while read -r vmid status; do
             dpkg_error_containers["$vmid"]="$friendly_name:$api_id:$api_key"
             # Store failure details
             failed_containers["$vmid"]="$friendly_name|dpkg error|$install_output"
+        elif [[ "$install_output" == *"its service does not run"* ]]; then
+            warn "  ✗ The agent is installed in $friendly_name, but its service does not run"
+            failed_containers["$vmid"]="$friendly_name|Agent installed, but its service does not run|$install_output"
         else
             warn "  ✗ Failed to install agent in $friendly_name (exit: $install_exit_code)"
             # Store failure details
@@ -640,6 +821,14 @@ info "Successfully Enrolled:  $enrolled_count"
 info "Skipped:                $skipped_count"
 info "Failed:                 $failed_count"
 echo ""
+if [[ ${#switched_off_containers[@]} -gt 0 ]]; then
+    warn "Skipped because the agent's service is disabled. To switch one on, run this in the container: systemctl enable --now patchmon-agent.service, or with OpenRC: rc-update add patchmon-agent default && rc-service patchmon-agent start"
+    info "If an installation was cut off, run the host's install command from PatchMon again to repair it."
+    for vmid in "${!switched_off_containers[@]}"; do
+        info "  • Container $vmid: ${switched_off_containers[$vmid]}"
+    done
+    echo ""
+fi
 
 # ===== FAILURE DETAILS =====
 if [[ ${#failed_containers[@]} -gt 0 ]]; then
@@ -713,18 +902,7 @@ if [[ ${#dpkg_error_containers[@]} -gt 0 ]]; then
                 info "  Retrying agent installation..."
                 
                 install_exit_code=0
-                # Pass CURL_FLAGS as environment variable to container
-                install_output=$(timeout 180 pct exec "$vmid" -- sh -c "
-                    export CURL_FLAGS='$CURL_FLAGS'
-                    cd /tmp
-                    curl \$CURL_FLAGS \
-                        -H \"X-API-ID: $api_id\" \
-                        -H \"X-API-KEY: $api_key\" \
-                        -o patchmon-install.sh \
-                        '$PATCHMON_URL/api/v1/hosts/install?arch=$architecture' && \
-                    sh patchmon-install.sh && \
-                    rm -f patchmon-install.sh
-                " 2>&1 </dev/null) || install_exit_code=$?
+                install_output=$(run_agent_install "$vmid" "$api_id" "$api_key" "$PATCHMON_URL/api/v1/hosts/install?arch=$architecture") || install_exit_code=$?
                 
                 if [[ $install_exit_code -eq 0 ]] || [[ "$install_output" == *"PatchMon Agent installation completed successfully"* ]]; then
                     info "  ✓ Agent installed successfully in $name"

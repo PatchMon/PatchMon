@@ -1,5 +1,6 @@
 import { AlertTriangle, CheckSquare, Clock, Play } from "lucide-react";
 import { Link } from "react-router-dom";
+import StatTileGrid from "../../compliance/widgets/StatTileGrid";
 
 const PatchingPendingApproval = ({ data }) => {
 	const summary = data?.summary || {};
@@ -16,6 +17,7 @@ const PatchingPendingApproval = ({ data }) => {
 	const boxes = [
 		{
 			label: "Pending Validation",
+			short: "Validation",
 			value: pending_validation,
 			Icon: Clock,
 			icon_class: "text-amber-500",
@@ -24,6 +26,7 @@ const PatchingPendingApproval = ({ data }) => {
 		},
 		{
 			label: "Pending Approval",
+			short: "Approval",
 			value: pending_approval,
 			Icon: CheckSquare,
 			icon_class: "text-amber-500",
@@ -32,6 +35,7 @@ const PatchingPendingApproval = ({ data }) => {
 		},
 		{
 			label: "Awaiting Approval",
+			short: "Awaiting",
 			value: validated,
 			Icon: AlertTriangle,
 			icon_class: "text-amber-600",
@@ -50,47 +54,26 @@ const PatchingPendingApproval = ({ data }) => {
 
 	return (
 		<div className="card p-4 sm:p-6 w-full h-full flex flex-col">
-			<div className="flex items-center justify-between mb-4 flex-shrink-0">
-				<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
+			<div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 mb-4 flex-shrink-0">
+				<h3 className="min-w-0 text-lg font-medium text-secondary-900 dark:text-white">
 					Pending Approval
 				</h3>
 				{needs_action > 0 && (
-					<span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300">
+					<span className="inline-flex flex-shrink-0 items-center gap-1 whitespace-nowrap px-2 py-0.5 rounded text-xs font-medium bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300">
 						<AlertTriangle className="h-3 w-3" />
-						{needs_action} need action
+						{needs_action} {needs_action === 1 ? "needs" : "need"} action
 					</span>
 				)}
 			</div>
-			<div className="grid grid-cols-2 gap-3 flex-1 min-h-0">
-				{boxes.map((box) => {
-					const Icon = box.Icon;
-					return (
-						<Link
-							key={box.label}
-							to={box.to}
-							className={`card p-4 text-left w-full hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 ${
-								box.highlight
-									? "border border-amber-400 dark:border-amber-600 bg-amber-50 dark:bg-amber-900/10"
-									: ""
-							}`}
-						>
-							<div className="flex items-center">
-								<Icon
-									className={`h-5 w-5 ${box.icon_class} mr-2 flex-shrink-0`}
-								/>
-								<div>
-									<p className="text-sm text-secondary-500 dark:text-white">
-										{box.label}
-									</p>
-									<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-										{box.value}
-									</p>
-								</div>
-							</div>
-						</Link>
-					);
-				})}
-			</div>
+			<StatTileGrid
+				boxes={boxes.map((box) => ({
+					...box,
+					className: box.highlight
+						? "border border-amber-400 dark:border-amber-600 bg-amber-50 dark:bg-amber-900/10"
+						: "",
+				}))}
+				tileClassName="hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200"
+			/>
 			{needs_action > 0 && (
 				<Link
 					to="/patching?tab=runs&status=validated"

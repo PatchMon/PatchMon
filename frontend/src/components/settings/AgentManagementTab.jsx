@@ -9,9 +9,17 @@ import {
 	X,
 } from "lucide-react";
 import { useEffect, useState } from "react";
-import { agentVersionAPI, getGlobalTimezone } from "../../utils/api";
+import { useInWorkspace } from "../../ee/msp/workspaces/useInWorkspace";
+import {
+	agentFileAPI,
+	agentVersionAPI,
+	getGlobalTimezone,
+} from "../../utils/api";
+import { blobErrorMessage, saveBlobResponse } from "../../utils/saveBlob";
+import PageHeader, { HeaderActionButton } from "../layout/PageHeader";
 
 const AgentManagementTab = () => {
+	const inWorkspace = useInWorkspace();
 	const [toasts, setToasts] = useState([]);
 
 	// Auto-hide toasts after 5 seconds
@@ -171,8 +179,42 @@ const AgentManagementTab = () => {
 		}
 	};
 
+	const handleMacOSPackageDownload = async () => {
+		try {
+			const response = await agentFileAPI.downloadMacOSPackage();
+			const filename = saveBlobResponse(response, "PatchMonAgent.pkg");
+			showToast(`Downloaded ${filename}`, "success");
+		} catch (err) {
+			showToast(
+				err?.response?.status === 404
+					? "The macOS installer package is not available on this server"
+					: await blobErrorMessage(err, "Download failed"),
+				"error",
+			);
+		}
+	};
+
+	const hasDarwinBinaries = versionInfo?.supportedArchitectures?.some((arch) =>
+		arch.startsWith("darwin-"),
+	);
+
 	return (
 		<div className="space-y-6">
+			<PageHeader
+				actions={
+					<HeaderActionButton
+						icon={RefreshCw}
+						label={
+							checkUpdatesMutation.isPending
+								? "Checking..."
+								: "Check for Updates"
+						}
+						onClick={() => checkUpdatesMutation.mutate()}
+						disabled={checkUpdatesMutation.isPending}
+						spinning={checkUpdatesMutation.isPending}
+					/>
+				}
+			/>
 			{/* Toast Notifications */}
 			<div className="fixed top-20 right-4 z-[100] space-y-2 max-w-md">
 				{toasts.map((toast) => (
@@ -233,16 +275,6 @@ const AgentManagementTab = () => {
 				))}
 			</div>
 
-			{/* Header */}
-			<div className="mb-4 md:mb-6">
-				<h2 className="text-xl md:text-2xl font-bold text-secondary-900 dark:text-white mb-2">
-					Agent Version Management
-				</h2>
-				<p className="text-sm md:text-base text-secondary-600 dark:text-white">
-					Monitor and manage agent versions across your infrastructure
-				</p>
-			</div>
-
 			{/* Status Banner */}
 			<div
 				className={`rounded-xl shadow-sm p-4 md:p-6 border-2 ${
@@ -297,19 +329,6 @@ const AgentManagementTab = () => {
 							</p>
 						</div>
 					</div>
-					<button
-						type="button"
-						onClick={() => checkUpdatesMutation.mutate()}
-						disabled={checkUpdatesMutation.isPending}
-						className="flex items-center px-3 md:px-4 py-2 bg-white dark:bg-secondary-700 text-secondary-700 dark:text-secondary-200 rounded-lg hover:bg-secondary-50 dark:hover:bg-secondary-600 border border-secondary-300 dark:border-secondary-600 disabled:opacity-50 disabled:cursor-not-allowed transition-all duration-200 shadow-sm hover:shadow w-full sm:w-auto justify-center sm:justify-start flex-shrink-0"
-					>
-						<RefreshCw
-							className={`h-4 w-4 mr-2 ${checkUpdatesMutation.isPending ? "animate-spin" : ""}`}
-						/>
-						{checkUpdatesMutation.isPending
-							? "Checking..."
-							: "Check for Updates"}
-					</button>
 				</div>
 			</div>
 
@@ -368,14 +387,16 @@ const AgentManagementTab = () => {
 					Agent Binaries
 				</h3>
 				<p className="text-sm md:text-base text-secondary-700 dark:text-white mb-4">
-					Agent binaries are included in the server image. Deploy or pull a new
-					image to update.
+					Agent binaries are included in the server image.{" "}
+					{inWorkspace
+						? "Your provider keeps them up to date."
+						: "Deploy or pull a new image to update."}
 				</p>
 				<a
 					href="https://github.com/PatchMon/PatchMon"
 					target="_blank"
 					rel="noopener noreferrer"
-					className="inline-flex items-center justify-center px-4 py-3 text-secondary-700 dark:text-white hover:text-primary-600 dark:hover:text-primary-400 transition-colors duration-200 font-medium border border-secondary-300 dark:border-secondary-600 rounded-lg hover:bg-secondary-50 dark:hover:bg-secondary-700"
+					className="btn-outline px-4 py-3"
 				>
 					<ExternalLink className="h-4 w-4 mr-2" />
 					View on GitHub
@@ -413,6 +434,27 @@ const AgentManagementTab = () => {
 								</div>
 							))}
 						</div>
+						{hasDarwinBinaries && (
+							<div className="mt-3 flex items-center justify-between gap-2 px-3 md:px-4 py-2 md:py-3 bg-secondary-50 dark:bg-secondary-700 rounded-lg border border-secondary-200 dark:border-secondary-600">
+								<div className="flex items-center gap-2 min-w-0">
+									<code className="text-xs md:text-sm font-mono text-secondary-700 dark:text-white truncate">
+										PatchMonAgent.pkg
+									</code>
+									<span className="text-xs text-secondary-500 dark:text-secondary-300 truncate">
+										macOS installer
+									</span>
+								</div>
+								<button
+									type="button"
+									onClick={handleMacOSPackageDownload}
+									className="flex-shrink-0 flex items-center justify-center min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 p-1.5 rounded-lg text-primary-600 dark:text-primary-400 hover:bg-primary-50 dark:hover:bg-primary-900/30 transition-colors"
+									title="Download macOS installer package"
+									aria-label="Download macOS installer package"
+								>
+									<Download className="h-4 w-4" />
+								</button>
+							</div>
+						)}
 					</div>
 				)}
 		</div>

@@ -5,7 +5,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -71,5 +73,58 @@ func TestCatchUpReportDelaySpreadsAcrossHosts(t *testing.T) {
 		if n > hosts/slots*4 {
 			t.Errorf("slot %v holds %d of %d hosts, want a flatter spread", delay, n, hosts)
 		}
+	}
+}
+
+func TestAgentBehind(t *testing.T) {
+	v := func(s string) *string { return &s }
+	tests := []struct {
+		name    string
+		status  string
+		agent   *string
+		bundled string
+		want    bool
+	}{
+		{"older release", store.StatusActive, v("2.1.50"), "2.1.51", true},
+		{"v-prefixed agent", store.StatusActive, v("v2.1.50"), "2.1.51", true},
+		{"same version", store.StatusActive, v("2.1.51"), "2.1.51", false},
+		{"agent newer than the bundle is never downgraded", store.StatusActive, v("2.1.52"), "2.1.51", false},
+		{"rc agent below its release", store.StatusActive, v("2.1.51-rc.231"), "2.1.51", true},
+		{"unknown agent version", store.StatusActive, nil, "2.1.51", false},
+		{"blank agent version", store.StatusActive, v(" "), "2.1.51", false},
+		{"no bundled binary", store.StatusActive, v("2.1.50"), "", false},
+		{"pending host", "pending", v("2.1.50"), "2.1.51", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := queue.AgentBehind(tt.status, tt.agent, tt.bundled); got != tt.want {
+				t.Errorf("AgentBehind(%q, %v, %q) = %v, want %v", tt.status, tt.agent, tt.bundled, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestAgentUpdateDelayWaitsAndSpreads(t *testing.T) {
+	seen := map[time.Duration]bool{}
+	for i := 0; i < 500; i++ {
+		id := fmt.Sprintf("patchmon_%04d", i)
+		d := agentUpdateDelay(id)
+		if d < reconnectNudgeBaseDelay || d >= reconnectNudgeBaseDelay+agentUpdateJitterWindow {
+			t.Fatalf("agentUpdateDelay(%q) = %v, want within [%v, %v)", id, d, reconnectNudgeBaseDelay, reconnectNudgeBaseDelay+agentUpdateJitterWindow)
+		}
+		if agentUpdateDelay(id) != d {
+			t.Fatalf("agentUpdateDelay(%q) is not deterministic", id)
+		}
+		seen[d] = true
+	}
+	if len(seen) < 300 {
+		t.Errorf("500 hosts landed on only %d distinct delays; a restart would bunch the downloads", len(seen))
+	}
+}
+
+func TestBundledAgentVersionWithNoBinaries(t *testing.T) {
+	t.Setenv("AGENT_BINARIES_DIR", t.TempDir())
+	if got := util.BundledAgentVersion(t.Context(), "windows"); got != "" {
+		t.Errorf("bundledAgentVersion with an empty agents directory = %q, want empty so no host is nudged", got)
 	}
 }

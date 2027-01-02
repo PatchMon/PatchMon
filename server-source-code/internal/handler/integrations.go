@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"runtime/debug"
+	"strings"
 	"time"
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
@@ -29,6 +30,13 @@ type IntegrationsHandler struct {
 	jobHistory        *store.JobHistoryStore
 	queueClient       *asynq.Client
 	queueInspector    *asynq.Inspector
+	scans             *ScanIntervals
+}
+
+// WithScanIntervals notes agent starts for the compliance scan interval.
+func (h *IntegrationsHandler) WithScanIntervals(s *ScanIntervals) *IntegrationsHandler {
+	h.scans = s
+	return h
 }
 
 // NewIntegrationsHandler creates a new integrations handler.
@@ -286,21 +294,21 @@ func (h *IntegrationsHandler) ReceiveDockerData(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	host, err := h.hosts.GetByApiID(r.Context(), apiID)
-	if err != nil || host == nil {
-		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid API credentials"})
-		return
-	}
-
-	ok, err := util.VerifyAPIKey(apiKey, host.ApiKey)
-	if err != nil || !ok {
-		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid API credentials"})
+	host := AuthenticateAgentKey(r.Context(), w, h.hosts, apiID, apiKey)
+	if host == nil {
 		return
 	}
 
 	var payload dockerPayloadReq
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON body"})
+	done, err := decodeInLane(r, scanLane, dockerShape, &payload)
+	defer done()
+	if err != nil {
+		status, message := agentBodyRefusal(w, err)
+		if status != http.StatusBadRequest {
+			slog.Warn("docker data refused", "host_id", host.ID, "error", err)
+			recordRejectedActivity(h.reports, r, host.ID, "docker", nil, message, dockerStart)
+		}
+		JSON(w, status, map[string]string{"error": message})
 		return
 	}
 
@@ -422,6 +430,21 @@ func isContainerRunning(status string) bool {
 	return status == "running" || status == "restarting"
 }
 
+// Docker access statuses an agent reports as the docker integration status.
+const (
+	DockerAccessReady           = "ready"
+	DockerAccessBlockedByPolicy = "blocked_by_policy"
+	DockerAccessUnavailable     = "unavailable"
+	DockerAccessNone            = "none"
+)
+
+const (
+	maxIntegrationStatusMessage  = 1024
+	maxIntegrationComponents     = 32
+	maxIntegrationComponentBytes = 256
+	maxIntegrationScannerInfo    = 16 << 10
+)
+
 // integrationStatusReq matches agent IntegrationSetupStatus payload.
 type integrationStatusReq struct {
 	Integration   string                   `json:"integration"`
@@ -443,22 +466,63 @@ func (h *IntegrationsHandler) ReceiveIntegrationStatus(w http.ResponseWriter, r 
 		return
 	}
 
-	host, err := h.hosts.GetByApiID(r.Context(), apiID)
-	if err != nil || host == nil {
-		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid API credentials"})
-		return
-	}
-
-	ok, err := util.VerifyAPIKey(apiKey, host.ApiKey)
-	if err != nil || !ok {
-		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid API credentials"})
+	host := AuthenticateAgentKey(r.Context(), w, h.hosts, apiID, apiKey)
+	if host == nil {
 		return
 	}
 
 	var payload integrationStatusReq
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON body"})
+	done, err := decodeAgentBody(r, integrationStatusShape, &payload)
+	defer done()
+	if err != nil {
+		status, message := agentBodyRefusal(w, err)
+		JSON(w, status, map[string]string{"error": message})
 		return
+	}
+
+	if payload.Integration != "compliance" && payload.Integration != "docker" {
+		JSON(w, http.StatusBadRequest, map[string]string{"error": "Unknown integration"})
+		return
+	}
+	if len(payload.Components) > maxIntegrationComponents {
+		JSON(w, http.StatusBadRequest, map[string]string{"error": "Too many components"})
+		return
+	}
+	for k, v := range payload.Components {
+		if b, err := json.Marshal(v); len(k) > maxIntegrationComponentBytes || err != nil || len(b) > maxIntegrationComponentBytes {
+			JSON(w, http.StatusBadRequest, map[string]string{"error": "Component entry too large"})
+			return
+		}
+	}
+	if payload.ScannerInfo != nil {
+		if b, err := json.Marshal(payload.ScannerInfo); err != nil || len(b) > maxIntegrationScannerInfo {
+			JSON(w, http.StatusBadRequest, map[string]string{"error": "scanner_info too large"})
+			return
+		}
+	}
+	if len(payload.Message) > maxIntegrationStatusMessage {
+		payload.Message = strings.ToValidUTF8(payload.Message[:maxIntegrationStatusMessage], "")
+	}
+
+	payload.Status, payload.InstallJobID = store.CutText(payload.Status, 64), store.CutText(payload.InstallJobID, 128)
+	payload.InstallEvents = store.CutInstallEvents(payload.InstallEvents)
+
+	if payload.Integration == "docker" {
+		switch payload.Status {
+		case DockerAccessReady, DockerAccessBlockedByPolicy, DockerAccessUnavailable:
+		case DockerAccessNone:
+			if h.integrationStatus != nil {
+				if err := h.integrationStatus.Delete(r.Context(), apiID, payload.Integration); err != nil {
+					JSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Could not clear the integration status"})
+					return
+				}
+			}
+			JSON(w, http.StatusOK, map[string]interface{}{"success": true, "message": "Integration status cleared"})
+			return
+		default:
+			JSON(w, http.StatusBadRequest, map[string]string{"error": "Unknown Docker access status"})
+			return
+		}
 	}
 
 	statusData := map[string]interface{}{
@@ -472,6 +536,9 @@ func (h *IntegrationsHandler) ReceiveIntegrationStatus(w http.ResponseWriter, r 
 	}
 	if statusData["components"] == nil {
 		statusData["components"] = map[string]interface{}{}
+	}
+	if payload.Integration == "docker" {
+		statusData["blocked_by_policy"] = payload.Status == DockerAccessBlockedByPolicy
 	}
 
 	// Availability reports omit install_events (nil here); keep the stored ones
@@ -497,7 +564,7 @@ func (h *IntegrationsHandler) ReceiveIntegrationStatus(w http.ResponseWriter, r 
 	}
 
 	if payload.Integration == "compliance" {
-		statusJSON, _ := json.Marshal(statusData)
+		statusJSON, _ := util.MarshalPlain(statusData)
 		_ = h.hosts.UpdateComplianceScannerStatus(r.Context(), host.ID, statusJSON, time.Now())
 		if payload.Status == "ready" {
 			_ = h.hosts.UpdateComplianceEnabled(r.Context(), host.ID, payload.Enabled)
@@ -523,17 +590,13 @@ func (h *IntegrationsHandler) AgentGetIntegrationStatus(w http.ResponseWriter, r
 		return
 	}
 
-	host, err := h.hosts.GetByApiID(r.Context(), apiID)
-	if err != nil || host == nil {
-		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid API credentials"})
+	host := AuthenticateAgentKey(r.Context(), w, h.hosts, apiID, apiKey)
+	if host == nil {
 		return
 	}
 
-	ok, err := util.VerifyAPIKey(apiKey, host.ApiKey)
-	if err != nil || !ok {
-		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid API credentials"})
-		return
-	}
+	// Agents ask for this once, when their process starts.
+	h.scans.Started(r.Context(), host.ID)
 
 	complianceMode := "disabled"
 	if host.ComplianceEnabled {
@@ -553,8 +616,7 @@ func (h *IntegrationsHandler) AgentGetIntegrationStatus(w http.ResponseWriter, r
 	})
 }
 
-// recordInstallOutcome settles the install's job_history row when the agent
-// finishes after the install worker has stopped waiting.
+// recordInstallOutcome settles the install's job_history row: the install job ends once the command is sent.
 func (h *IntegrationsHandler) recordInstallOutcome(ctx context.Context, hostID, eventsJobID string, events interface{}) {
 	if h.jobHistory == nil || h.integrationStatus == nil {
 		return
@@ -563,7 +625,7 @@ func (h *IntegrationsHandler) recordInstallOutcome(ctx context.Context, hostID, 
 	if err != nil || jobID == "" {
 		return
 	}
-	raw, err := json.Marshal(map[string]interface{}{"install_job_id": eventsJobID, "install_events": events})
+	raw, err := util.MarshalPlain(map[string]interface{}{"install_job_id": eventsJobID, "install_events": events})
 	if err != nil {
 		return
 	}

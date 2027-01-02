@@ -66,8 +66,7 @@ func (h *AgentVersionHandler) getLatestVersionFromDNS(ctx context.Context) (stri
 		return "", err
 	}
 	v = strings.TrimSpace(strings.Trim(v, "\"'"))
-	// Validate semver format (x.y.z)
-	if !util.HasVersionPrefix(v) {
+	if !util.ValidConfigVersion(v) {
 		return "", fmt.Errorf("invalid version format: %s", v)
 	}
 	return v, nil
@@ -107,12 +106,17 @@ func (h *AgentVersionHandler) GetVersionInfo(w http.ResponseWriter, r *http.Requ
 	// self-update logic.
 	latestVersion := h.currentVersion
 
+	upstream := h.upstreamVersion
+	if inWorkspace(ctx) {
+		upstream = h.currentVersion
+	}
+
 	// Server-vs-upstream staleness, for the admin UI.
 	var hasUpdate bool
 	var updateStatus string
 	switch {
-	case h.currentVersion != "" && h.upstreamVersion != "":
-		cmp := util.CompareVersions(h.currentVersion, h.upstreamVersion)
+	case h.currentVersion != "" && upstream != "":
+		cmp := util.CompareVersions(h.currentVersion, upstream)
 		switch {
 		case cmp < 0:
 			hasUpdate = true
@@ -122,10 +126,10 @@ func (h *AgentVersionHandler) GetVersionInfo(w http.ResponseWriter, r *http.Requ
 		default:
 			updateStatus = "up-to-date"
 		}
-	case h.upstreamVersion != "" && h.currentVersion == "":
+	case upstream != "" && h.currentVersion == "":
 		hasUpdate = true
 		updateStatus = "no-agent"
-	case h.currentVersion != "" && h.upstreamVersion == "":
+	case h.currentVersion != "" && upstream == "":
 		// "github-unavailable" is kept for wire compat with the shipped frontend
 		// bundle (AgentManagementTab.jsx keys on this exact string). It no longer
 		// reflects the true source (DNS TXT), but the user-facing semantics —
@@ -138,11 +142,11 @@ func (h *AgentVersionHandler) GetVersionInfo(w http.ResponseWriter, r *http.Requ
 	resp := map[string]interface{}{
 		"currentVersion":         h.currentVersion,
 		"latestVersion":          latestVersion,
-		"upstreamVersion":        h.upstreamVersion,
+		"upstreamVersion":        upstream,
 		"hasUpdate":              hasUpdate,
 		"updateStatus":           updateStatus,
 		"lastChecked":            h.lastChecked,
-		"supportedArchitectures": util.SupportedAgentTargets(),
+		"supportedArchitectures": supportedAgentTargets(r.Context()),
 		"status":                 "ready",
 	}
 	if latestVersion == "" {
@@ -180,9 +184,13 @@ func (h *AgentVersionHandler) ServeAgentDownload(w http.ResponseWriter, r *http.
 	if osParam == "" {
 		osParam = "linux"
 	}
-	validOss := map[string]bool{"linux": true, "freebsd": true, "windows": true}
+	validOss := map[string]bool{"linux": true, "freebsd": true, "windows": true, "darwin": true}
 	if !validOss[osParam] {
-		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid os. Must be one of: linux, freebsd, windows"})
+		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid os. Must be one of: linux, freebsd, windows, darwin"})
+		return
+	}
+	if osParam == "darwin" && !macOSAgentsEnabled(r.Context()) {
+		writeMacOSAgentsDisabled(r.Context(), w)
 		return
 	}
 	binaryName, supported := util.AgentBinaryName(osParam, architecture)
@@ -219,12 +227,21 @@ func (h *AgentVersionHandler) ServeAgentDownload(w http.ResponseWriter, r *http.
 	serveAgentBinary(w, r, binaryPath, info, f)
 }
 
+// ServeMacOSPkg handles GET /api/v1/agent/macos-pkg for authenticated users.
+func (h *AgentVersionHandler) ServeMacOSPkg(w http.ResponseWriter, r *http.Request) {
+	serveMacOSPkg(w, r, h.agentsDir)
+}
+
 // CheckForUpdates refreshes the upstream version from DNS and reports whether
 // this server's bundled binary is behind upstream. Agents get the bundled
 // binary regardless, so `latestVersion` in the response is always the bundled
 // version (what the agent will receive on download).
 func (h *AgentVersionHandler) CheckForUpdates(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	if inWorkspace(ctx) {
+		h.GetVersionInfo(w, r)
+		return
+	}
 	v, err := h.getLatestVersionFromDNS(ctx)
 	now := time.Now()
 	if err != nil {

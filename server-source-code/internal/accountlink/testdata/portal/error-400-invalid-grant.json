@@ -1,0 +1,7 @@
+{
+	"error": "invalid_grant",
+	"error_description": "The assertion or refresh token cannot be used.",
+	"reason": "reuse_detected",
+	"fields": null,
+	"retry_after": null
+}

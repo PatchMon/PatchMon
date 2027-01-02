@@ -89,7 +89,8 @@ WITH base_hosts AS (
         h.status, h.agent_version, h.auto_update, h.notes, h.api_id,
         h.needs_reboot, h.reboot_reason, h.system_uptime, h.boot_time, h.docker_enabled, h.compliance_enabled, h.compliance_on_demand_only,
         h.last_update,
-        h.config_version, h.reported_host_id, (h.reported_host_id IS NOT NULL AND h.reported_host_id <> h.id)::boolean AS host_id_mismatch, h.identity_conflict_at,
+        h.config_version, h.reported_host_id, (h.reported_host_id IS NOT NULL AND h.reported_host_id <> h.id)::boolean AS host_id_mismatch, h.identity_conflict_at, h.agent_permissions,
+        h.report_rejected_at, h.report_rejected_reason, h.read_only_at,
         h.compliance_scanner_status->'scanner_info'->>'ssg_version' as ssg_version,
         COALESCE((
             SELECT MIN(hg.name)
@@ -98,7 +99,8 @@ WITH base_hosts AS (
             WHERE hgm.host_id = h.id
         ), '')::text AS first_group_name
     FROM hosts h
-    WHERE (sqlc.narg('search')::text IS NULL OR h.friendly_name ILIKE '%' || sqlc.narg('search') || '%' OR h.hostname ILIKE '%' || sqlc.narg('search') || '%' OR h.ip ILIKE '%' || sqlc.narg('search') || '%' OR h.os_type ILIKE '%' || sqlc.narg('search') || '%' OR h.notes ILIKE '%' || sqlc.narg('search') || '%')
+    WHERE (sqlc.narg('search')::text IS NULL OR h.friendly_name ILIKE '%' || sqlc.narg('search') || '%' OR h.hostname ILIKE '%' || sqlc.narg('search') || '%' OR h.ip ILIKE '%' || sqlc.narg('search') || '%' OR h.os_type ILIKE '%' || sqlc.narg('search') || '%' OR h.notes ILIKE '%' || sqlc.narg('search') || '%'
+        OR h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.external_id ILIKE '%' || sqlc.narg('search') || '%'))
     AND (
         sqlc.narg('group')::text IS NULL
         OR (sqlc.narg('group') = 'ungrouped' AND NOT EXISTS (SELECT 1 FROM host_group_memberships hgm WHERE hgm.host_id = h.id))
@@ -110,6 +112,45 @@ WITH base_hosts AS (
     AND (
         sqlc.narg('filter')::text IS DISTINCT FROM 'selected'
         OR h.id = ANY(sqlc.arg('selected_ids')::text[])
+    )
+    AND (COALESCE(cardinality(sqlc.arg('f_os')::text[]), 0) = 0 OR lower(h.os_type) = ANY(sqlc.arg('f_os')::text[]))
+    AND (COALESCE(cardinality(sqlc.arg('f_os_version')::text[]), 0) = 0 OR COALESCE(h.os_version, '') = ANY(sqlc.arg('f_os_version')::text[]))
+    AND (COALESCE(cardinality(sqlc.arg('f_agent_version')::text[]), 0) = 0 OR COALESCE(h.agent_version, '') = ANY(sqlc.arg('f_agent_version')::text[]))
+    AND (COALESCE(cardinality(sqlc.arg('f_config_version')::text[]), 0) = 0 OR COALESCE(h.config_version, '') = ANY(sqlc.arg('f_config_version')::text[]))
+    AND (COALESCE(cardinality(sqlc.arg('f_ssg_version')::text[]), 0) = 0 OR COALESCE(h.compliance_scanner_status->'scanner_info'->>'ssg_version', '') = ANY(sqlc.arg('f_ssg_version')::text[]))
+    AND (COALESCE(cardinality(sqlc.arg('f_auto_update')::boolean[]), 0) = 0 OR h.auto_update = ANY(sqlc.arg('f_auto_update')::boolean[]))
+    AND (COALESCE(cardinality(sqlc.arg('f_needs_reboot')::boolean[]), 0) = 0 OR COALESCE(h.needs_reboot, false) = ANY(sqlc.arg('f_needs_reboot')::boolean[]))
+    AND (
+        COALESCE(cardinality(sqlc.arg('f_group')::text[]), 0) = 0
+        OR EXISTS (SELECT 1 FROM host_group_memberships hgm WHERE hgm.host_id = h.id AND hgm.host_group_id = ANY(sqlc.arg('f_group')::text[]))
+        OR ('~none' = ANY(sqlc.arg('f_group')::text[]) AND NOT EXISTS (SELECT 1 FROM host_group_memberships hgm WHERE hgm.host_id = h.id))
+    )
+    AND (
+        COALESCE(cardinality(sqlc.arg('f_integrations')::text[]), 0) = 0
+        OR ('docker' = ANY(sqlc.arg('f_integrations')::text[]) AND h.docker_enabled)
+        OR ('compliance' = ANY(sqlc.arg('f_integrations')::text[]) AND h.compliance_enabled)
+        OR ('none' = ANY(sqlc.arg('f_integrations')::text[]) AND NOT h.docker_enabled AND NOT h.compliance_enabled)
+    )
+    AND (sqlc.narg('f_name')::text IS NULL OR h.friendly_name ILIKE '%' || sqlc.narg('f_name') || '%')
+    AND (sqlc.narg('f_hostname')::text IS NULL OR (CASE WHEN sqlc.narg('f_hostname') = '' THEN COALESCE(h.hostname, '') = '' ELSE h.hostname ILIKE '%' || sqlc.narg('f_hostname') || '%' END))
+    AND (sqlc.narg('f_ip')::text IS NULL OR (CASE WHEN sqlc.narg('f_ip') = '' THEN COALESCE(h.ip, '') = '' ELSE h.ip ILIKE '%' || sqlc.narg('f_ip') || '%' END))
+    AND (sqlc.narg('f_notes')::text IS NULL OR (CASE WHEN sqlc.narg('f_notes') = '' THEN COALESCE(h.notes, '') = '' ELSE h.notes ILIKE '%' || sqlc.narg('f_notes') || '%' END))
+    AND (sqlc.narg('hypervisor')::text IS NULL OR h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.node_host_id = sqlc.narg('hypervisor')))
+    AND (sqlc.narg('guest_kind')::text IS NULL OR (CASE WHEN sqlc.narg('guest_kind') = 'none'
+        THEN h.id NOT IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL)
+        ELSE h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.kind = sqlc.narg('guest_kind')) END))
+    AND (
+        sqlc.narg('live_connection')::text IS NULL
+        OR (h.api_id IN (SELECT unnest(sqlc.arg('connected_api_ids')::text[]))) = (sqlc.narg('live_connection') = 'connected')
+    )
+    AND (
+        sqlc.narg('live_reporting')::text IS NULL
+        OR sqlc.narg('live_reporting') = CASE
+            WHEN h.status = 'pending' THEN 'awaiting'
+            WHEN h.last_update >= (now() AT TIME ZONE 'UTC') - make_interval(mins => sqlc.arg('update_interval_minutes')::int) THEN 'reporting'
+            WHEN h.api_id IN (SELECT unnest(sqlc.arg('connected_api_ids')::text[])) THEN 'overdue'
+            ELSE 'stale'
+        END
     )
 ),
 hp_counts AS (
@@ -168,7 +209,8 @@ SELECT id, machine_id, friendly_name, hostname, ip, os_type, os_version,
     needs_reboot, reboot_reason, system_uptime, boot_time, docker_enabled, compliance_enabled, compliance_on_demand_only,
     last_update, ssg_version, updates_count, security_updates_count, total_packages_count,
     reporting_state, update_state,
-    config_version, reported_host_id, host_id_mismatch, identity_conflict_at
+    config_version, reported_host_id, host_id_mismatch, identity_conflict_at, agent_permissions,
+    report_rejected_at, report_rejected_reason, read_only_at
 FROM filtered_hosts
 ORDER BY
     CASE WHEN sqlc.arg('sort_key')::text = 'friendly_name'      AND sqlc.arg('sort_dir')::text = 'asc'  THEN friendly_name END ASC,
@@ -224,7 +266,8 @@ WITH base_hosts AS (
         h.status, h.agent_version, h.auto_update, h.notes, h.api_id,
         h.needs_reboot, h.reboot_reason, h.system_uptime, h.boot_time, h.docker_enabled, h.compliance_enabled, h.compliance_on_demand_only,
         h.last_update,
-        h.config_version, h.reported_host_id, (h.reported_host_id IS NOT NULL AND h.reported_host_id <> h.id)::boolean AS host_id_mismatch, h.identity_conflict_at,
+        h.config_version, h.reported_host_id, (h.reported_host_id IS NOT NULL AND h.reported_host_id <> h.id)::boolean AS host_id_mismatch, h.identity_conflict_at, h.agent_permissions,
+        h.report_rejected_at, h.report_rejected_reason, h.read_only_at,
         h.compliance_scanner_status->'scanner_info'->>'ssg_version' as ssg_version,
         COALESCE((
             SELECT MIN(hg.name)
@@ -243,9 +286,22 @@ WITH base_hosts AS (
             WHEN h.last_update >= sqlc.arg('overdue_threshold')::timestamp THEN 'reporting'
             WHEN h.last_update >= sqlc.arg('stale_threshold')::timestamp THEN 'overdue'
             ELSE 'stale'
-        END AS reporting_state
+        END AS reporting_state,
+        CASE WHEN sqlc.arg('sort_key')::text = 'last_patched' THEN (
+            SELECT pr.completed_at FROM patch_runs pr
+            WHERE pr.host_id = h.id AND pr.status = 'completed' AND NOT pr.dry_run AND pr.completed_at IS NOT NULL
+            ORDER BY pr.completed_at DESC
+            LIMIT 1
+        ) END AS last_patched_at,
+        CASE WHEN sqlc.arg('sort_key')::text = 'last_patch_status' THEN (
+            SELECT pr.status FROM patch_runs pr
+            WHERE pr.host_id = h.id AND NOT pr.dry_run
+            ORDER BY pr.created_at DESC, pr.id DESC
+            LIMIT 1
+        ) END AS last_patch_status
     FROM hosts h
-    WHERE (sqlc.narg('search')::text IS NULL OR h.friendly_name ILIKE '%' || sqlc.narg('search') || '%' OR h.hostname ILIKE '%' || sqlc.narg('search') || '%' OR h.ip ILIKE '%' || sqlc.narg('search') || '%' OR h.os_type ILIKE '%' || sqlc.narg('search') || '%' OR h.notes ILIKE '%' || sqlc.narg('search') || '%')
+    WHERE (sqlc.narg('search')::text IS NULL OR h.friendly_name ILIKE '%' || sqlc.narg('search') || '%' OR h.hostname ILIKE '%' || sqlc.narg('search') || '%' OR h.ip ILIKE '%' || sqlc.narg('search') || '%' OR h.os_type ILIKE '%' || sqlc.narg('search') || '%' OR h.notes ILIKE '%' || sqlc.narg('search') || '%'
+        OR h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.external_id ILIKE '%' || sqlc.narg('search') || '%'))
     AND (
         sqlc.narg('group')::text IS NULL
         OR (sqlc.narg('group') = 'ungrouped' AND NOT EXISTS (SELECT 1 FROM host_group_memberships hgm WHERE hgm.host_id = h.id))
@@ -257,6 +313,45 @@ WITH base_hosts AS (
     AND (
         sqlc.narg('filter')::text IS DISTINCT FROM 'selected'
         OR h.id = ANY(sqlc.arg('selected_ids')::text[])
+    )
+    AND (COALESCE(cardinality(sqlc.arg('f_os')::text[]), 0) = 0 OR lower(h.os_type) = ANY(sqlc.arg('f_os')::text[]))
+    AND (COALESCE(cardinality(sqlc.arg('f_os_version')::text[]), 0) = 0 OR COALESCE(h.os_version, '') = ANY(sqlc.arg('f_os_version')::text[]))
+    AND (COALESCE(cardinality(sqlc.arg('f_agent_version')::text[]), 0) = 0 OR COALESCE(h.agent_version, '') = ANY(sqlc.arg('f_agent_version')::text[]))
+    AND (COALESCE(cardinality(sqlc.arg('f_config_version')::text[]), 0) = 0 OR COALESCE(h.config_version, '') = ANY(sqlc.arg('f_config_version')::text[]))
+    AND (COALESCE(cardinality(sqlc.arg('f_ssg_version')::text[]), 0) = 0 OR COALESCE(h.compliance_scanner_status->'scanner_info'->>'ssg_version', '') = ANY(sqlc.arg('f_ssg_version')::text[]))
+    AND (COALESCE(cardinality(sqlc.arg('f_auto_update')::boolean[]), 0) = 0 OR h.auto_update = ANY(sqlc.arg('f_auto_update')::boolean[]))
+    AND (COALESCE(cardinality(sqlc.arg('f_needs_reboot')::boolean[]), 0) = 0 OR COALESCE(h.needs_reboot, false) = ANY(sqlc.arg('f_needs_reboot')::boolean[]))
+    AND (
+        COALESCE(cardinality(sqlc.arg('f_group')::text[]), 0) = 0
+        OR EXISTS (SELECT 1 FROM host_group_memberships hgm WHERE hgm.host_id = h.id AND hgm.host_group_id = ANY(sqlc.arg('f_group')::text[]))
+        OR ('~none' = ANY(sqlc.arg('f_group')::text[]) AND NOT EXISTS (SELECT 1 FROM host_group_memberships hgm WHERE hgm.host_id = h.id))
+    )
+    AND (
+        COALESCE(cardinality(sqlc.arg('f_integrations')::text[]), 0) = 0
+        OR ('docker' = ANY(sqlc.arg('f_integrations')::text[]) AND h.docker_enabled)
+        OR ('compliance' = ANY(sqlc.arg('f_integrations')::text[]) AND h.compliance_enabled)
+        OR ('none' = ANY(sqlc.arg('f_integrations')::text[]) AND NOT h.docker_enabled AND NOT h.compliance_enabled)
+    )
+    AND (sqlc.narg('f_name')::text IS NULL OR h.friendly_name ILIKE '%' || sqlc.narg('f_name') || '%')
+    AND (sqlc.narg('f_hostname')::text IS NULL OR (CASE WHEN sqlc.narg('f_hostname') = '' THEN COALESCE(h.hostname, '') = '' ELSE h.hostname ILIKE '%' || sqlc.narg('f_hostname') || '%' END))
+    AND (sqlc.narg('f_ip')::text IS NULL OR (CASE WHEN sqlc.narg('f_ip') = '' THEN COALESCE(h.ip, '') = '' ELSE h.ip ILIKE '%' || sqlc.narg('f_ip') || '%' END))
+    AND (sqlc.narg('f_notes')::text IS NULL OR (CASE WHEN sqlc.narg('f_notes') = '' THEN COALESCE(h.notes, '') = '' ELSE h.notes ILIKE '%' || sqlc.narg('f_notes') || '%' END))
+    AND (sqlc.narg('hypervisor')::text IS NULL OR h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.node_host_id = sqlc.narg('hypervisor')))
+    AND (sqlc.narg('guest_kind')::text IS NULL OR (CASE WHEN sqlc.narg('guest_kind') = 'none'
+        THEN h.id NOT IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL)
+        ELSE h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.kind = sqlc.narg('guest_kind')) END))
+    AND (
+        sqlc.narg('live_connection')::text IS NULL
+        OR (h.api_id IN (SELECT unnest(sqlc.arg('connected_api_ids')::text[]))) = (sqlc.narg('live_connection') = 'connected')
+    )
+    AND (
+        sqlc.narg('live_reporting')::text IS NULL
+        OR sqlc.narg('live_reporting') = CASE
+            WHEN h.status = 'pending' THEN 'awaiting'
+            WHEN h.last_update >= (now() AT TIME ZONE 'UTC') - make_interval(mins => sqlc.arg('update_interval_minutes')::int) THEN 'reporting'
+            WHEN h.api_id IN (SELECT unnest(sqlc.arg('connected_api_ids')::text[])) THEN 'overdue'
+            ELSE 'stale'
+        END
     )
 ),
 filtered_hosts AS (
@@ -318,25 +413,21 @@ ordered_page AS (
         CASE WHEN sqlc.arg('sort_key')::text = 'notes'            AND sqlc.arg('sort_dir')::text = 'desc' THEN notes END DESC NULLS LAST,
         CASE WHEN sqlc.arg('sort_key')::text = 'integrations'     AND sqlc.arg('sort_dir')::text = 'asc'  THEN integrations_count END ASC,
         CASE WHEN sqlc.arg('sort_key')::text = 'integrations'     AND sqlc.arg('sort_dir')::text = 'desc' THEN integrations_count END DESC,
+        CASE WHEN sqlc.arg('sort_key')::text = 'last_patched'     AND sqlc.arg('sort_dir')::text = 'asc'  THEN last_patched_at END ASC NULLS LAST,
+        CASE WHEN sqlc.arg('sort_key')::text = 'last_patched'     AND sqlc.arg('sort_dir')::text = 'desc' THEN last_patched_at END DESC NULLS LAST,
+        CASE WHEN sqlc.arg('sort_key')::text = 'last_patch_status'AND sqlc.arg('sort_dir')::text = 'asc'  THEN last_patch_status END ASC NULLS LAST,
+        CASE WHEN sqlc.arg('sort_key')::text = 'last_patch_status'AND sqlc.arg('sort_dir')::text = 'desc' THEN last_patch_status END DESC NULLS LAST,
         last_update DESC NULLS LAST,
         id ASC
     LIMIT  sqlc.arg('row_limit')::int
     OFFSET sqlc.arg('row_offset')::int
-),
-page_counts AS (
-    SELECT hp.host_id,
-           COUNT(*) FILTER (WHERE hp.needs_update)::int                          AS updates_count,
-           COUNT(*) FILTER (WHERE hp.needs_update AND hp.is_security_update)::int AS security_count,
-           COUNT(*)::int                                                         AS total_count
-    FROM host_packages hp
-    JOIN ordered_page op ON op.id = hp.host_id
-    GROUP BY hp.host_id
 )
 SELECT op.id, op.machine_id, op.friendly_name, op.hostname, op.ip, op.os_type, op.os_version,
     op.status, op.agent_version, op.auto_update, op.notes, op.api_id,
     op.needs_reboot, op.reboot_reason, op.system_uptime, op.boot_time, op.docker_enabled, op.compliance_enabled, op.compliance_on_demand_only,
     op.last_update, op.ssg_version,
-    op.config_version, op.reported_host_id, op.host_id_mismatch, op.identity_conflict_at,
+    op.config_version, op.reported_host_id, op.host_id_mismatch, op.identity_conflict_at, op.agent_permissions,
+    op.report_rejected_at, op.report_rejected_reason, op.read_only_at,
     COALESCE(pc.updates_count, 0)::int AS updates_count,
     COALESCE(pc.security_count, 0)::int AS security_updates_count,
     COALESCE(pc.total_count, 0)::int AS total_packages_count,
@@ -347,7 +438,13 @@ SELECT op.id, op.machine_id, op.friendly_name, op.hostname, op.ip, op.os_type, o
         ELSE 'up_to_date'
     END AS update_state
 FROM ordered_page op
-LEFT JOIN page_counts pc ON pc.host_id = op.id
+LEFT JOIN LATERAL (
+    SELECT COUNT(*) FILTER (WHERE hp.needs_update)::int                          AS updates_count,
+           COUNT(*) FILTER (WHERE hp.needs_update AND hp.is_security_update)::int AS security_count,
+           COUNT(*)::int                                                         AS total_count
+    FROM host_packages hp
+    WHERE hp.host_id = op.id
+) pc ON true
 ORDER BY
     CASE WHEN sqlc.arg('sort_key')::text = 'friendly_name'    AND sqlc.arg('sort_dir')::text = 'asc'  THEN op.friendly_name END ASC,
     CASE WHEN sqlc.arg('sort_key')::text = 'friendly_name'    AND sqlc.arg('sort_dir')::text = 'desc' THEN op.friendly_name END DESC,
@@ -380,8 +477,35 @@ ORDER BY
     CASE WHEN sqlc.arg('sort_key')::text = 'notes'            AND sqlc.arg('sort_dir')::text = 'desc' THEN op.notes END DESC NULLS LAST,
     CASE WHEN sqlc.arg('sort_key')::text = 'integrations'     AND sqlc.arg('sort_dir')::text = 'asc'  THEN op.integrations_count END ASC,
     CASE WHEN sqlc.arg('sort_key')::text = 'integrations'     AND sqlc.arg('sort_dir')::text = 'desc' THEN op.integrations_count END DESC,
+    CASE WHEN sqlc.arg('sort_key')::text = 'last_patched'     AND sqlc.arg('sort_dir')::text = 'asc'  THEN op.last_patched_at END ASC NULLS LAST,
+    CASE WHEN sqlc.arg('sort_key')::text = 'last_patched'     AND sqlc.arg('sort_dir')::text = 'desc' THEN op.last_patched_at END DESC NULLS LAST,
+    CASE WHEN sqlc.arg('sort_key')::text = 'last_patch_status'AND sqlc.arg('sort_dir')::text = 'asc'  THEN op.last_patch_status END ASC NULLS LAST,
+    CASE WHEN sqlc.arg('sort_key')::text = 'last_patch_status'AND sqlc.arg('sort_dir')::text = 'desc' THEN op.last_patch_status END DESC NULLS LAST,
     op.last_update DESC NULLS LAST,
     op.id ASC;
+
+-- name: GetHostsLastPatch :many
+-- Hosts without a real run are left out.
+WITH page AS (
+    SELECT unnest(sqlc.arg('host_ids')::text[]) AS host_id
+)
+SELECT lr.host_id,
+    (
+        SELECT pr.completed_at FROM patch_runs pr
+        WHERE pr.host_id = lr.host_id AND pr.status = 'completed' AND NOT pr.dry_run AND pr.completed_at IS NOT NULL
+        ORDER BY pr.completed_at DESC
+        LIMIT 1
+    )::timestamp AS last_patched_at,
+    lr.id AS run_id, lr.status, lr.scheduled_at,
+    (lr.agent_end_pending AND lr.status IN ('running', 'cancelled'))::boolean AS stopping
+FROM page
+JOIN LATERAL (
+    SELECT pr.host_id, pr.id, pr.status, pr.scheduled_at, pr.agent_end_pending
+    FROM patch_runs pr
+    WHERE pr.host_id = page.host_id AND NOT pr.dry_run
+    ORDER BY pr.created_at DESC, pr.id DESC
+    LIMIT 1
+) lr ON true;
 
 -- name: CountHostsForList :one
 -- Total count matching the same filter set as GetHostsWithCounts. Used by
@@ -390,7 +514,8 @@ ORDER BY
 WITH base_hosts AS (
     SELECT h.id, h.status, h.last_update, h.needs_reboot
     FROM hosts h
-    WHERE (sqlc.narg('search')::text IS NULL OR h.friendly_name ILIKE '%' || sqlc.narg('search') || '%' OR h.hostname ILIKE '%' || sqlc.narg('search') || '%' OR h.ip ILIKE '%' || sqlc.narg('search') || '%' OR h.os_type ILIKE '%' || sqlc.narg('search') || '%' OR h.notes ILIKE '%' || sqlc.narg('search') || '%')
+    WHERE (sqlc.narg('search')::text IS NULL OR h.friendly_name ILIKE '%' || sqlc.narg('search') || '%' OR h.hostname ILIKE '%' || sqlc.narg('search') || '%' OR h.ip ILIKE '%' || sqlc.narg('search') || '%' OR h.os_type ILIKE '%' || sqlc.narg('search') || '%' OR h.notes ILIKE '%' || sqlc.narg('search') || '%'
+        OR h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.external_id ILIKE '%' || sqlc.narg('search') || '%'))
     AND (
         sqlc.narg('group')::text IS NULL
         OR (sqlc.narg('group') = 'ungrouped' AND NOT EXISTS (SELECT 1 FROM host_group_memberships hgm WHERE hgm.host_id = h.id))
@@ -402,6 +527,45 @@ WITH base_hosts AS (
     AND (
         sqlc.narg('filter')::text IS DISTINCT FROM 'selected'
         OR h.id = ANY(sqlc.arg('selected_ids')::text[])
+    )
+    AND (COALESCE(cardinality(sqlc.arg('f_os')::text[]), 0) = 0 OR lower(h.os_type) = ANY(sqlc.arg('f_os')::text[]))
+    AND (COALESCE(cardinality(sqlc.arg('f_os_version')::text[]), 0) = 0 OR COALESCE(h.os_version, '') = ANY(sqlc.arg('f_os_version')::text[]))
+    AND (COALESCE(cardinality(sqlc.arg('f_agent_version')::text[]), 0) = 0 OR COALESCE(h.agent_version, '') = ANY(sqlc.arg('f_agent_version')::text[]))
+    AND (COALESCE(cardinality(sqlc.arg('f_config_version')::text[]), 0) = 0 OR COALESCE(h.config_version, '') = ANY(sqlc.arg('f_config_version')::text[]))
+    AND (COALESCE(cardinality(sqlc.arg('f_ssg_version')::text[]), 0) = 0 OR COALESCE(h.compliance_scanner_status->'scanner_info'->>'ssg_version', '') = ANY(sqlc.arg('f_ssg_version')::text[]))
+    AND (COALESCE(cardinality(sqlc.arg('f_auto_update')::boolean[]), 0) = 0 OR h.auto_update = ANY(sqlc.arg('f_auto_update')::boolean[]))
+    AND (COALESCE(cardinality(sqlc.arg('f_needs_reboot')::boolean[]), 0) = 0 OR COALESCE(h.needs_reboot, false) = ANY(sqlc.arg('f_needs_reboot')::boolean[]))
+    AND (
+        COALESCE(cardinality(sqlc.arg('f_group')::text[]), 0) = 0
+        OR EXISTS (SELECT 1 FROM host_group_memberships hgm WHERE hgm.host_id = h.id AND hgm.host_group_id = ANY(sqlc.arg('f_group')::text[]))
+        OR ('~none' = ANY(sqlc.arg('f_group')::text[]) AND NOT EXISTS (SELECT 1 FROM host_group_memberships hgm WHERE hgm.host_id = h.id))
+    )
+    AND (
+        COALESCE(cardinality(sqlc.arg('f_integrations')::text[]), 0) = 0
+        OR ('docker' = ANY(sqlc.arg('f_integrations')::text[]) AND h.docker_enabled)
+        OR ('compliance' = ANY(sqlc.arg('f_integrations')::text[]) AND h.compliance_enabled)
+        OR ('none' = ANY(sqlc.arg('f_integrations')::text[]) AND NOT h.docker_enabled AND NOT h.compliance_enabled)
+    )
+    AND (sqlc.narg('f_name')::text IS NULL OR h.friendly_name ILIKE '%' || sqlc.narg('f_name') || '%')
+    AND (sqlc.narg('f_hostname')::text IS NULL OR (CASE WHEN sqlc.narg('f_hostname') = '' THEN COALESCE(h.hostname, '') = '' ELSE h.hostname ILIKE '%' || sqlc.narg('f_hostname') || '%' END))
+    AND (sqlc.narg('f_ip')::text IS NULL OR (CASE WHEN sqlc.narg('f_ip') = '' THEN COALESCE(h.ip, '') = '' ELSE h.ip ILIKE '%' || sqlc.narg('f_ip') || '%' END))
+    AND (sqlc.narg('f_notes')::text IS NULL OR (CASE WHEN sqlc.narg('f_notes') = '' THEN COALESCE(h.notes, '') = '' ELSE h.notes ILIKE '%' || sqlc.narg('f_notes') || '%' END))
+    AND (sqlc.narg('hypervisor')::text IS NULL OR h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.node_host_id = sqlc.narg('hypervisor')))
+    AND (sqlc.narg('guest_kind')::text IS NULL OR (CASE WHEN sqlc.narg('guest_kind') = 'none'
+        THEN h.id NOT IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL)
+        ELSE h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.kind = sqlc.narg('guest_kind')) END))
+    AND (
+        sqlc.narg('live_connection')::text IS NULL
+        OR (h.api_id IN (SELECT unnest(sqlc.arg('connected_api_ids')::text[]))) = (sqlc.narg('live_connection') = 'connected')
+    )
+    AND (
+        sqlc.narg('live_reporting')::text IS NULL
+        OR sqlc.narg('live_reporting') = CASE
+            WHEN h.status = 'pending' THEN 'awaiting'
+            WHEN h.last_update >= (now() AT TIME ZONE 'UTC') - make_interval(mins => sqlc.arg('update_interval_minutes')::int) THEN 'reporting'
+            WHEN h.api_id IN (SELECT unnest(sqlc.arg('connected_api_ids')::text[])) THEN 'overdue'
+            ELSE 'stale'
+        END
     )
 ),
 filtered_hosts AS (
@@ -435,6 +599,146 @@ WHERE (
 )
 AND (sqlc.arg('reboot_only')::boolean = false OR needs_reboot = true)
 AND (sqlc.arg('hide_stale')::boolean = false OR is_stale = false);
+
+-- name: GetHostColumnFacet :many
+-- Distinct values of one host column with their counts, under the same
+-- filter set as CountHostsForList. The caller clears the column's own filter.
+WITH base_hosts AS (
+    SELECT h.id, h.api_id, h.status, h.last_update, h.needs_reboot, h.os_type, h.os_version, h.agent_version,
+        h.config_version, h.auto_update, h.docker_enabled, h.compliance_enabled,
+        h.compliance_scanner_status->'scanner_info'->>'ssg_version' AS ssg_version
+    FROM hosts h
+    WHERE (sqlc.narg('search')::text IS NULL OR h.friendly_name ILIKE '%' || sqlc.narg('search') || '%' OR h.hostname ILIKE '%' || sqlc.narg('search') || '%' OR h.ip ILIKE '%' || sqlc.narg('search') || '%' OR h.os_type ILIKE '%' || sqlc.narg('search') || '%' OR h.notes ILIKE '%' || sqlc.narg('search') || '%'
+        OR h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.external_id ILIKE '%' || sqlc.narg('search') || '%'))
+    AND (
+        sqlc.narg('group')::text IS NULL
+        OR (sqlc.narg('group') = 'ungrouped' AND NOT EXISTS (SELECT 1 FROM host_group_memberships hgm WHERE hgm.host_id = h.id))
+        OR (sqlc.narg('group') != 'ungrouped' AND EXISTS (SELECT 1 FROM host_group_memberships hgm WHERE hgm.host_id = h.id AND hgm.host_group_id = sqlc.narg('group')))
+    )
+    AND (sqlc.narg('status')::text IS NULL OR h.status = sqlc.narg('status'))
+    AND (sqlc.narg('os')::text IS NULL OR h.os_type ILIKE sqlc.narg('os'))
+    AND (sqlc.narg('os_version')::text IS NULL OR h.os_version ILIKE sqlc.narg('os_version'))
+    AND (
+        sqlc.narg('filter')::text IS DISTINCT FROM 'selected'
+        OR h.id = ANY(sqlc.arg('selected_ids')::text[])
+    )
+    AND (COALESCE(cardinality(sqlc.arg('f_os')::text[]), 0) = 0 OR lower(h.os_type) = ANY(sqlc.arg('f_os')::text[]))
+    AND (COALESCE(cardinality(sqlc.arg('f_os_version')::text[]), 0) = 0 OR COALESCE(h.os_version, '') = ANY(sqlc.arg('f_os_version')::text[]))
+    AND (COALESCE(cardinality(sqlc.arg('f_agent_version')::text[]), 0) = 0 OR COALESCE(h.agent_version, '') = ANY(sqlc.arg('f_agent_version')::text[]))
+    AND (COALESCE(cardinality(sqlc.arg('f_config_version')::text[]), 0) = 0 OR COALESCE(h.config_version, '') = ANY(sqlc.arg('f_config_version')::text[]))
+    AND (COALESCE(cardinality(sqlc.arg('f_ssg_version')::text[]), 0) = 0 OR COALESCE(h.compliance_scanner_status->'scanner_info'->>'ssg_version', '') = ANY(sqlc.arg('f_ssg_version')::text[]))
+    AND (COALESCE(cardinality(sqlc.arg('f_auto_update')::boolean[]), 0) = 0 OR h.auto_update = ANY(sqlc.arg('f_auto_update')::boolean[]))
+    AND (COALESCE(cardinality(sqlc.arg('f_needs_reboot')::boolean[]), 0) = 0 OR COALESCE(h.needs_reboot, false) = ANY(sqlc.arg('f_needs_reboot')::boolean[]))
+    AND (
+        COALESCE(cardinality(sqlc.arg('f_group')::text[]), 0) = 0
+        OR EXISTS (SELECT 1 FROM host_group_memberships hgm WHERE hgm.host_id = h.id AND hgm.host_group_id = ANY(sqlc.arg('f_group')::text[]))
+        OR ('~none' = ANY(sqlc.arg('f_group')::text[]) AND NOT EXISTS (SELECT 1 FROM host_group_memberships hgm WHERE hgm.host_id = h.id))
+    )
+    AND (
+        COALESCE(cardinality(sqlc.arg('f_integrations')::text[]), 0) = 0
+        OR ('docker' = ANY(sqlc.arg('f_integrations')::text[]) AND h.docker_enabled)
+        OR ('compliance' = ANY(sqlc.arg('f_integrations')::text[]) AND h.compliance_enabled)
+        OR ('none' = ANY(sqlc.arg('f_integrations')::text[]) AND NOT h.docker_enabled AND NOT h.compliance_enabled)
+    )
+    AND (sqlc.narg('f_name')::text IS NULL OR h.friendly_name ILIKE '%' || sqlc.narg('f_name') || '%')
+    AND (sqlc.narg('f_hostname')::text IS NULL OR (CASE WHEN sqlc.narg('f_hostname') = '' THEN COALESCE(h.hostname, '') = '' ELSE h.hostname ILIKE '%' || sqlc.narg('f_hostname') || '%' END))
+    AND (sqlc.narg('f_ip')::text IS NULL OR (CASE WHEN sqlc.narg('f_ip') = '' THEN COALESCE(h.ip, '') = '' ELSE h.ip ILIKE '%' || sqlc.narg('f_ip') || '%' END))
+    AND (sqlc.narg('f_notes')::text IS NULL OR (CASE WHEN sqlc.narg('f_notes') = '' THEN COALESCE(h.notes, '') = '' ELSE h.notes ILIKE '%' || sqlc.narg('f_notes') || '%' END))
+    AND (sqlc.narg('hypervisor')::text IS NULL OR h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.node_host_id = sqlc.narg('hypervisor')))
+    AND (sqlc.narg('guest_kind')::text IS NULL OR (CASE WHEN sqlc.narg('guest_kind') = 'none'
+        THEN h.id NOT IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL)
+        ELSE h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.kind = sqlc.narg('guest_kind')) END))
+    AND (
+        sqlc.narg('live_connection')::text IS NULL
+        OR (h.api_id IN (SELECT unnest(sqlc.arg('connected_api_ids')::text[]))) = (sqlc.narg('live_connection') = 'connected')
+    )
+    AND (
+        sqlc.narg('live_reporting')::text IS NULL
+        OR sqlc.narg('live_reporting') = CASE
+            WHEN h.status = 'pending' THEN 'awaiting'
+            WHEN h.last_update >= (now() AT TIME ZONE 'UTC') - make_interval(mins => sqlc.arg('update_interval_minutes')::int) THEN 'reporting'
+            WHEN h.api_id IN (SELECT unnest(sqlc.arg('connected_api_ids')::text[])) THEN 'overdue'
+            ELSE 'stale'
+        END
+    )
+),
+filtered_hosts AS (
+    SELECT bh.*,
+           (bh.status = 'active' AND bh.last_update < sqlc.arg('stale_threshold')::timestamp) AS is_stale,
+           CASE
+               WHEN bh.status = 'active' AND bh.last_update < sqlc.arg('stale_threshold')::timestamp THEN 'inactive'
+               ELSE bh.status
+           END AS effective_status
+    FROM base_hosts bh
+),
+matching AS (
+    SELECT *
+    FROM filtered_hosts
+    WHERE (
+        sqlc.narg('filter')::text IS NULL
+        OR (sqlc.narg('filter') = 'needsUpdates' AND EXISTS (
+            SELECT 1 FROM host_packages hp WHERE hp.host_id = filtered_hosts.id AND hp.needs_update
+        ))
+        OR (sqlc.narg('filter') = 'inactive' AND effective_status = 'inactive')
+        OR (sqlc.narg('filter') = 'upToDate' AND is_stale = false AND EXISTS (
+            SELECT 1 FROM host_packages hp WHERE hp.host_id = filtered_hosts.id
+        ) AND NOT EXISTS (
+            SELECT 1 FROM host_packages hp WHERE hp.host_id = filtered_hosts.id AND hp.needs_update
+        ))
+        OR (sqlc.narg('filter') = 'awaitingData' AND NOT EXISTS (
+            SELECT 1 FROM host_packages hp WHERE hp.host_id = filtered_hosts.id
+        ))
+        OR (sqlc.narg('filter') = 'stale' AND is_stale = true)
+        OR (sqlc.narg('filter') = 'selected')
+    )
+    AND (sqlc.arg('reboot_only')::boolean = false OR needs_reboot = true)
+    AND (sqlc.arg('hide_stale')::boolean = false OR is_stale = false)
+),
+facet_values AS (
+    SELECT CASE sqlc.arg('facet_column')::text
+            WHEN 'os' THEN lower(m.os_type)
+            WHEN 'os_version' THEN COALESCE(m.os_version, '')
+            WHEN 'agent_version' THEN COALESCE(m.agent_version, '')
+            WHEN 'config_version' THEN COALESCE(m.config_version, '')
+            WHEN 'ssg_version' THEN COALESCE(m.ssg_version, '')
+            WHEN 'auto_update' THEN m.auto_update::text
+            WHEN 'needs_reboot' THEN COALESCE(m.needs_reboot, false)::text
+            WHEN 'connection' THEN CASE WHEN m.api_id IN (SELECT unnest(sqlc.arg('connected_api_ids')::text[])) THEN 'connected' ELSE 'offline' END
+            WHEN 'reporting' THEN CASE
+                WHEN m.status = 'pending' THEN 'awaiting'
+                WHEN m.last_update >= (now() AT TIME ZONE 'UTC') - make_interval(mins => sqlc.arg('update_interval_minutes')::int) THEN 'reporting'
+                WHEN m.api_id IN (SELECT unnest(sqlc.arg('connected_api_ids')::text[])) THEN 'overdue'
+                ELSE 'stale'
+            END
+        END AS value,
+        NULL::text AS label
+    FROM matching m
+    WHERE sqlc.arg('facet_column')::text NOT IN ('group', 'integrations')
+    UNION ALL
+    SELECT COALESCE(hgm.host_group_id, '~none') AS value, COALESCE(hg.name, 'No group') AS label
+    FROM matching m
+    LEFT JOIN host_group_memberships hgm ON hgm.host_id = m.id
+    LEFT JOIN host_groups hg ON hg.id = hgm.host_group_id
+    WHERE sqlc.arg('facet_column')::text = 'group'
+    UNION ALL
+    SELECT x.value, NULL::text AS label
+    FROM matching m
+    CROSS JOIN LATERAL (VALUES
+        (CASE WHEN m.docker_enabled THEN 'docker' END),
+        (CASE WHEN m.compliance_enabled THEN 'compliance' END),
+        (CASE WHEN NOT m.docker_enabled AND NOT m.compliance_enabled THEN 'none' END)
+    ) AS x(value)
+    WHERE sqlc.arg('facet_column')::text = 'integrations' AND x.value IS NOT NULL
+)
+SELECT fv.value::text AS value,
+       COUNT(*)::int AS count,
+       (COUNT(*) OVER ())::int AS distinct_count
+FROM facet_values fv
+WHERE fv.value IS NOT NULL
+  AND (sqlc.narg('facet_search')::text IS NULL OR COALESCE(fv.label, fv.value) ILIKE '%' || sqlc.narg('facet_search') || '%')
+GROUP BY fv.value
+ORDER BY COUNT(*) DESC, fv.value ASC
+LIMIT sqlc.arg('facet_limit')::int;
 
 -- name: GetHostCounts :one
 -- Cheap host-only counts for the sidebar / navbar widgets. Replaces the
@@ -477,10 +781,15 @@ JOIN packages p ON p.id = hp.package_id
 WHERE hp.host_id = $1
 ORDER BY hp.needs_update DESC;
 
+-- name: GetHostPackagesReadSize :one
+-- How much GetHostPackagesForScopedApi reads: its rows, and the bytes of the descriptions.
+SELECT COUNT(*)::bigint AS row_count, COALESCE(SUM(LEAST(octet_length(p.description), 1000)), 0)::bigint AS text_bytes
+FROM host_packages hp JOIN packages p ON p.id = hp.package_id WHERE hp.host_id = $1;
+
 -- name: GetHostPackagesForScopedApi :many
 SELECT hp.id, hp.host_id, hp.package_id, hp.current_version, hp.available_version,
     hp.needs_update, hp.is_security_update, hp.last_checked,
-    p.name as pkg_name, p.description as pkg_description, p.category as pkg_category
+    p.name as pkg_name, COALESCE((CASE WHEN octet_length(p.description) <= 1000 OR char_length(p.description) <= 1000 THEN p.description ELSE left(p.description, 1000) || ' [...]' END), '')::text AS pkg_description, p.category as pkg_category
 FROM host_packages hp
 JOIN packages p ON p.id = hp.package_id
 WHERE hp.host_id = $1
@@ -506,7 +815,8 @@ SELECT id, username, email, first_name, last_name, role, last_login, created_at,
 FROM users WHERE last_login IS NOT NULL ORDER BY last_login DESC LIMIT $1;
 
 -- name: GetRecentHosts :many
-SELECT id, friendly_name, hostname, last_update, status
+SELECT id, friendly_name, hostname, ip, os_type, os_version, architecture, status, last_update, agent_version, docker_enabled, needs_reboot,
+    api_id, host_down_alerts_enabled, read_only_at
 FROM hosts ORDER BY last_update DESC LIMIT $1;
 
 -- name: GetUpdateTrends :many

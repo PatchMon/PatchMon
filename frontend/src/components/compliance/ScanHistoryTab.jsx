@@ -13,7 +13,16 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { useHasMacHosts, useHasWindowsHosts } from "../../hooks/useHasMacHosts";
 import { complianceAPI } from "../../utils/complianceApi";
+import {
+	profileTypeBadgeClass,
+	profileTypeLabel,
+} from "../../utils/complianceProfiles";
+import { failedToLoad } from "../../utils/loadErrors";
+import LoadError from "../LoadError";
+import RunApiCredential from "../patching/RunApiCredential";
+import TableShell from "../ui/TableShell";
 
 const STATUS_CONFIG = {
 	completed: {
@@ -42,11 +51,6 @@ const STATUS_CONFIG = {
 	},
 };
 
-const PROFILE_TYPE_LABELS = {
-	openscap: "OpenSCAP",
-	"docker-bench": "Docker Bench",
-};
-
 const format_duration = (ms) => {
 	if (ms == null) return " -";
 	if (ms < 1000) return `${ms}ms`;
@@ -58,6 +62,8 @@ const format_duration = (ms) => {
 };
 
 const ScanHistoryTab = ({ scanned_hosts }) => {
+	const hasMacHosts = useHasMacHosts();
+	const hasWindowsHosts = useHasWindowsHosts();
 	const [page, set_page] = useState(0);
 	const [status_filter, set_status_filter] = useState("");
 	const [type_filter, set_type_filter] = useState("");
@@ -79,7 +85,7 @@ const ScanHistoryTab = ({ scanned_hosts }) => {
 		};
 	}, [search]);
 
-	const { data, isLoading } = useQuery({
+	const historyQuery = useQuery({
 		queryKey: [
 			"compliance-scan-history",
 			page,
@@ -99,6 +105,7 @@ const ScanHistoryTab = ({ scanned_hosts }) => {
 		staleTime: 30 * 1000,
 		placeholderData: keepPreviousData,
 	});
+	const { data, isLoading } = historyQuery;
 
 	const scans = data?.scans || [];
 	const { total = 0, total_pages = 1 } = data?.pagination || {};
@@ -147,6 +154,10 @@ const ScanHistoryTab = ({ scanned_hosts }) => {
 						<option value="">All Types</option>
 						<option value="openscap">OpenSCAP</option>
 						<option value="docker-bench">Docker Bench</option>
+						{hasMacHosts && <option value="mscp">mSCP (macOS)</option>}
+						{hasWindowsHosts && (
+							<option value="windows-baseline">Windows baseline</option>
+						)}
 					</select>
 
 					{host_options.length > 0 && (
@@ -206,6 +217,10 @@ const ScanHistoryTab = ({ scanned_hosts }) => {
 					<div className="flex items-center justify-center py-16">
 						<RefreshCw className="h-6 w-6 animate-spin text-secondary-400 dark:text-white" />
 					</div>
+				) : failedToLoad(historyQuery) ? (
+					<div className="p-4">
+						<LoadError query={historyQuery} what="the scan history" />
+					</div>
 				) : scans.length === 0 ? (
 					<div className="text-center py-16 text-secondary-400 dark:text-white">
 						<Shield className="h-10 w-10 mx-auto mb-3" />
@@ -219,29 +234,29 @@ const ScanHistoryTab = ({ scanned_hosts }) => {
 						</p>
 					</div>
 				) : (
-					<div className="overflow-x-auto">
+					<TableShell>
 						<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 							<thead className="bg-secondary-50 dark:bg-secondary-700">
 								<tr>
-									<th className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider whitespace-nowrap">
+									<th className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap">
 										Host
 									</th>
-									<th className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider whitespace-nowrap">
+									<th className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap">
 										Profile
 									</th>
-									<th className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider whitespace-nowrap">
+									<th className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap">
 										Status
 									</th>
-									<th className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider whitespace-nowrap">
+									<th className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap">
 										Outcome
 									</th>
-									<th className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider whitespace-nowrap">
+									<th className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap">
 										Duration
 									</th>
-									<th className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider whitespace-nowrap">
+									<th className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap">
 										Rules
 									</th>
-									<th className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider whitespace-nowrap">
+									<th className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap">
 										Started
 									</th>
 								</tr>
@@ -271,14 +286,11 @@ const ScanHistoryTab = ({ scanned_hosts }) => {
 											<td className="px-3 sm:px-4 py-2 whitespace-nowrap">
 												<div className="flex items-center gap-2">
 													<span
-														className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium ${
-															scan.profile_type === "docker-bench"
-																? "bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300"
-																: "bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300"
-														}`}
+														className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium ${profileTypeBadgeClass(
+															scan.profile_type,
+														)}`}
 													>
-														{PROFILE_TYPE_LABELS[scan.profile_type] ||
-															scan.profile_type}
+														{profileTypeLabel(scan.profile_type, "")}
 													</span>
 													<span className="text-sm text-secondary-500 dark:text-white truncate max-w-[180px]">
 														{scan.profile_name}
@@ -325,7 +337,10 @@ const ScanHistoryTab = ({ scanned_hosts }) => {
 														{scan.error_message || "Scan failed"}
 													</span>
 												) : scan.status === "cancelled" ? (
-													<span className="text-sm text-secondary-500 dark:text-white">
+													<span
+														className="text-sm text-secondary-500 dark:text-white max-w-[280px] truncate block"
+														title={scan.error_message || ""}
+													>
 														{scan.error_message || "Scan cancelled"}
 													</span>
 												) : (
@@ -366,13 +381,17 @@ const ScanHistoryTab = ({ scanned_hosts }) => {
 															addSuffix: true,
 														})
 													: " -"}
+												<RunApiCredential
+													run={scan}
+													className="max-w-[16rem]"
+												/>
 											</td>
 										</tr>
 									);
 								})}
 							</tbody>
 						</table>
-					</div>
+					</TableShell>
 				)}
 			</div>
 

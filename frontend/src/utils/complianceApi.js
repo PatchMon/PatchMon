@@ -17,7 +17,7 @@ export const complianceAPI = {
 			params: profileType ? { profile_type: profileType } : {},
 		}),
 
-	// Get latest scan summary for each profile type (openscap, docker-bench)
+	// Get latest scan summary for each profile type (openscap, docker-bench, mscp)
 	getLatestScansByType: (hostId) =>
 		api.get(`/compliance/scans/${hostId}/latest-by-type`),
 

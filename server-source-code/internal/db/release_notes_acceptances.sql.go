@@ -9,8 +9,19 @@ import (
 	"context"
 )
 
+const deleteOldReleaseNotesAcceptances = `-- name: DeleteOldReleaseNotesAcceptances :exec
+DELETE FROM release_notes_acceptances r WHERE r.user_id = $1 AND r.id NOT IN (
+    SELECT k.id FROM release_notes_acceptances k WHERE k.user_id = $1 AND octet_length(k.version) <= 50 ORDER BY k.accepted_at DESC, k.id LIMIT 50)
+`
+
+// Keeps what GetAcceptedVersionsByUserID returns.
+func (q *Queries) DeleteOldReleaseNotesAcceptances(ctx context.Context, userID string) error {
+	_, err := q.db.Exec(ctx, deleteOldReleaseNotesAcceptances, userID)
+	return err
+}
+
 const getAcceptedVersionsByUserID = `-- name: GetAcceptedVersionsByUserID :many
-SELECT version FROM release_notes_acceptances WHERE user_id = $1
+SELECT version FROM release_notes_acceptances WHERE user_id = $1 AND octet_length(version) <= 50 ORDER BY accepted_at DESC, id LIMIT 50
 `
 
 func (q *Queries) GetAcceptedVersionsByUserID(ctx context.Context, userID string) ([]string, error) {

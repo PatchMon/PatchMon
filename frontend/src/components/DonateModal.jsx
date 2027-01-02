@@ -1,10 +1,16 @@
 import { Heart } from "lucide-react";
+import { useRef } from "react";
 import BuyMeACoffeeIcon from "./BuyMeACoffeeIcon";
 import ModalPortal from "./ui/ModalPortal";
+import { useDialogFocus } from "./ui/useDialogFocus";
 
 const DONATE_URL = "https://buymeacoffee.com/iby___";
 
 const DonateModal = ({ isOpen, onClose }) => {
+	const panelRef = useRef(null);
+	const closeRef = useRef(null);
+	useDialogFocus(panelRef, { isOpen, onClose, initialFocusRef: closeRef });
+
 	if (!isOpen) return null;
 
 	const handleDonate = () => {
@@ -22,20 +28,30 @@ const DonateModal = ({ isOpen, onClose }) => {
 					aria-label="Close modal"
 				/>
 
-				<div className="inline-block align-bottom bg-white dark:bg-secondary-800 rounded-lg text-left overflow-hidden shadow-xl transform transition-all sm:my-8 sm:align-middle sm:max-w-2xl sm:w-full">
+				<div
+					ref={panelRef}
+					role="dialog"
+					aria-modal="true"
+					aria-labelledby="donate-modal-title"
+					className="inline-block align-bottom bg-white dark:bg-secondary-800 rounded-lg text-left overflow-hidden shadow-xl transform transition-all sm:my-8 sm:align-middle sm:max-w-2xl sm:w-full"
+				>
 					<div className="bg-white dark:bg-secondary-800 px-4 pt-5 pb-4 sm:p-6 sm:pb-4">
 						{/* Header */}
 						<div className="flex items-center justify-between mb-4">
 							<div className="flex items-center gap-2">
 								<Heart className="h-5 w-5 text-primary-600 dark:text-primary-400 fill-current" />
-								<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
+								<h3
+									id="donate-modal-title"
+									className="text-lg font-medium text-secondary-900 dark:text-white"
+								>
 									A Personal Note
 								</h3>
 							</div>
 							<button
+								ref={closeRef}
 								type="button"
 								onClick={onClose}
-								className="inline-flex items-center px-3 py-1.5 text-sm font-medium text-secondary-700 dark:text-white bg-secondary-100 dark:bg-secondary-700 border border-secondary-300 dark:border-secondary-600 rounded-md hover:bg-secondary-200 dark:hover:bg-secondary-600 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-secondary-500 transition-colors"
+								className="btn-outline px-3 py-1.5"
 								aria-label="Close"
 							>
 								Close

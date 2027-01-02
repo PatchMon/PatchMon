@@ -9,6 +9,7 @@ WITH filtered_repositories AS (
     AND (sqlc.narg('search')::text IS NULL OR r.name ILIKE '%' || sqlc.narg('search') || '%' OR r.url ILIKE '%' || sqlc.narg('search') || '%' OR r.distribution ILIKE '%' || sqlc.narg('search') || '%' OR COALESCE(r.description, '') ILIKE '%' || sqlc.narg('search') || '%')
     AND (sqlc.narg('status')::text IS NULL OR (sqlc.narg('status') = 'active' AND r.is_active = true) OR (sqlc.narg('status') = 'inactive' AND r.is_active = false))
     AND (sqlc.narg('type')::text IS NULL OR (sqlc.narg('type') = 'secure' AND r.is_secure = true) OR (sqlc.narg('type') = 'insecure' AND r.is_secure = false))
+    AND (sqlc.narg('stale')::boolean IS NOT TRUE OR NOT EXISTS (SELECT 1 FROM host_repositories hr2 WHERE hr2.repository_id = r.id))
 ),
 repo_counts AS (
     SELECT hr.repository_id, COUNT(*)::int AS host_count
@@ -48,7 +49,8 @@ FROM repositories r
 WHERE (sqlc.narg('host_id')::text IS NULL OR EXISTS (SELECT 1 FROM host_repositories hr WHERE hr.repository_id = r.id AND hr.host_id = sqlc.narg('host_id')))
 AND (sqlc.narg('search')::text IS NULL OR r.name ILIKE '%' || sqlc.narg('search') || '%' OR r.url ILIKE '%' || sqlc.narg('search') || '%' OR r.distribution ILIKE '%' || sqlc.narg('search') || '%' OR COALESCE(r.description, '') ILIKE '%' || sqlc.narg('search') || '%')
 AND (sqlc.narg('status')::text IS NULL OR (sqlc.narg('status') = 'active' AND r.is_active = true) OR (sqlc.narg('status') = 'inactive' AND r.is_active = false))
-AND (sqlc.narg('type')::text IS NULL OR (sqlc.narg('type') = 'secure' AND r.is_secure = true) OR (sqlc.narg('type') = 'insecure' AND r.is_secure = false));
+AND (sqlc.narg('type')::text IS NULL OR (sqlc.narg('type') = 'secure' AND r.is_secure = true) OR (sqlc.narg('type') = 'insecure' AND r.is_secure = false))
+AND (sqlc.narg('stale')::boolean IS NOT TRUE OR NOT EXISTS (SELECT 1 FROM host_repositories hr2 WHERE hr2.repository_id = r.id));
 
 -- name: GetHostCountsForRepos :many
 SELECT hr.repository_id, h.id, h.friendly_name, h.status, hr.is_enabled, hr.last_checked
@@ -118,6 +120,10 @@ SELECT COUNT(*)::int FROM repositories WHERE is_active = true;
 
 -- name: CountSecureRepositories :one
 SELECT COUNT(*)::int FROM repositories WHERE is_secure = true;
+
+-- name: CountStaleRepositories :one
+SELECT COUNT(*)::int FROM repositories r
+WHERE NOT EXISTS (SELECT 1 FROM host_repositories hr WHERE hr.repository_id = r.id);
 
 -- name: CountEnabledHostRepositories :one
 SELECT COUNT(*)::int FROM host_repositories WHERE is_enabled = true;

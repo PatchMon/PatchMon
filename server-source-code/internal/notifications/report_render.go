@@ -1,16 +1,22 @@
 package notifications
 
 import (
+	"bytes"
 	"context"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/hibiken/asynq"
 )
 
 // ReportDefinition is the JSON stored on scheduled_reports.definition.
@@ -18,9 +24,105 @@ type ReportDefinition struct {
 	Version      int      `json:"version"`
 	Sections     []string `json:"sections"`
 	HostGroupIDs []string `json:"host_group_ids"`
-	Limits       struct {
+	// ClientID is the client the report was for when it was saved. The server sets it.
+	ClientID string `json:"client_id,omitempty"`
+	Limits   struct {
 		TopHosts int `json:"top_hosts"`
 	} `json:"limits"`
+}
+
+const (
+	maxReportRows  = 500
+	maxReportBytes = 10 << 20
+)
+
+type reportRefused string
+
+func (e reportRefused) Error() string { return string(e) }
+
+// Another try would give the same report.
+func (reportRefused) Is(target error) bool { return target == asynq.SkipRetry }
+
+// The queue does not try a report again that ended with one of these.
+const (
+	ErrReportTooLarge        = reportRefused("the report is larger than 10 MB, so it was not sent. Choose fewer sections, fewer rows per section or a smaller host group")
+	ErrReportScopeUnreadable = reportRefused("the host groups of the report cannot be read, so it was not sent. Edit the report and save it again")
+	ErrReportClientChanged   = reportRefused("the host groups of the report no longer belong to the client it was saved for, so it was not sent. Choose its host groups again, or create a new report")
+)
+
+// Refused is an error that ends a report for good. The queue does not try it again.
+func Refused(reason string) error { return reportRefused(reason) }
+
+var (
+	reportSections = []string{"executive_summary", "compliance_summary", "recent_patch_runs", "hosts_offline", "open_alerts",
+		"hosts_by_updates", "top_security_packages"}
+	defaultReportSections = reportSections[:3]
+)
+
+// CheckReportDefinition says what in a definition a report would not show as asked.
+func CheckReportDefinition(defJSON []byte) error {
+	var def ReportDefinition
+	dec := json.NewDecoder(bytes.NewReader(defJSON))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&def); err != nil {
+		var wrong *json.UnmarshalTypeError
+		if errors.As(err, &wrong) {
+			return fmt.Errorf("definition.%.100s has a value of the wrong type", wrong.Field)
+		}
+		return fmt.Errorf("definition: %.200s", strings.TrimPrefix(err.Error(), "json: "))
+	}
+	for i, s := range def.Sections {
+		if !slices.Contains(reportSections, s) {
+			return fmt.Errorf("definition.sections: %.50q is not a section of a report", s)
+		}
+		if slices.Contains(def.Sections[:i], s) {
+			return fmt.Errorf("definition.sections: %q is listed more than once", s)
+		}
+	}
+	if def.Limits.TopHosts > maxReportRows {
+		return fmt.Errorf("definition.limits.top_hosts must be at most %d", maxReportRows)
+	}
+	return nil
+}
+
+// sections is every known section once, in the order listed.
+func (d *ReportDefinition) sections() []string {
+	var out []string
+	for _, s := range d.Sections {
+		if slices.Contains(reportSections, s) && !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	if len(out) == 0 {
+		return defaultReportSections
+	}
+	return out
+}
+
+func (d *ReportDefinition) rows() int {
+	if d.Limits.TopHosts <= 0 {
+		return 20
+	}
+	return min(d.Limits.TopHosts, maxReportRows)
+}
+
+// reportText is a part of a report; all parts share the bytes that are left.
+type reportText struct {
+	strings.Builder
+	left *int
+}
+
+func (t *reportText) WriteString(s string) {
+	if *t.left -= len(s); *t.left >= 0 {
+		t.Builder.WriteString(s)
+	}
+}
+
+func (t *reportText) Write(b []byte) (int, error) {
+	if *t.left -= len(b); *t.left < 0 {
+		return 0, ErrReportTooLarge
+	}
+	return t.Builder.Write(b)
 }
 
 // ReportBranding carries server URL and logo paths for email templates.
@@ -45,62 +147,74 @@ func resolveHostGroupIDs(ctx context.Context, d *database.DB, groupIDs []string)
 	return ids, nil
 }
 
-func alertHostID(a store.AlertWithDetails) string {
-	if len(a.Metadata) == 0 {
-		return ""
-	}
-	var m map[string]interface{}
-	if err := json.Unmarshal(a.Metadata, &m); err != nil {
-		return ""
-	}
-	if id, ok := m["host_id"].(string); ok {
-		return id
-	}
-	return ""
+// reportScope is the part of a definition that decides whose hosts a report shows.
+type reportScope struct {
+	HostGroupIDs []string `json:"host_group_ids"`
+	ClientID     string   `json:"client_id"`
 }
 
-// Host-less alerts are dropped except release notices: user events can name accounts outside the group.
-func scopeAlertsToHostGroup(alerts []store.AlertWithDetails, groupHostIDs map[string]struct{}) []store.AlertWithDetails {
-	filtered := make([]store.AlertWithDetails, 0, len(alerts))
-	for _, a := range alerts {
-		hostID := alertHostID(a)
-		if hostID == "" {
-			if a.Type == "server_update" || a.Type == "agent_update" {
-				filtered = append(filtered, a)
-			}
-			continue
-		}
-		if _, ok := groupHostIDs[hostID]; ok {
-			filtered = append(filtered, a)
-		}
+func readReportScope(defJSON []byte) (s reportScope, err error) {
+	if len(defJSON) > 0 && json.Unmarshal(defJSON, &s) != nil {
+		return reportScope{}, ErrReportScopeUnreadable
 	}
-	return filtered
+	return s, nil
 }
 
-func scopePackagesToHostGroup(pkgs []map[string]interface{}, groupHostIDs map[string]struct{}) []map[string]interface{} {
-	result := make([]map[string]interface{}, 0, len(pkgs))
-	for _, p := range pkgs {
-		hosts, _ := p["affectedHosts"].([]map[string]interface{})
-		filtered := make([]map[string]interface{}, 0, len(hosts))
-		isSecurity := false
-		for _, h := range hosts {
-			hostID, _ := h["hostId"].(string)
-			if _, ok := groupHostIDs[hostID]; ok {
-				filtered = append(filtered, h)
-				if sec, _ := h["isSecurityUpdate"].(bool); sec {
-					isSecurity = true
-				}
-			}
-		}
-		if len(filtered) == 0 {
-			continue
-		}
-		p["affectedHosts"] = filtered
-		p["affectedHostsCount"] = len(filtered)
-		p["isSecurityUpdate"] = isSecurity
-		result = append(result, p)
+func reportClient(ctx context.Context, d *database.DB, groupIDs []string) (string, error) {
+	hook := clientscope.Installed()
+	if hook == nil || len(groupIDs) == 0 {
+		return "", nil
 	}
-	return result
+	return hook.ReportClient(ctx, d, groupIDs)
+}
+
+// SetReportClient returns defJSON with the client its host groups belong to now, and without one when they are not all of
+// one client. A definition that needs no change is returned as it is.
+func SetReportClient(ctx context.Context, d *database.DB, defJSON []byte) ([]byte, error) {
+	scope, err := readReportScope(defJSON)
+	if err != nil {
+		return nil, err
+	}
+	clientID, err := reportClient(ctx, d, scope.HostGroupIDs)
+	if err != nil || clientID == scope.ClientID {
+		return defJSON, err
+	}
+	var all map[string]json.RawMessage
+	if err := json.Unmarshal(defJSON, &all); err != nil {
+		return nil, err
+	}
+	if delete(all, "client_id"); clientID != "" {
+		if all["client_id"], err = json.Marshal(clientID); err != nil {
+			return nil, err
+		}
+	}
+	return json.Marshal(all)
+}
+
+// ReportHasClient says whether defJSON names the client it was saved for.
+func ReportHasClient(defJSON []byte) bool {
+	scope, err := readReportScope(defJSON)
+	return err == nil && scope.ClientID != ""
+}
+
+// ReportLeavesClient says whether saving next over stored would change the client of a report although its host groups are
+// the same. That happens when the groups went to another client, and the destinations may still be the old one's. Groups that
+// are not in existing do not count.
+func ReportLeavesClient(stored, next []byte, existing []string) bool {
+	was, err := readReportScope(stored)
+	if err != nil || was.ClientID == "" {
+		return false
+	}
+	is, err := readReportScope(next)
+	if err != nil || is.ClientID == was.ClientID {
+		return false
+	}
+	set := func(ids []string) []string {
+		ids = slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return !slices.Contains(existing, id) })
+		slices.Sort(ids)
+		return slices.Compact(ids)
+	}
+	return slices.Equal(set(was.HostGroupIDs), set(is.HostGroupIDs))
 }
 
 // BuildScheduledReport produces HTML and CSV for a scheduled report.
@@ -109,30 +223,55 @@ func BuildScheduledReport(ctx context.Context, d *database.DB, reportName string
 	if len(defJSON) > 0 {
 		_ = json.Unmarshal(defJSON, &def)
 	}
-	if len(def.Sections) == 0 {
-		def.Sections = []string{"executive_summary", "compliance_summary", "recent_patch_runs"}
-	}
-	top := def.Limits.TopHosts
-	if top <= 0 {
-		top = 20
-	}
+	top := def.rows()
 
 	esc := TemplateEscape
 	baseURL := strings.TrimRight(branding.ServerURL, "/")
 
-	var body strings.Builder
-	var csvB strings.Builder
+	left := maxReportBytes
+	body, csvB := reportText{left: &left}, reportText{left: &left}
 	cw := csv.NewWriter(&csvB)
 	_ = cw.Write([]string{"section", "metric", "value"})
 
 	complianceStore := store.NewComplianceStore(d)
-	patchStore := store.NewPatchRunsStore(d)
+
+	scope, err := readReportScope(defJSON)
+	if err != nil {
+		return "", "", "", err
+	}
+	def.HostGroupIDs, def.ClientID = scope.HostGroupIDs, scope.ClientID
+	// A report for one client reads hosts, packages and patch runs as that client sees them.
+	viewCtx, view := ctx, d
+	clientID, err := reportClient(ctx, d, def.HostGroupIDs)
+	if err != nil {
+		return "", "", "", err
+	}
+	if def.ClientID != "" && def.ClientID != clientID {
+		return "", "", "", ErrReportClientChanged
+	}
+	forClient := clientID != ""
+	if forClient {
+		scoped, client, done, err := clientscope.Installed().OpenReport(ctx, d, clientID)
+		if err != nil {
+			return "", "", "", err
+		}
+		defer done()
+		viewCtx, view = scoped, client
+	}
+	// A client must not be told that there is nothing when the read failed.
+	var readErr error
+	check := func(err error) {
+		if forClient && readErr == nil {
+			readErr = err
+		}
+	}
+	patchStore := store.NewPatchRunsStore(view)
 
 	// nil means unscoped; a non-nil empty list (empty or deleted group) must match no hosts.
 	var groupHostIDs map[string]struct{}
 	var groupHostIDList []string
 	if len(def.HostGroupIDs) > 0 {
-		resolved, ge := resolveHostGroupIDs(ctx, d, def.HostGroupIDs)
+		resolved, ge := resolveHostGroupIDs(viewCtx, view, def.HostGroupIDs)
 		if ge != nil {
 			return "", "", "", fmt.Errorf("resolve report host groups: %w", ge)
 		}
@@ -143,11 +282,12 @@ func BuildScheduledReport(ctx context.Context, d *database.DB, reportName string
 		}
 	}
 
-	for _, sec := range def.Sections {
+	for _, sec := range def.sections() {
 		switch sec {
 		case "executive_summary":
 			body.WriteString(sectionHeader("Executive Summary"))
 			dash, e := complianceStore.GetDashboard(ctx, groupHostIDList)
+			check(e)
 			if e == nil {
 				body.WriteString(`<table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:24px;">`)
 				body.WriteString(`<tr>`)
@@ -160,7 +300,8 @@ func BuildScheduledReport(ctx context.Context, d *database.DB, reportName string
 				_ = cw.Write([]string{"executive_summary", "total_hosts", fmt.Sprintf("%d", dash.Summary.TotalHosts)})
 				_ = cw.Write([]string{"executive_summary", "average_score", fmt.Sprintf("%.1f", dash.Summary.AverageScore)})
 			}
-			total, byStatus, _, _, e := patchStore.GetDashboard(ctx, groupHostIDList)
+			total, byStatus, _, _, e := patchStore.GetDashboard(viewCtx, groupHostIDList)
+			check(e)
 			if e == nil {
 				body.WriteString(`<h3 style="color:#0f172a;font-size:15px;font-weight:600;margin:16px 0 8px;">Patching Overview</h3>`)
 				body.WriteString(`<table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:16px;"><tr>`)
@@ -181,6 +322,7 @@ func BuildScheduledReport(ctx context.Context, d *database.DB, reportName string
 		case "compliance_summary":
 			body.WriteString(sectionHeader("Compliance Summary"))
 			dash, e := complianceStore.GetDashboard(ctx, groupHostIDList)
+			check(e)
 			if e == nil {
 				body.WriteString(`<table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:16px;"><tr>`)
 				writeKPICard(&body, fmt.Sprintf("%d", dash.Summary.TotalPassedRules), "Passed Rules", "#16a34a")
@@ -231,12 +373,13 @@ func BuildScheduledReport(ctx context.Context, d *database.DB, reportName string
 
 		case "recent_patch_runs":
 			body.WriteString(sectionHeader("Recent Patch Runs"))
-			_, _, recent, _, e := patchStore.GetDashboard(ctx, groupHostIDList)
+			_, _, recent, _, e := patchStore.GetDashboard(viewCtx, groupHostIDList)
+			check(e)
 			if e == nil && len(recent) > 0 {
 				body.WriteString(tableOpen([]string{"Host", "Status", "Type", "Package", "Started", "Completed"}))
 				n := 0
 				for _, r := range recent {
-					if n >= top {
+					if n >= top || left < 0 {
 						break
 					}
 					host := ""
@@ -291,7 +434,8 @@ func BuildScheduledReport(ctx context.Context, d *database.DB, reportName string
 
 		case "hosts_offline":
 			body.WriteString(sectionHeader("Host Status"))
-			hosts, e := d.Queries.ListHosts(ctx)
+			hosts, e := view.Queries.ListHosts(viewCtx, nil)
+			check(e)
 			if e == nil && groupHostIDs != nil {
 				filtered := hosts[:0]
 				for _, h := range hosts {
@@ -305,7 +449,7 @@ func BuildScheduledReport(ctx context.Context, d *database.DB, reportName string
 				body.WriteString(tableOpen([]string{"Host", "Status", "Last Seen"}))
 				n := 0
 				for _, h := range hosts {
-					if n >= top {
+					if n >= top || left < 0 {
 						break
 					}
 					name := h.ApiID
@@ -332,31 +476,20 @@ func BuildScheduledReport(ctx context.Context, d *database.DB, reportName string
 			body.WriteString(sectionHeader("Open Alerts"))
 			alertsStore := store.NewAlertsStore(d)
 
-			alerts, e := alertsStore.List(ctx, nil)
-			if e == nil && groupHostIDs != nil {
-				alerts = scopeAlertsToHostGroup(alerts, groupHostIDs)
+			filter := store.AlertListParams{ActiveOnly: true, Limit: top, OnlyHosts: forClient}
+			if groupHostIDs != nil {
+				filter.HostIDs = append([]string{}, groupHostIDList...)
 			}
+			open, e := alertsStore.CountOpenBySeverity(ctx, filter)
+			var alerts []store.AlertWithDetails
+			if e == nil {
+				alerts, _, e = alertsStore.ListFiltered(ctx, filter)
+			}
+			check(e)
 
 			if e == nil {
-				total, critical, errorCount, warning, informational := 0, 0, 0, 0, 0
-				for _, a := range alerts {
-					if !a.IsActive || a.ResolvedAt != nil {
-						continue
-					}
-					switch strings.ToLower(a.Severity) {
-					case "critical":
-						critical++
-					case "error":
-						errorCount++
-					case "warning":
-						warning++
-					case "informational":
-						informational++
-					default:
-						continue
-					}
-					total++
-				}
+				critical, errorCount, warning, informational := open["critical"], open["error"], open["warning"], open["informational"]
+				total := critical + errorCount + warning + informational
 				body.WriteString(`<table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:16px;"><tr>`)
 				writeKPICard(&body, fmt.Sprintf("%d", total), "Total Open", "#6366f1")
 				writeKPICard(&body, fmt.Sprintf("%d", critical), "Critical", criticalColor(critical))
@@ -375,16 +508,13 @@ func BuildScheduledReport(ctx context.Context, d *database.DB, reportName string
 				body.WriteString(tableOpen([]string{"Severity", "Title", "Created", "Assigned To"}))
 				n := 0
 				for _, a := range alerts {
-					if !a.IsActive {
-						continue
-					}
-					if n >= top {
+					if left < 0 {
 						break
 					}
 					sevBadge := severityBadgeHTML(a.Severity)
 					created := a.CreatedAt.Format("Jan 2, 15:04 UTC")
 					assigned := "-"
-					if a.UsersAssigned != nil {
+					if a.UsersAssigned != nil && !forClient {
 						assigned = esc(a.UsersAssigned.Username)
 					}
 					titleLink := esc(a.Title)
@@ -402,85 +532,35 @@ func BuildScheduledReport(ctx context.Context, d *database.DB, reportName string
 
 		case "hosts_by_updates":
 			body.WriteString(sectionHeader("Hosts by Outstanding Updates"))
-			dashStore := store.NewDashboardStore(d)
-			// Pull as wide a page as the store allows so the report
-			// covers the whole fleet at typical sizes. We then sort +
-			// truncate to `top` below.
-			listParams := store.HostsListParams{Limit: store.HostsListMaxLimit}
-			if groupHostIDList != nil {
-				listParams.Filter = "selected"
-				listParams.SelectedIDs = groupHostIDList
-			}
-			hostsData, e := dashStore.GetHostsWithCounts(ctx, listParams)
-			if e == nil && hostsData != nil && len(hostsData.Items) > 0 {
-				items := hostsData.Items
-				// Sort by updates count descending
-				sort.Slice(items, func(i, j int) bool {
-					ci, _ := items[i]["updatesCount"].(int64)
-					cj, _ := items[j]["updatesCount"].(int64)
-					if ci == 0 {
-						if v, ok := items[i]["updatesCount"].(int32); ok {
-							ci = int64(v)
-						}
-					}
-					if cj == 0 {
-						if v, ok := items[j]["updatesCount"].(int32); ok {
-							cj = int64(v)
-						}
-					}
-					return ci > cj
-				})
-
+			hostsStore := store.NewHostsStore(view)
+			hosts, e := hostsStore.TopByUpdates(viewCtx, groupHostIDList, top)
+			check(e)
+			if e == nil && len(hosts) > 0 {
+				staleCutoff := store.NewHostsStore(d).StaleCutoff(ctx)
 				body.WriteString(tableOpen([]string{"Host", "Outstanding Updates", "Security Updates", "Status", "Last Seen"}))
-				n := 0
-				for _, h := range items {
-					if n >= top {
+				for n, h := range hosts {
+					if left < 0 {
 						break
 					}
-					name := ""
-					if fn, ok := h["friendly_name"].(string); ok && fn != "" {
-						name = fn
-					} else if hn, ok := h["hostname"].(*string); ok && hn != nil {
-						name = *hn
+					name := h.FriendlyName
+					if name == "" && h.Hostname != nil {
+						name = *h.Hostname
 					}
 					if name == "" {
-						if apiID, ok := h["api_id"].(string); ok {
-							name = apiID
-						}
+						name = h.ApiID
 					}
-					updatesCount := "0"
-					if v, ok := h["updatesCount"].(int64); ok {
-						updatesCount = fmt.Sprintf("%d", v)
-					} else if v, ok := h["updatesCount"].(int32); ok {
-						updatesCount = fmt.Sprintf("%d", v)
-					}
-					secCount := "0"
-					if v, ok := h["securityUpdatesCount"].(int64); ok {
-						secCount = fmt.Sprintf("%d", v)
-					} else if v, ok := h["securityUpdatesCount"].(int32); ok {
-						secCount = fmt.Sprintf("%d", v)
-					}
-					status := ""
-					if s, ok := h["effectiveStatus"].(string); ok {
-						status = s
-					} else if s, ok := h["status"].(string); ok {
-						status = s
-					}
-					lastSeen := "-"
-					if lu, ok := h["last_update"].(string); ok && lu != "" {
-						if t, err := time.Parse(time.RFC3339, lu); err == nil {
-							lastSeen = t.Format("Jan 2, 15:04 UTC")
-						}
+					updatesCount, secCount := strconv.Itoa(int(h.UpdatesCount)), strconv.Itoa(int(h.SecurityCount))
+					status, lastSeen := h.Status, "-"
+					if h.LastUpdate.Valid {
+						status = store.EffectiveStatus(h.Status, h.LastUpdate.Time, staleCutoff)
+						lastSeen = h.LastUpdate.Time.Format("Jan 2, 15:04 UTC")
 					}
 					hostLink := esc(name)
 					if baseURL != "" {
-						if hid, ok := h["id"].(string); ok {
-							hostLink = fmt.Sprintf(`<a href="%s/hosts/%s" style="color:#2563eb;text-decoration:none;">%s</a>`, esc(baseURL), esc(hid), esc(name))
-						}
+						hostLink = fmt.Sprintf(`<a href="%s/hosts/%s" style="color:#2563eb;text-decoration:none;">%s</a>`, esc(baseURL), esc(h.ID), esc(name))
 					}
 					body.WriteString(tableRow([]string{hostLink, esc(updatesCount), esc(secCount), statusBadgeHTML(status), esc(lastSeen)}, n%2 == 1))
 					_ = cw.Write([]string{"hosts_by_updates", name, updatesCount + "|" + secCount})
-					n++
 				}
 				body.WriteString(`</table>`)
 			} else {
@@ -489,76 +569,56 @@ func BuildScheduledReport(ctx context.Context, d *database.DB, reportName string
 
 		case "top_security_packages":
 			body.WriteString(sectionHeader("Top Outdated Security Packages"))
-			pkgStore := store.NewPackagesStore(d)
-			pkgs, e := pkgStore.ListNeedingUpdates(ctx)
-			if e == nil && groupHostIDs != nil {
-				pkgs = scopePackagesToHostGroup(pkgs, groupHostIDs)
-			}
+			pkgs, e := store.NewPackagesStore(view).TopSecurity(viewCtx, groupHostIDList, top)
+			check(e)
 			if e == nil && len(pkgs) > 0 {
-				// Filter to security updates and sort by affected hosts count
-				var secPkgs []map[string]interface{}
-				for _, p := range pkgs {
-					if isSec, ok := p["isSecurityUpdate"].(bool); ok && isSec {
-						secPkgs = append(secPkgs, p)
+				body.WriteString(tableOpen([]string{"Package", "Category", "Affected Hosts", "Latest Version"}))
+				for n, p := range pkgs {
+					if left < 0 {
+						break
 					}
-				}
-				sort.Slice(secPkgs, func(i, j int) bool {
-					ci, _ := secPkgs[i]["affectedHostsCount"].(int)
-					cj, _ := secPkgs[j]["affectedHostsCount"].(int)
-					return ci > cj
-				})
-
-				if len(secPkgs) > 0 {
-					body.WriteString(tableOpen([]string{"Package", "Category", "Affected Hosts", "Latest Version"}))
-					n := 0
-					for _, p := range secPkgs {
-						if n >= top {
-							break
+					text := func(v *string) string {
+						if v == nil || *v == "" {
+							return "-"
 						}
-						name := ""
-						if v, ok := p["name"].(string); ok {
-							name = v
-						}
-						category := "-"
-						if v, ok := p["category"].(*string); ok && v != nil {
-							category = *v
-						} else if v, ok := p["category"].(string); ok && v != "" {
-							category = v
-						}
-						affected := "0"
-						if v, ok := p["affectedHostsCount"].(int); ok {
-							affected = fmt.Sprintf("%d", v)
-						}
-						latest := "-"
-						if v, ok := p["latestVersion"].(*string); ok && v != nil {
-							latest = *v
-						} else if v, ok := p["latestVersion"].(string); ok && v != "" {
-							latest = v
-						}
-						pkgLink := esc(name)
-						if baseURL != "" {
-							if pid, ok := p["id"].(string); ok {
-								pkgLink = fmt.Sprintf(`<a href="%s/packages/%s" style="color:#2563eb;text-decoration:none;">%s</a>`, esc(baseURL), esc(pid), esc(name))
-							}
-						}
-						body.WriteString(tableRow([]string{pkgLink, esc(category), esc(affected), esc(latest)}, n%2 == 1))
-						_ = cw.Write([]string{"top_security_package", name, affected})
-						n++
+						return *v
 					}
-					body.WriteString(`</table>`)
-				} else {
-					body.WriteString(`<p style="color:#64748b;font-size:14px;">No outstanding security packages.</p>`)
+					affected := strconv.Itoa(int(p.AffectedHosts))
+					pkgLink := esc(p.Name)
+					if baseURL != "" {
+						pkgLink = fmt.Sprintf(`<a href="%s/packages/%s" style="color:#2563eb;text-decoration:none;">%s</a>`, esc(baseURL), esc(p.ID), esc(p.Name))
+					}
+					body.WriteString(tableRow([]string{pkgLink, esc(text(p.Category)), esc(affected), esc(text(p.LatestVersion))}, n%2 == 1))
+					_ = cw.Write([]string{"top_security_package", p.Name, affected})
 				}
+				body.WriteString(`</table>`)
+			} else if e == nil {
+				body.WriteString(`<p style="color:#64748b;font-size:14px;">No outstanding security packages.</p>`)
 			} else {
 				body.WriteString(`<p style="color:#64748b;font-size:14px;">No package data available.</p>`)
 			}
-
-		default:
-			fmt.Fprintf(&body, `<p style="color:#94a3b8;font-size:14px;"><em>Unknown section: %s</em></p>`, esc(sec))
+		}
+		if readErr != nil {
+			return "", "", "", fmt.Errorf("section %s: %w", sec, readErr)
+		}
+		if cw.Flush(); left < 0 {
+			return "", "", "", ErrReportTooLarge
+		}
+	}
+	if forClient {
+		now, err := reportClient(ctx, d, def.HostGroupIDs)
+		if err != nil {
+			return "", "", "", err
+		}
+		hosts, err := resolveHostGroupIDs(viewCtx, view, def.HostGroupIDs)
+		if err != nil {
+			return "", "", "", err
+		}
+		if now != clientID || !maps.Equal(hosts, groupHostIDs) {
+			return "", "", "", errors.New("the hosts of the client changed while the report was built")
 		}
 	}
 
-	cw.Flush()
 	subject = fmt.Sprintf("PatchMon Report: %s", reportName)
 
 	// Wrap body in branded email template shell
@@ -657,8 +717,8 @@ func sectionHeader(title string) string {
 	return fmt.Sprintf(`<h2 style="color:#0f172a;font-size:16px;font-weight:600;margin:24px 0 12px;padding-bottom:8px;border-bottom:2px solid #e2e8f0;">%s</h2>`, TemplateEscape(title))
 }
 
-func writeKPICard(sb *strings.Builder, value, label, color string) {
-	fmt.Fprintf(sb, `<td width="25%%" style="padding:4px;">
+func writeKPICard(sb *reportText, value, label, color string) {
+	_, _ = fmt.Fprintf(sb, `<td width="25%%" style="padding:4px;">
 		<table width="100%%" cellpadding="0" cellspacing="0" style="background-color:#f8fafc;border-radius:6px;padding:12px 16px;">
 		<tr><td style="font-size:22px;font-weight:700;color:%s;line-height:1.2;">%s</td></tr>
 		<tr><td style="font-size:11px;color:#64748b;padding-top:2px;text-transform:uppercase;letter-spacing:0.03em;">%s</td></tr>

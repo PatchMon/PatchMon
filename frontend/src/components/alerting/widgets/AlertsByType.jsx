@@ -5,12 +5,14 @@ import {
 	LinearScale,
 	Tooltip,
 } from "chart.js";
-import { ChevronRight } from "lucide-react";
 import { useMemo, useRef } from "react";
 import { Bar } from "react-chartjs-2";
-import { Link, useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import { useTheme } from "../../../contexts/ThemeContext";
 import { formatAlertType } from "../../../utils/alertLabels";
+import FitChart from "../../charts/FitChart";
+import { chartGridColor } from "../../compliance/widgets/chartOptions";
+import { ChartCardHeader } from "../../ui/CardLinkIcon";
 
 ChartJS.register(CategoryScale, LinearScale, BarElement, Tooltip);
 
@@ -18,22 +20,16 @@ const TYPE_COLORS = {
 	host_down: "#ef4444",
 	server_update: "#8b5cf6",
 	agent_update: "#3b82f6",
+	host_reenrolled: "#f59e0b",
 };
 
-const AlertsByType = ({ alerts }) => {
-	const { isDark } = useTheme();
+const AlertsByType = ({ overview }) => {
+	const { isDark, isGlass } = useTheme();
 	const navigate = useNavigate();
 	const chart_ref = useRef(null);
 
 	const { labels, counts, colors, type_keys, has_data } = useMemo(() => {
-		const type_map = {};
-		for (const alert of alerts || []) {
-			const type = alert.type || "unknown";
-			type_map[type] = (type_map[type] || 0) + 1;
-		}
-
-		// Sort by count descending
-		const sorted = Object.entries(type_map).sort((a, b) => b[1] - a[1]);
+		const sorted = (overview?.by_type || []).map((t) => [t.type, t.count]);
 		const _labels = sorted.map(([type]) => formatAlertType(type));
 		const _counts = sorted.map(([, count]) => count);
 		const _colors = sorted.map(([type]) => TYPE_COLORS[type] || "#6b7280");
@@ -46,7 +42,7 @@ const AlertsByType = ({ alerts }) => {
 			type_keys: _keys,
 			has_data: sorted.length > 0,
 		};
-	}, [alerts]);
+	}, [overview]);
 
 	const chart_data = {
 		labels: has_data ? labels : ["No alerts"],
@@ -75,7 +71,7 @@ const AlertsByType = ({ alerts }) => {
 					font: { size: 12 },
 					precision: 0,
 				},
-				grid: { color: isDark ? "#374151" : "#e5e7eb" },
+				grid: { color: chartGridColor(isDark, isGlass) },
 			},
 			y: {
 				ticks: {
@@ -101,25 +97,25 @@ const AlertsByType = ({ alerts }) => {
 
 	return (
 		<div className="card p-4 sm:p-6 w-full h-full flex flex-col">
-			<h3 className="text-lg font-medium text-secondary-900 dark:text-white mb-4 flex-shrink-0">
-				Alerts by Type
-			</h3>
+			<ChartCardHeader
+				title="Alerts by Type"
+				link={{ to: "/reporting?tab=alerts", label: "View all alerts" }}
+			/>
 			<div className="flex-1 min-h-0">
 				{has_data ? (
-					<Bar ref={chart_ref} data={chart_data} options={options} />
+					<FitChart
+						chart={Bar}
+						ref={chart_ref}
+						data={chart_data}
+						options={options}
+						className="w-full h-full"
+					/>
 				) : (
 					<div className="flex items-center justify-center h-full text-secondary-500 dark:text-white text-sm">
 						No active alerts
 					</div>
 				)}
 			</div>
-			<Link
-				to="/reporting?tab=alerts"
-				className="mt-3 flex items-center justify-center gap-1.5 w-full py-2 text-sm font-medium text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300 hover:underline flex-shrink-0"
-			>
-				View all alerts
-				<ChevronRight className="h-4 w-4" />
-			</Link>
 		</div>
 	);
 };

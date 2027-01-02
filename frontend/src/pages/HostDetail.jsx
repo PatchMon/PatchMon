@@ -8,7 +8,6 @@ import {
 	ArrowUp,
 	ArrowUpDown,
 	Calendar,
-	CheckCircle,
 	CheckCircle2,
 	ChevronLeft,
 	ChevronRight,
@@ -20,17 +19,18 @@ import {
 	HardDrive,
 	Key,
 	Loader2,
+	Lock,
 	MemoryStick,
 	MinusCircle,
 	Monitor,
 	Package,
 	Play,
+	Power,
 	RefreshCw,
 	Send,
 	Server,
 	Shield,
 	SkipForward,
-	Star,
 	Terminal,
 	Trash2,
 	Wifi,
@@ -45,29 +45,60 @@ import React, {
 	useState,
 } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
+import { compactScanTime } from "../components/compliance/scanTime";
 import UpdateStatusBadge from "../components/docker/UpdateStatusBadge";
+import ErrorPanel from "../components/ErrorPanel";
+import CountUp from "../components/glass/CountUp";
+import { useGlassSegmented } from "../components/glass/useGlassSegmented";
 import HostStatusPills from "../components/HostStatusPills";
-import {
-	AgentVersionIndicators,
-	ConfigVersionValue,
-	HostIdentityBanners,
-} from "../components/host/HostIdentity";
-import InlineEdit from "../components/InlineEdit";
-import InlineMultiGroupEdit from "../components/InlineMultiGroupEdit";
+import ApplyPendingModal from "../components/host/ApplyPendingModal";
+import HostActionsMenu from "../components/host/HostActionsMenu";
+import HostAgentCard from "../components/host/HostAgentCard";
+import HostAlertsCard from "../components/host/HostAlertsCard";
+import HostComplianceCard from "../components/host/HostComplianceCard";
+import { HostIdentityBanners } from "../components/host/HostIdentity";
+import HostInfoCard from "../components/host/HostInfoCard";
+import HostIntegrationsCard from "../components/host/HostIntegrationsCard";
+import HostNetworkSection from "../components/host/HostNetworkSection";
+import HostNextActivity from "../components/host/HostNextActivity";
+import HostNotesCard from "../components/host/HostNotesCard";
+import HostPolicyTab from "../components/host/HostPolicyTab";
+import HostRebootCard from "../components/host/HostRebootCard";
+import HostRunsCard from "../components/host/HostRunsCard";
+import HostStatusSentence from "../components/host/HostStatusSentence";
+import InstallWarningBanner from "../components/host/InstallWarningBanner";
+import ReadOnlyHostBanner from "../components/host/ReadOnlyHostBanner";
+import ReportRejectedBanner from "../components/host/ReportRejectedBanner";
+import FavouriteStar from "../components/hosts/FavouriteStar";
+import LoadError from "../components/LoadError";
+import PageHeader, { HeaderTabs } from "../components/layout/PageHeader";
 import { PackageListDisplay } from "../components/PackageListDisplay";
 import { PatchRunStatusBadge } from "../components/PatchRunStatusBadge";
 import PatchWizard from "../components/PatchWizard";
-import RdpViewer from "../components/RdpViewer";
+import RunApiCredential from "../components/patching/RunApiCredential";
+import LatestRebootStatus from "../components/reboot/LatestRebootStatus";
+import RebootHostsModal from "../components/reboot/RebootHostsModal";
 import SshTerminal from "../components/SshTerminal";
-import TierBadge from "../components/TierBadge";
 import UpgradeRequiredContent from "../components/UpgradeRequiredContent";
+import EmphasisFrame from "../components/ui/EmphasisFrame";
 import ModalPortal from "../components/ui/ModalPortal";
-import { getRequiredTier } from "../constants/tiers";
+import StatPill, { statPillGridClass } from "../components/ui/StatPill";
+import TableShell from "../components/ui/TableShell";
+import Tooltip from "../components/ui/Tooltip";
+import { useDialogFocus } from "../components/ui/useDialogFocus";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
+import { MACOS_PATCH_ALL_TITLE } from "../ee/macos/macosAgent";
+import HostVulnerabilitiesTab from "../ee/vulnerabilities/HostVulnerabilitiesTab";
 import { useHostDetailTab } from "../hooks/useHostDetailTab";
 import { usePageRefresh } from "../hooks/usePageRefresh";
+import { usePhoneSection } from "../hooks/usePhoneSection";
+import { useReadinessNotice } from "../hooks/useReadinessNotice";
 import { useTick } from "../hooks/useTick";
+import {
+	hostFilterOptionsQuery,
+	publicSettingsQuery,
+} from "../queries/pageQueries";
 import {
 	adminHostsAPI,
 	alertsAPI,
@@ -79,19 +110,54 @@ import {
 	settingsAPI,
 } from "../utils/api";
 import { complianceAPI } from "../utils/complianceApi";
+import {
+	MSCP_FALLBACK_PROFILES,
+	PROFILE_TYPE_WINDOWS,
+	pickComplianceProfile,
+	readStoredComplianceProfile,
+	storeComplianceProfile,
+	WINDOWS_FALLBACK_PROFILES,
+	windowsScannerNotice,
+} from "../utils/complianceProfiles";
 import { shortImageId } from "../utils/docker";
 import {
 	hostIsFreeBSD,
 	hostIsWindows,
+	isMacOSHost,
 	showsSELinuxStatus,
 } from "../utils/hostPlatform";
-import { OSIcon } from "../utils/osIcons.jsx";
-import { patchingAPI } from "../utils/patchingApi";
+import { effectivePolicyQueryKey } from "../utils/hostPolicy";
+import { hypervisorKeys, nodeSummaryQuery } from "../utils/hypervisorApi";
+import {
+	failedToLoad,
+	failedUnknown,
+	loadState,
+	nullWhenMissing,
+} from "../utils/loadErrors";
+import { patchAllHint } from "../utils/patchAllLeftOut";
+import { patchingAPI, patchRunsToast } from "../utils/patchingApi";
+import {
+	APPLY_DELIVERY,
+	applyDeliveryToast,
+	pendingApplyState,
+	pendingConfigAPI,
+} from "../utils/pendingConfig";
+import { formatPlannedTime, zoneWhereItDiffers } from "../utils/plannedTime";
 import { invalidateHostScope } from "../utils/queryScopes";
+import {
+	REBOOT_REASON_SHORT,
+	rebootAvailability,
+	rebootHostRecord,
+} from "../utils/rebootApi";
 import { getRemoteAccessTabs } from "../utils/remoteAccessTabs";
+import { ssgContentBehind } from "../utils/ssgVersion";
 import AgentActivityTab from "./hostdetail/AgentActivityTab";
 import CredentialsModal from "./hostdetail/CredentialsModal";
 import DeleteConfirmationModal from "./hostdetail/DeleteConfirmationModal";
+import GuestsTab from "./hostdetail/GuestsTab";
+import HostPatchActions, {
+	hostSecurityPackagesKey,
+} from "./hostdetail/HostPatchActions";
 import PatchingRunOutput from "./hostdetail/PatchingRunOutput";
 
 /**
@@ -117,6 +183,27 @@ const compliance_tools_retained_text = (tools) => {
 };
 
 // Ordered steps for compliance scanner installation (match agent step ids)
+const DEFAULT_COMPLIANCE_PROFILES = [
+	{
+		id: "level1_server",
+		name: "CIS Level 1 Server",
+		type: "openscap",
+		xccdf_id: "xccdf_org.ssgproject.content_profile_cis_level1_server",
+	},
+	{
+		id: "level2_server",
+		name: "CIS Level 2 Server",
+		type: "openscap",
+		xccdf_id: "xccdf_org.ssgproject.content_profile_cis_level2_server",
+	},
+	{
+		id: "docker-bench",
+		name: "Docker Bench",
+		type: "docker-bench",
+		xccdf_id: "docker-bench",
+	},
+];
+
 const INSTALL_CHECKLIST_STEPS = [
 	{ id: "detect_os", label: "Detect operating system" },
 	{ id: "install_openscap", label: "Install OpenSCAP packages" },
@@ -125,19 +212,84 @@ const INSTALL_CHECKLIST_STEPS = [
 	{ id: "complete", label: "Complete" },
 ];
 
+const NEUTRAL_BADGE =
+	"bg-secondary-100 text-secondary-700 dark:bg-secondary-600 dark:text-secondary-200";
+
+const scannerBadgeFor = ({ ready, installing, windows, status, unknown }) => {
+	if (ready)
+		return {
+			label: "Ready",
+			className:
+				"bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300",
+		};
+	if (installing)
+		return {
+			label: "Installing…",
+			className:
+				"bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300",
+		};
+	if (windows)
+		return {
+			label: unknown
+				? "Unknown"
+				: status
+					? "Not available"
+					: "Not reported yet",
+			className: NEUTRAL_BADGE,
+		};
+	if (status === "error")
+		return {
+			label: "Error",
+			className: "bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-300",
+		};
+	return {
+		label: unknown ? "Unknown" : "Not installed",
+		className: NEUTRAL_BADGE,
+	};
+};
+
+const useMinWidth = (px) => {
+	const query = `(min-width: ${px}px)`;
+	const [matches, setMatches] = useState(
+		() => typeof window !== "undefined" && window.matchMedia?.(query).matches,
+	);
+	useEffect(() => {
+		const mql = window.matchMedia?.(query);
+		if (!mql) return undefined;
+		const onChange = () => setMatches(mql.matches);
+		onChange();
+		mql.addEventListener?.("change", onChange);
+		return () => mql.removeEventListener?.("change", onChange);
+	}, [query]);
+	return Boolean(matches);
+};
+
 const HostDetail = () => {
 	const { hostId } = useParams();
 	const navigate = useNavigate();
 	const location = useLocation();
 	const queryClient = useQueryClient();
 	const toast = useToast();
-	const { canManageHosts, canUseRemoteAccess, hasModule } = useAuth();
+	const {
+		canManageCompliance,
+		canManageHosts,
+		canManagePatching,
+		canViewPackages,
+		canManagePolicies,
+		canRebootHosts,
+		canUseRemoteAccess,
+		canViewReports,
+		hasModule,
+	} = useAuth();
+	const mayManageHost = canManageHosts();
 	const [showCredentialsModal, setShowCredentialsModal] = useState(false);
+	const [showRebootModal, setShowRebootModal] = useState(false);
 
 	// Get plaintext API key from navigation state (only available immediately after host creation)
 	const plaintextApiKey = location.state?.apiKey;
 	const [showDeleteModal, setShowDeleteModal] = useState(false);
 	const [activeTab, handleTabChange] = useHostDetailTab();
+	const isDesktop = useMinWidth(768);
 	const [dockerSubTab, setDockerSubTab] = useState("containers");
 	const [patchingRunsSortField, setPatchingRunsSortField] =
 		useState("created_at");
@@ -169,14 +321,20 @@ const HostDetail = () => {
 	// Compliance install job (Host Detail Compliance tab): progress and cancel
 	const [complianceInstallJob, setComplianceInstallJob] = useState(null);
 	const [complianceScanFeedback, setComplianceScanFeedback] = useState(null);
-	const [complianceProfileId, setComplianceProfileId] = useState(
-		"xccdf_org.ssgproject.content_profile_cis_level1_server",
-	);
+	const [complianceProfileChoice, setComplianceProfileChoice] = useState({
+		hostId,
+		profileId: "",
+	});
 	const complianceInstallPollRef = useRef(null);
 	const mobileIntegrationsRef = useRef(null);
 
 	// State for auto-update confirmation dialog
 	const [autoUpdateDialog, setAutoUpdateDialog] = useState(false);
+	const autoUpdateDialogRef = useRef(null);
+	useDialogFocus(autoUpdateDialogRef, {
+		isOpen: autoUpdateDialog,
+		onClose: () => setAutoUpdateDialog(false),
+	});
 
 	// 60s tick used to recompute live uptime from host.boot_time. Returning
 	// Date.now() lets formatLiveUptime stay pure while the interval re-renders.
@@ -250,35 +408,47 @@ const HostDetail = () => {
 			["compliance-setup-status", hostId],
 			["docker", "host", hostId],
 			["patching-runs", hostId],
+			["alerts", "page"],
+			hostSecurityPackagesKey(hostId),
+			hypervisorKeys.link(hostId),
+			hypervisorKeys.guests(hostId),
+			hypervisorKeys.snapshots(hostId),
+			["snapshot-readiness"],
 		],
 		[hostId],
 	);
 	const { refresh: refreshHost, isRefreshing } =
 		usePageRefresh(hostRefreshKeys);
 
-	// Fetch global settings to check if auto-update master toggle is enabled
-	// Try public endpoint first (works for all users), fallback to full settings if user has permissions
-	const { data: settings } = useQuery({
-		queryKey: ["settings", "public"],
-		queryFn: async () => {
-			try {
-				// Try public endpoint first (available to all authenticated users)
-				return await settingsAPI.getPublic().then((res) => res.data);
-			} catch (error) {
-				// If public endpoint fails, try full settings (requires can_manage_settings)
-				if (error.response?.status === 403 || error.response?.status === 401) {
-					try {
-						return await settingsAPI.get().then((res) => res.data);
-					} catch (_e) {
-						// If both fail, return minimal default
-						return { auto_update: false, alerts_enabled: true };
-					}
-				}
-				// For other errors, return minimal default
-				return { auto_update: false, alerts_enabled: true };
-			}
-		},
+	const nodeSummaryState = useQuery({
+		...nodeSummaryQuery(hostId),
+		enabled: !!hostId,
 	});
+	const { data: nodeSummary, isPending: nodeSummaryPending } = nodeSummaryState;
+	const { data: hostFilterOptions } = useQuery(hostFilterOptionsQuery);
+	const listedNode = hostFilterOptions?.hypervisors?.find(
+		(h) => h.node_host_id === hostId,
+	);
+	const hypervisorPlatform = listedNode?.platform;
+	const isHypervisor =
+		Boolean(nodeSummary?.reported_at) ||
+		(failedUnknown(nodeSummaryState) && Boolean(listedNode));
+	const phoneSectionRef = useRef(null);
+	const phoneSection =
+		!isDesktop && host && ["activity", "policy"].includes(activeTab)
+			? activeTab
+			: null;
+	usePhoneSection(phoneSection, phoneSectionRef);
+	const mobileGuestsRef = useRef(null);
+	const openGuestsOnMobile =
+		!isDesktop && isHypervisor && activeTab === "guests" && Boolean(host);
+	useEffect(() => {
+		if (openGuestsOnMobile) {
+			mobileGuestsRef.current?.scrollIntoView?.({ block: "start" });
+		}
+	}, [openGuestsOnMobile]);
+
+	const { data: settings } = useQuery(publicSettingsQuery);
 
 	// WebSocket connection status using polling (secure - uses httpOnly cookies)
 	const [wsStatus, setWsStatus] = useState(null);
@@ -316,7 +486,7 @@ const HostDetail = () => {
 	}, [host?.api_id]);
 
 	// Fetch repository count for this host
-	const { data: repositories, isLoading: isLoadingRepos } = useQuery({
+	const reposQuery = useQuery({
 		queryKey: ["host-repositories", hostId],
 		queryFn: () => repositoryAPI.getByHost(hostId).then((res) => res.data),
 		staleTime: 5 * 60 * 1000, // 5 minutes - data stays fresh longer
@@ -324,6 +494,8 @@ const HostDetail = () => {
 	});
 
 	// Fetch host groups for multi-select
+	const { data: repositories, isLoading: isLoadingRepos } = reposQuery;
+
 	const { data: hostGroups } = useQuery({
 		queryKey: ["host-groups"],
 		queryFn: () => hostGroupsAPI.list().then((res) => res.data),
@@ -332,32 +504,51 @@ const HostDetail = () => {
 
 	// Auto-show credentials modal for new/pending hosts (skip if just arrived from Add Host wizard)
 	useEffect(() => {
-		if (host && host.status === "pending" && !location.state?.fromWizard) {
+		if (
+			host &&
+			host.status === "pending" &&
+			!location.state?.fromWizard &&
+			mayManageHost
+		) {
 			setShowCredentialsModal(true);
 		}
-	}, [host, location.state?.fromWizard]);
+	}, [host, location.state?.fromWizard, mayManageHost]);
 
 	// Sync notes state with host data
+	const savedNotes = host?.notes || "";
+	const loadedNotesRef = useRef({ hostId: null, text: "" });
 	useEffect(() => {
-		if (host) {
-			setNotes(host.notes || "");
-		}
-	}, [host]);
+		const loaded = loadedNotesRef.current;
+		loadedNotesRef.current = { hostId, text: savedNotes };
+		setNotes((draft) =>
+			loaded.hostId !== hostId || draft === loaded.text ? savedNotes : draft,
+		);
+	}, [hostId, savedNotes]);
 
 	const isWindowsHost = hostIsWindows(host);
 	const remoteAccessTabs = getRemoteAccessTabs({
-		isWindowsHost,
 		canUseRemoteAccess: canUseRemoteAccess(),
 	});
 	const isFreeBSDHost = hostIsFreeBSD(host);
 	const showSELinux = showsSELinuxStatus(host);
-	const patchAllTitle = !wsStatus?.connected
-		? "Agent must be connected to patch"
-		: isWindowsHost
-			? "Install pending Windows updates and winget app upgrades on this host"
-			: isFreeBSDHost
-				? "Run FreeBSD base-system and pkg updates on this host"
-				: "Run system package updates on this host";
+	const nothingToPatch = host?.stats?.outdated_packages === 0;
+	const patchAllNote = patchAllHint(
+		host?.patch_all,
+		host?.stats?.security_updates,
+	);
+	const patchAllTitle = nothingToPatch
+		? "Nothing to patch"
+		: !wsStatus?.connected
+			? "Agent must be connected to patch"
+			: patchAllNote
+				? patchAllNote
+				: isWindowsHost
+					? "Install pending Windows updates and winget app upgrades on this host"
+					: isFreeBSDHost
+						? "Run pkg updates on this host"
+						: isMacOSHost(host)
+							? MACOS_PATCH_ALL_TITLE
+							: "Run system package updates on this host";
 
 	const deleteHostMutation = useMutation({
 		mutationFn: (hostId) => adminHostsAPI.delete(hostId),
@@ -477,15 +668,12 @@ const HostDetail = () => {
 			return;
 		}
 		const immediate = runs.filter((r) => r.immediate);
-		if (immediate.length === 1) {
+		if (!info?.deferred && immediate.length === 1) {
 			navigate(`/patching/runs/${immediate[0].runId}`);
 			return;
 		}
-		toast.success(
-			runs.length > 0
-				? "Patch queued. View progress in Patching."
-				: "Patch queued",
-		);
+		const t = patchRunsToast(runs);
+		toast[t.type](t.message);
 	};
 
 	// Fetch report mutation
@@ -527,6 +715,12 @@ const HostDetail = () => {
 				refetchIntegrations();
 				queryClient.invalidateQueries({
 					queryKey: ["compliance-setup-status", hostId],
+				});
+				queryClient.invalidateQueries({
+					queryKey: ["host-integration-status", hostId],
+				});
+				queryClient.invalidateQueries({
+					queryKey: effectivePolicyQueryKey(hostId),
 				});
 			}, 2000);
 			safeSetTimeout(
@@ -625,10 +819,13 @@ const HostDetail = () => {
 		},
 	});
 
+	const noticeReadiness = useReadinessNotice();
 	const updateHostGroupsMutation = useMutation({
 		mutationFn: ({ hostId, groupIds }) =>
 			adminHostsAPI.updateGroups(hostId, groupIds).then((res) => res.data),
 		onSuccess: () => {
+			noticeReadiness({ host_ids: [hostId] });
+			queryClient.invalidateQueries({ queryKey: ["policies"] });
 			queryClient.invalidateQueries({ queryKey: ["host", hostId] });
 			queryClient.invalidateQueries({ queryKey: ["hosts"] });
 		},
@@ -655,11 +852,7 @@ const HostDetail = () => {
 	});
 
 	// Fetch integration status
-	const {
-		data: integrationsData,
-		isLoading: isLoadingIntegrations,
-		refetch: refetchIntegrations,
-	} = useQuery({
+	const integrationsQuery = useQuery({
 		queryKey: ["host-integrations", hostId],
 		queryFn: () =>
 			adminHostsAPI.getIntegrations(hostId).then((res) => res.data),
@@ -667,21 +860,22 @@ const HostDetail = () => {
 		enabled: !!hostId, // Always fetch to control tab visibility
 	});
 
+	const { data: integrationsData, refetch: refetchIntegrations } =
+		integrationsQuery;
+
 	// Fetch latest compliance scan for quick view (after integrationsData so enabled can use it); reuse same key as ComplianceTab
-	const { data: complianceLatest, isLoading: _isLoadingCompliance } = useQuery({
+	const complianceLatestQuery = useQuery({
 		queryKey: ["compliance-latest", hostId, null],
 		queryFn: () =>
 			complianceAPI
 				.getLatestScan(hostId)
 				.then((res) => res.data)
-				.catch(() => null),
+				.catch(nullWhenMissing),
 		staleTime: 2 * 60 * 1000, // 2 minutes
-		enabled:
-			!!hostId &&
-			!!integrationsData?.data?.integrations?.compliance &&
-			hasModule("compliance"),
-		retry: false, // Don't retry if compliance not enabled
+		enabled: !!hostId && !!integrationsData?.data?.integrations?.compliance,
 	});
+
+	const { data: complianceLatest } = complianceLatestQuery;
 
 	const { data: complianceLastScan } = useQuery({
 		queryKey: ["compliance-latest", hostId, "last-scan"],
@@ -689,42 +883,110 @@ const HostDetail = () => {
 			complianceAPI
 				.getHostScans(hostId, { limit: 1 })
 				.then((res) => res.data?.scans?.[0] ?? null)
-				.catch(() => null),
+				.catch(nullWhenMissing),
 		staleTime: 2 * 60 * 1000,
-		enabled:
-			!!hostId &&
-			!!integrationsData?.data?.integrations?.compliance &&
-			hasModule("compliance"),
+		enabled: !!hostId && !!integrationsData?.data?.integrations?.compliance,
 		retry: false,
 	});
 
 	// Poll for compliance setup status only when compliance integration is enabled
+	const complianceSetupQuery = useQuery({
+		queryKey: ["compliance-setup-status", hostId],
+		queryFn: () =>
+			adminHostsAPI
+				.getIntegrationSetupStatus(hostId, "compliance")
+				.then((res) => res.data),
+		staleTime: 60 * 1000, // 1 min when not installing/removing
+		refetchInterval: (query) => {
+			// Poll every 2 seconds while status is "installing" or "removing"
+			const status = query.state?.data?.status?.status;
+			if (status === "installing" || status === "removing") {
+				return 2000; // Poll faster during installation
+			}
+			return false; // Stop polling when done
+		},
+		// Also fetched while compliance is disabled, so the page can tell
+		// whether the scanning tools are still installed on the host.
+		enabled: !!hostId,
+	});
 	const { data: complianceSetupStatus, refetch: refetchComplianceStatus } =
-		useQuery({
-			queryKey: ["compliance-setup-status", hostId],
-			queryFn: () =>
-				adminHostsAPI
-					.getIntegrationSetupStatus(hostId, "compliance")
-					.then((res) => res.data),
-			staleTime: 60 * 1000, // 1 min when not installing/removing
-			refetchInterval: (query) => {
-				// Poll every 2 seconds while status is "installing" or "removing"
-				const status = query.state?.data?.status?.status;
-				if (status === "installing" || status === "removing") {
-					return 2000; // Poll faster during installation
-				}
-				return false; // Stop polling when done
-			},
-			// Also fetched while compliance is disabled, so the page can tell
-			// whether the scanning tools are still installed on the host.
-			enabled: !!hostId && hasModule("compliance"),
-		});
+		complianceSetupQuery;
+	const setupFailed = failedToLoad(complianceSetupQuery);
+
+	const { data: serverSSGInfo } = useQuery({
+		queryKey: ["server-ssg-info"],
+		queryFn: () => complianceAPI.getSSGInfo(),
+		staleTime: 30 * 60 * 1000,
+		enabled: !!hostId,
+		retry: false,
+	});
+	const isMacHost = isMacOSHost(host);
+	const complianceProfiles = useMemo(() => {
+		const agentProfiles =
+			complianceSetupStatus?.status?.scanner_info?.available_profiles;
+		if (agentProfiles?.length > 0) return agentProfiles;
+		if (isMacHost)
+			return MSCP_FALLBACK_PROFILES.map((p) => ({
+				...p,
+				type: "mscp",
+				xccdf_id: p.id,
+			}));
+		if (isWindowsHost)
+			return WINDOWS_FALLBACK_PROFILES.map((p) => ({
+				...p,
+				type: PROFILE_TYPE_WINDOWS,
+				xccdf_id: p.id,
+			}));
+		return DEFAULT_COMPLIANCE_PROFILES;
+	}, [
+		complianceSetupStatus?.status?.scanner_info?.available_profiles,
+		isMacHost,
+		isWindowsHost,
+	]);
+	const hostDefaultComplianceProfileId =
+		integrationsData?.compliance_default_profile_id;
+	const storedComplianceProfileId = useMemo(
+		() => readStoredComplianceProfile(hostId),
+		[hostId],
+	);
+	const chosenComplianceProfileId =
+		complianceProfileChoice.hostId === hostId
+			? complianceProfileChoice.profileId
+			: "";
+	const complianceProfileId = pickComplianceProfile(complianceProfiles, [
+		chosenComplianceProfileId,
+		storedComplianceProfileId,
+		hostDefaultComplianceProfileId,
+	]);
+	const setComplianceProfileId = (profileId) => {
+		setComplianceProfileChoice({ hostId, profileId });
+		storeComplianceProfile(hostId, profileId);
+	};
+	const selectedComplianceProfileName =
+		complianceProfileId === "all"
+			? "All Profiles"
+			: complianceSetupStatus?.status?.scanner_info?.available_profiles?.find(
+					(p) => (p.xccdf_id || p.id) === complianceProfileId,
+				)?.name;
 
 	// Compliance tools the agent has reported as present on this host.
 	const installedComplianceTools = useMemo(() => {
 		const scannerInfo = complianceSetupStatus?.status?.scanner_info;
 		const components = complianceSetupStatus?.status?.components;
 		const tools = [];
+		if (
+			scannerInfo?.mscp_available ||
+			scannerInfo?.mscp_version ||
+			components?.mscp === "ready"
+		) {
+			tools.push("mSCP");
+		}
+		if (
+			scannerInfo?.windows_baseline_available ||
+			components?.[PROFILE_TYPE_WINDOWS] === "ready"
+		) {
+			tools.push("Windows baseline");
+		}
 		if (scannerInfo?.openscap_available || components?.openscap === "ready") {
 			tools.push("OpenSCAP");
 		}
@@ -736,6 +998,12 @@ const HostDetail = () => {
 		}
 		return tools;
 	}, [complianceSetupStatus]);
+
+	// biome-ignore lint/correctness/useExhaustiveDependencies: install and scan state belong to one host
+	useEffect(() => {
+		setComplianceInstallJob(null);
+		setComplianceScanFeedback(null);
+	}, [hostId]);
 
 	// On entering Compliance tab: check for install job and request fresh scanner status from agent
 	useEffect(() => {
@@ -785,11 +1053,16 @@ const HostDetail = () => {
 		safeSetTimeout,
 	]);
 
+	const showsVulnBoard =
+		isDesktop && activeTab === "vulnerabilities" && hasModule("pmvas");
+
 	// Poll install job status while job is active or waiting
+	const showsInstallState =
+		!isDesktop || activeTab === "overview" || activeTab === "compliance";
 	useEffect(() => {
 		const status = complianceInstallJob?.status;
 		if (
-			activeTab !== "compliance" ||
+			!showsInstallState ||
 			!hostId ||
 			(status !== "active" && status !== "waiting")
 		) {
@@ -833,37 +1106,15 @@ const HostDetail = () => {
 			}
 		};
 	}, [
-		activeTab,
+		showsInstallState,
 		hostId,
 		complianceInstallJob?.status,
 		refetchComplianceStatus,
 		safeSetTimeout,
 	]);
 
-	// Sync compliance profile selection when agent profiles load
-	useEffect(() => {
-		const agentProfiles =
-			complianceSetupStatus?.status?.scanner_info?.available_profiles;
-		if (agentProfiles?.length > 0) {
-			const currentInList = agentProfiles.some(
-				(p) => (p.xccdf_id || p.id) === complianceProfileId,
-			);
-			if (!currentInList && complianceProfileId !== "all") {
-				const firstProfile = agentProfiles[0];
-				setComplianceProfileId(firstProfile.xccdf_id || firstProfile.id);
-			}
-		}
-	}, [
-		complianceSetupStatus?.status?.scanner_info?.available_profiles,
-		complianceProfileId,
-	]);
-
 	// Fetch Docker data for this host
-	const {
-		data: dockerData,
-		isLoading: isLoadingDocker,
-		refetch: refetchDocker,
-	} = useQuery({
+	const dockerQuery = useQuery({
 		queryKey: ["docker", "host", hostId],
 		queryFn: () =>
 			dashboardAPI
@@ -874,9 +1125,16 @@ const HostDetail = () => {
 			!!hostId &&
 			(activeTab === "docker" || integrationsData?.data?.integrations?.docker),
 	});
+	const {
+		data: dockerData,
+		isLoading: isLoadingDocker,
+		refetch: refetchDocker,
+	} = dockerQuery;
+	const { ref: dockerSubTabRef, indicator: dockerSubTabIndicator } =
+		useGlassSegmented([dockerSubTab, activeTab, !!dockerData]);
 
 	// Fetch patch runs for this host (Patching tab)
-	const { data: patchingRunsData } = useQuery({
+	const runsQuery = useQuery({
 		queryKey: [
 			"patching-runs",
 			hostId,
@@ -900,6 +1158,8 @@ const HostDetail = () => {
 		staleTime: 15 * 1000,
 		enabled: !!hostId && activeTab === "patching",
 	});
+
+	const patchingRunsData = runsQuery.data;
 
 	// Fetch global alert config for host_down. The metadata.threshold (seconds)
 	// drives both the host-down alert evaluator and the WS pill amber→red flip
@@ -925,35 +1185,6 @@ const HostDetail = () => {
 		return Number.isFinite(parsed) && parsed > 0 ? parsed : 60;
 	})();
 
-	// Mutation to update host down alerts setting
-	const toggleHostDownAlertsMutation = useMutation({
-		mutationFn: (enabled) =>
-			adminHostsAPI.toggleHostDownAlerts(hostId, enabled),
-		onSuccess: () => {
-			queryClient.invalidateQueries({ queryKey: ["host", hostId] });
-			setUpdateMessage({
-				text: "Host agent down alerts setting updated successfully",
-				jobId: "",
-			});
-			safeSetTimeout(() => {
-				if (isMountedRef.current) {
-					setUpdateMessage({ text: "", jobId: "" });
-				}
-			}, 3000);
-		},
-		onError: (error) => {
-			setUpdateMessage({
-				text: error.response?.data?.error || "Failed to update setting",
-				jobId: "",
-			});
-			safeSetTimeout(() => {
-				if (isMountedRef.current) {
-					setUpdateMessage({ text: "", jobId: "" });
-				}
-			}, 5000);
-		},
-	});
-
 	// Refetch integrations when WebSocket status changes (e.g., after agent restart)
 	useEffect(() => {
 		if (wsStatus?.connected && integrationsData?.data?.connected === false) {
@@ -966,68 +1197,19 @@ const HostDetail = () => {
 		refetchIntegrations,
 	]);
 
-	// Toggle integration mutation
-	const toggleIntegrationMutation = useMutation({
-		mutationFn: ({ integrationName, enabled }) =>
-			adminHostsAPI
-				.toggleIntegration(hostId, integrationName, enabled)
-				.then((res) => res.data),
-		onSuccess: (data) => {
-			// Optimistically update the cache with the new state
-			queryClient.setQueryData(["host-integrations", hostId], (oldData) => {
-				if (!oldData) return oldData;
-				const updatedData = {
-					...oldData,
-					data: {
-						...oldData.data,
-						integrations: {
-							...oldData.data.integrations,
-							[data.data.integration]: data.data.enabled,
-						},
-					},
-				};
-				// Update compliance mode if compliance was toggled
-				if (data.data.integration === "compliance") {
-					updatedData.compliance_mode =
-						data.data.mode || (data.data.enabled ? "enabled" : "disabled");
-					updatedData.data.compliance_mode = updatedData.compliance_mode;
-				}
-				return updatedData;
-			});
-			// Also invalidate to ensure we get fresh data
-			queryClient.invalidateQueries({
-				queryKey: ["host-integrations", hostId],
-			});
-			// If compliance was just enabled/disabled, poll for setup status
-			if (data.data.integration === "compliance" && data.data.enabled) {
-				// Poll multiple times to catch status updates (installation takes ~4-10s)
-				const pollTimes = [500, 2000, 4000, 6000, 8000, 10000, 15000];
-				pollTimes.forEach((delay) => {
-					safeSetTimeout(() => refetchComplianceStatus(), delay);
-				});
-			}
-		},
-		onError: (error) => {
-			// On error, refetch to get the actual state
-			refetchIntegrations();
-			// Log error for debugging
-			console.error(
-				"Failed to toggle integration:",
-				error.response?.data?.error || error.message,
-			);
-		},
-	});
-
-	// Apply pending config mutation
 	const applyPendingConfigMutation = useMutation({
-		mutationFn: () =>
-			adminHostsAPI.applyPendingConfig(hostId).then((res) => res.data),
+		mutationFn: () => pendingConfigAPI.applyHost(hostId),
 		onSuccess: (data) => {
 			queryClient.invalidateQueries({
 				queryKey: ["host-integrations", hostId],
 			});
-			refetchIntegrations();
-			if (data?.scannerInstallQueued) {
+			queryClient.invalidateQueries({
+				queryKey: effectivePolicyQueryKey(hostId),
+			});
+			if (
+				data?.delivery !== APPLY_DELIVERY.QUEUED &&
+				data?.scannerInstallQueued
+			) {
 				setComplianceInstallJob({
 					status: "waiting",
 					progress: 0,
@@ -1035,79 +1217,16 @@ const HostDetail = () => {
 					install_events: [],
 					error: null,
 				});
-				toast.success(
-					"Configuration applied. OpenSCAP will be installed once the agent has restarted.",
-				);
-				return;
 			}
-			toast.success(
-				"Configuration applied. Agent will update config.yml and restart.",
-			);
+			const t = applyDeliveryToast(data);
+			toast[t.type](t.message);
 		},
 		onError: (error) => {
 			refetchIntegrations();
-			const msg =
-				error.response?.data?.error ||
-				error.response?.data?.message ||
-				error.message;
 			toast.error(
-				msg.includes("not connected")
-					? "Agent must be connected to apply configuration"
-					: `Failed to apply: ${msg}`,
-			);
-		},
-	});
-
-	// Set compliance mode mutation (three-state: disabled, on-demand, enabled)
-	const setComplianceModeMutation = useMutation({
-		mutationFn: (mode) =>
-			adminHostsAPI.setComplianceMode(hostId, mode).then((res) => res.data),
-		onSuccess: (data) => {
-			// Update the cache with the new state
-			queryClient.setQueryData(["host-integrations", hostId], (oldData) => {
-				if (!oldData) return oldData;
-				return {
-					...oldData,
-					compliance_mode: data.data.mode,
-					data: {
-						...oldData.data,
-						compliance_mode: data.data.mode,
-						integrations: {
-							...oldData.data.integrations,
-							compliance: data.data.mode !== "disabled",
-						},
-					},
-				};
-			});
-			// Also invalidate to ensure we get fresh data
-			queryClient.invalidateQueries({
-				queryKey: ["host-integrations", hostId],
-			});
-			// If compliance was just enabled, poll for setup status
-			if (data.data.mode === "enabled" || data.data.mode === "on-demand") {
-				const pollTimes = [500, 2000, 4000, 6000, 8000, 10000, 15000];
-				pollTimes.forEach((delay) => {
-					safeSetTimeout(() => refetchComplianceStatus(), delay);
-				});
-			}
-			if (
-				data.data.mode === "disabled" &&
-				installedComplianceTools.length > 0
-			) {
-				toast.warning(
-					`Compliance scanning disabled. ${compliance_tools_retained_text(
-						installedComplianceTools,
-					)}`,
-					10000,
-				);
-			}
-		},
-		onError: (error) => {
-			// On error, refetch to get the actual state
-			refetchIntegrations();
-			console.error(
-				"Failed to set compliance mode:",
-				error.response?.data?.error || error.message,
+				error.response?.data?.error ||
+					error.response?.data?.message ||
+					`Failed to apply: ${error.message}`,
 			);
 		},
 	});
@@ -1165,46 +1284,17 @@ const HostDetail = () => {
 			});
 		},
 		onError: (error) => {
+			const errorMsg = error.response?.data?.error || "Failed to start scan";
 			setComplianceScanFeedback({
-				text: error.response?.data?.error || "Failed to start scan",
+				text:
+					error.response?.status === 409
+						? `${errorMsg} You can cancel it on Security Compliance.`
+						: errorMsg,
 				isError: true,
 			});
 			safeSetTimeout(() => {
 				if (isMountedRef.current) setComplianceScanFeedback(null);
 			}, 8000);
-		},
-	});
-
-	// Legacy: Toggle compliance on-demand-only mode mutation (kept for backward compatibility)
-	const _toggleComplianceOnDemandOnlyMutation = useMutation({
-		mutationFn: (onDemandOnly) =>
-			adminHostsAPI
-				.setComplianceOnDemandOnly(hostId, onDemandOnly)
-				.then((res) => res.data),
-		onSuccess: (data) => {
-			// Update the cache with the new state
-			queryClient.setQueryData(["host-integrations", hostId], (oldData) => {
-				if (!oldData) return oldData;
-				return {
-					...oldData,
-					compliance_on_demand_only: data.data.on_demand_only,
-					compliance_mode:
-						data.data.mode ||
-						(data.data.on_demand_only ? "on-demand" : "enabled"),
-				};
-			});
-			// Also invalidate to ensure we get fresh data
-			queryClient.invalidateQueries({
-				queryKey: ["host-integrations", hostId],
-			});
-		},
-		onError: (error) => {
-			// On error, refetch to get the actual state
-			refetchIntegrations();
-			console.error(
-				"Failed to toggle compliance on-demand-only:",
-				error.response?.data?.error || error.message,
-			);
 		},
 	});
 
@@ -1217,585 +1307,288 @@ const HostDetail = () => {
 		}
 	};
 
-	const renderIntegrationsPanel = () => (
-		<div className="space-y-4">
-			{/* Header with refresh button */}
-			<div className="flex items-center justify-between">
-				<div className="flex items-center gap-2">
-					{integrationRefreshMessage.text && (
-						<span
-							className={`text-sm ${integrationRefreshMessage.isError ? "text-red-600 dark:text-red-400" : "text-green-600 dark:text-green-400"}`}
-						>
-							{integrationRefreshMessage.text}
-						</span>
-					)}
-				</div>
-				<button
-					type="button"
-					onClick={() => refreshIntegrationStatusMutation.mutate()}
-					disabled={
-						refreshIntegrationStatusMutation.isPending || !wsStatus?.connected
-					}
-					title={
-						wsStatus?.connected
-							? "Refresh integration status from agent"
-							: "Agent is not connected"
-					}
-					className="inline-flex items-center gap-1.5 min-h-[44px] md:min-h-0 px-3 py-1.5 text-sm font-medium text-secondary-700 dark:text-secondary-200 bg-secondary-100 dark:bg-secondary-700 hover:bg-secondary-200 dark:hover:bg-secondary-600 rounded-md transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-				>
-					<RefreshCw
-						className={`h-4 w-4 ${refreshIntegrationStatusMutation.isPending ? "animate-spin" : ""}`}
-					/>
-					{refreshIntegrationStatusMutation.isPending
-						? "Refreshing..."
-						: "Refresh Status"}
-				</button>
-			</div>
-			{isLoadingIntegrations ? (
-				<div className="flex items-center justify-center h-32">
-					<RefreshCw className="h-6 w-6 animate-spin text-primary-600" />
-				</div>
-			) : (
-				<div className="space-y-4">
-					{/* Pending configuration changes banner */}
-					{integrationsData?.pending_config_exists && (
-						<div className="rounded-lg border border-warning-300 dark:border-warning-600 bg-warning-50 dark:bg-warning-900/20 p-4">
-							<p className="text-sm font-medium text-warning-800 dark:text-warning-200">
-								Pending configuration changes - use the Apply button at the top
-								to send to agent
-							</p>
-							{!wsStatus?.connected && (
-								<p className="text-xs text-warning-600 dark:text-warning-400 mt-2">
-									Agent must be connected to apply pending configuration changes
-								</p>
-							)}
-						</div>
-					)}
-					<div className="grid grid-cols-1 gap-4">
-						{/* Docker Integration */}
-						<div className="bg-secondary-50 dark:bg-secondary-700 rounded-lg p-4 border border-secondary-200 dark:border-secondary-600">
-							<div className="flex items-start justify-between gap-4">
-								<div className="flex-1">
-									<div className="flex items-center gap-3 mb-2">
-										<Database className="h-5 w-5 text-primary-600 dark:text-primary-400" />
-										<h4 className="text-sm font-medium text-secondary-900 dark:text-white">
-											Docker
-										</h4>
-										{integrationsData?.data?.integrations?.docker ? (
-											<span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200">
-												Enabled
+	const windowsNotice =
+		isWindowsHost && integrationsData?.data?.integrations?.compliance
+			? windowsScannerNotice(complianceSetupStatus?.status)
+			: null;
+	const windowsScannerMissing =
+		!!windowsNotice &&
+		complianceSetupStatus?.status?.status === "error" &&
+		complianceSetupStatus.status.components?.["docker-bench"] !== "failed";
+
+	const complianceComponents = complianceSetupStatus?.status?.components;
+	const openscapPartialOnWindows =
+		isWindowsHost &&
+		complianceSetupStatus?.status?.status === "partial" &&
+		complianceComponents?.["docker-bench"] === "ready" &&
+		Object.entries(complianceComponents).every(
+			([name, status]) =>
+				status !== "failed" || name === "openscap" || name === "oscap-docker",
+		);
+
+	const renderPolicyPanel = () => (
+		<HostPolicyTab
+			hostId={hostId}
+			osType={host?.os_type}
+			integrationsData={integrationsData}
+			wsConnected={Boolean(wsStatus?.connected)}
+			editHref={`/policies?tab=overrides&host=${encodeURIComponent(hostId)}`}
+			canManageHosts={canManageHosts()}
+			canEditPolicies={canManagePolicies()}
+			onApply={() => setShowApplyConfigModal(true)}
+			onRefreshStatus={() => refreshIntegrationStatusMutation.mutate()}
+			refreshing={refreshIntegrationStatusMutation.isPending}
+			refreshMessage={integrationRefreshMessage}
+			complianceStatus={
+				<>
+					{integrationsData?.data?.integrations?.compliance &&
+						complianceSetupStatus?.status?.status !== "disabled" && (
+							<div className="p-3 rounded-lg border bg-secondary-100 dark:bg-secondary-800 border-secondary-300 dark:border-secondary-600">
+								{/* Installing State */}
+								{complianceSetupStatus?.status?.status === "installing" && (
+									<div className="space-y-2">
+										<div className="flex items-center gap-2">
+											<Loader2 className="h-4 w-4 animate-spin text-primary-600 dark:text-primary-400" />
+											<span className="text-sm font-medium text-primary-700 dark:text-primary-300">
+												Installing Compliance Tools
 											</span>
+										</div>
+										{complianceSetupStatus.status.install_events?.length > 0 ? (
+											<ul className="space-y-1 mt-1">
+												{complianceSetupStatus.status.install_events.map(
+													(evt) => (
+														<li
+															key={`${evt.message ?? ""}-${evt.status}-${evt.component ?? ""}`}
+															className="flex items-center gap-2 text-xs"
+														>
+															{evt.status === "done" && (
+																<CheckCircle2 className="h-3.5 w-3.5 text-green-500 dark:text-green-400 flex-shrink-0" />
+															)}
+															{evt.status === "in_progress" && (
+																<Loader2 className="h-3.5 w-3.5 text-blue-500 dark:text-blue-400 animate-spin flex-shrink-0" />
+															)}
+															{evt.status === "failed" && (
+																<AlertCircle className="h-3.5 w-3.5 text-red-500 dark:text-red-400 flex-shrink-0" />
+															)}
+															{evt.status === "skipped" && (
+																<SkipForward className="h-3.5 w-3.5 text-secondary-400 flex-shrink-0" />
+															)}
+															<span
+																className={
+																	evt.status === "done"
+																		? "text-green-700 dark:text-green-400"
+																		: evt.status === "in_progress"
+																			? "text-blue-700 dark:text-blue-400"
+																			: evt.status === "failed"
+																				? "text-red-700 dark:text-red-400"
+																				: "text-secondary-500 dark:text-white"
+																}
+															>
+																{evt.message}
+															</span>
+														</li>
+													),
+												)}
+											</ul>
 										) : (
-											<span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-gray-200 text-gray-600 dark:bg-gray-600 dark:text-gray-400">
-												Disabled
-											</span>
+											<>
+												<div className="w-full bg-secondary-200 dark:bg-secondary-700 rounded-full h-1.5">
+													<div
+														className="bg-primary-600 h-1.5 rounded-full animate-pulse"
+														style={{ width: "60%" }}
+													/>
+												</div>
+												<p className="text-xs text-secondary-600 dark:text-white">
+													{complianceSetupStatus.status.message ||
+														"Installing OpenSCAP packages and security content..."}
+												</p>
+											</>
 										)}
 									</div>
-									<p className="text-xs text-secondary-600 dark:text-white">
-										Monitor Docker containers, images, volumes, and networks.
-										Collects real-time container status events.
-									</p>
-								</div>
-								<div className="flex-shrink-0">
-									<button
-										type="button"
-										onClick={() =>
-											toggleIntegrationMutation.mutate({
-												integrationName: "docker",
-												enabled: !integrationsData?.data?.integrations?.docker,
-											})
-										}
-										disabled={toggleIntegrationMutation.isPending}
-										title={
-											integrationsData?.data?.integrations?.docker
-												? "Disable Docker integration"
-												: "Enable Docker integration"
-										}
-										className={`relative inline-flex h-5 w-9 items-center rounded-md transition-colors after:absolute after:-inset-3 after:content-[''] md:after:hidden focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 ${
-											integrationsData?.data?.integrations?.docker
-												? "bg-primary-600 dark:bg-primary-500"
-												: "bg-secondary-200 dark:bg-secondary-600"
-										} ${
-											toggleIntegrationMutation.isPending
-												? "opacity-50 cursor-not-allowed"
-												: ""
-										}`}
-									>
-										<span
-											className={`inline-block h-3 w-3 transform rounded-md bg-white transition-transform ${
-												integrationsData?.data?.integrations?.docker
-													? "translate-x-5"
-													: "translate-x-1"
-											}`}
-										/>
-									</button>
-								</div>
-							</div>
-							{!wsStatus?.connected &&
-								integrationsData?.pending_config_exists && (
-									<p className="text-xs text-warning-600 dark:text-warning-400 mt-2">
-										Agent must be connected to apply pending configuration
-										changes
-									</p>
 								)}
-							{toggleIntegrationMutation.isPending && (
-								<p className="text-xs text-secondary-600 dark:text-white mt-2">
-									Updating integration...
-								</p>
-							)}
-						</div>
 
-						{/* Compliance Integration */}
-						<div className="bg-secondary-50 dark:bg-secondary-700 rounded-lg p-4 border border-secondary-200 dark:border-secondary-600">
-							<div className="flex flex-col md:flex-row md:items-start md:justify-between gap-4">
-								<div className="flex-1">
-									<div className="flex items-center gap-3 mb-2">
-										<Shield className="h-5 w-5 text-primary-600 dark:text-primary-400" />
-										<h4 className="text-sm font-medium text-secondary-900 dark:text-white">
-											Compliance Scanning
-										</h4>
-										{integrationsData?.data?.integrations?.compliance ? (
-											<span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200">
-												Enabled
+								{/* Removing State */}
+								{complianceSetupStatus?.status?.status === "removing" && (
+									<div className="space-y-2">
+										<div className="flex items-center gap-2">
+											<RefreshCw className="h-4 w-4 animate-spin text-warning-600 dark:text-warning-400" />
+											<span className="text-sm font-medium text-warning-700 dark:text-warning-300">
+												Removing Compliance Tools
 											</span>
-										) : (
-											<span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-gray-200 text-gray-600 dark:bg-gray-600 dark:text-gray-400">
-												Disabled
-											</span>
+										</div>
+										<div className="w-full bg-secondary-200 dark:bg-secondary-700 rounded-full h-1.5">
+											<div
+												className="bg-warning-500 h-1.5 rounded-full animate-pulse"
+												style={{ width: "40%" }}
+											/>
+										</div>
+										<p className="text-xs text-secondary-600 dark:text-white">
+											{complianceSetupStatus.status.message ||
+												"Removing OpenSCAP packages..."}
+										</p>
+									</div>
+								)}
+
+								{/* Ready State */}
+								{complianceSetupStatus?.status?.status === "ready" && (
+									<div className="flex flex-wrap items-center gap-2">
+										<CheckCircle2 className="h-4 w-4 text-green-600 dark:text-green-400" />
+										<span className="text-sm font-medium text-green-700 dark:text-green-300">
+											Compliance Tools Ready
+										</span>
+										{complianceSetupStatus.status.components && (
+											<div className="flex flex-wrap gap-1 ml-2">
+												{Object.entries(complianceSetupStatus.status.components)
+													.filter(([, status]) => status !== "unavailable")
+													.map(([name, _status]) => (
+														<span
+															key={name}
+															className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs bg-green-100 text-green-700 dark:bg-green-900 dark:text-green-300"
+														>
+															<CheckCircle2 className="h-3 w-3" />
+															{name}
+														</span>
+													))}
+											</div>
 										)}
 									</div>
-									<p className="text-xs text-secondary-600 dark:text-white mb-2">
-										Run CIS benchmark compliance scans using OpenSCAP. Provides
-										security posture assessment and remediation recommendations.
-									</p>
+								)}
 
-									{/* Setup Status Display - hide when compliance is off or status is "disabled" */}
-									{integrationsData?.data?.integrations?.compliance &&
-										complianceSetupStatus?.status?.status !== "disabled" && (
-											<div className="mt-3 p-3 rounded-lg border bg-secondary-100 dark:bg-secondary-800 border-secondary-300 dark:border-secondary-600">
-												{/* Installing State */}
-												{complianceSetupStatus?.status?.status ===
-													"installing" && (
-													<div className="space-y-2">
-														<div className="flex items-center gap-2">
-															<Loader2 className="h-4 w-4 animate-spin text-primary-600 dark:text-primary-400" />
-															<span className="text-sm font-medium text-primary-700 dark:text-primary-300">
-																Installing Compliance Tools
-															</span>
-														</div>
-														{complianceSetupStatus.status.install_events
-															?.length > 0 ? (
-															<ul className="space-y-1 mt-1">
-																{complianceSetupStatus.status.install_events.map(
-																	(evt) => (
-																		<li
-																			key={`${evt.message ?? ""}-${evt.status}-${evt.component ?? ""}`}
-																			className="flex items-center gap-2 text-xs"
-																		>
-																			{evt.status === "done" && (
-																				<CheckCircle2 className="h-3.5 w-3.5 text-green-500 dark:text-green-400 flex-shrink-0" />
-																			)}
-																			{evt.status === "in_progress" && (
-																				<Loader2 className="h-3.5 w-3.5 text-blue-500 dark:text-blue-400 animate-spin flex-shrink-0" />
-																			)}
-																			{evt.status === "failed" && (
-																				<AlertCircle className="h-3.5 w-3.5 text-red-500 dark:text-red-400 flex-shrink-0" />
-																			)}
-																			{evt.status === "skipped" && (
-																				<SkipForward className="h-3.5 w-3.5 text-secondary-400 flex-shrink-0" />
-																			)}
-																			<span
-																				className={
-																					evt.status === "done"
-																						? "text-green-700 dark:text-green-400"
-																						: evt.status === "in_progress"
-																							? "text-blue-700 dark:text-blue-400"
-																							: evt.status === "failed"
-																								? "text-red-700 dark:text-red-400"
-																								: "text-secondary-500 dark:text-white"
-																				}
-																			>
-																				{evt.message}
-																			</span>
-																		</li>
-																	),
+								{/* Partial State */}
+								{complianceSetupStatus?.status?.status === "partial" &&
+									!openscapPartialOnWindows && (
+										<div className="space-y-2">
+											<div className="flex items-center gap-2">
+												<AlertTriangle className="h-4 w-4 text-warning-600 dark:text-warning-400" />
+												<span className="text-sm font-medium text-warning-700 dark:text-warning-300">
+													Partial Installation
+												</span>
+											</div>
+											<p className="text-xs text-secondary-600 dark:text-white">
+												{complianceSetupStatus.status.message ||
+													"Some components failed to install. Install OpenSCAP (and optionally Docker) on this host. See the Compliance Installation guide in the documentation."}
+											</p>
+											{complianceSetupStatus.status.components && (
+												<div className="flex flex-wrap gap-2">
+													{Object.entries(
+														complianceSetupStatus.status.components,
+													)
+														.filter(([, status]) => status !== "unavailable")
+														.map(([name, status]) => (
+															<span
+																key={name}
+																className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs ${
+																	status === "ready"
+																		? "bg-green-100 text-green-700 dark:bg-green-900 dark:text-green-300"
+																		: "bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-300"
+																}`}
+															>
+																{status === "ready" ? (
+																	<CheckCircle2 className="h-3 w-3" />
+																) : (
+																	<AlertCircle className="h-3 w-3" />
 																)}
-															</ul>
-														) : (
-															<>
-																<div className="w-full bg-secondary-200 dark:bg-secondary-700 rounded-full h-1.5">
-																	<div
-																		className="bg-primary-600 h-1.5 rounded-full animate-pulse"
-																		style={{ width: "60%" }}
-																	/>
-																</div>
-																<p className="text-xs text-secondary-600 dark:text-white">
-																	{complianceSetupStatus.status.message ||
-																		"Installing OpenSCAP packages and security content..."}
-																</p>
-															</>
-														)}
-													</div>
-												)}
-
-												{/* Removing State */}
-												{complianceSetupStatus?.status?.status ===
-													"removing" && (
-													<div className="space-y-2">
-														<div className="flex items-center gap-2">
-															<RefreshCw className="h-4 w-4 animate-spin text-warning-600 dark:text-warning-400" />
-															<span className="text-sm font-medium text-warning-700 dark:text-warning-300">
-																Removing Compliance Tools
+																{name}
 															</span>
-														</div>
-														<div className="w-full bg-secondary-200 dark:bg-secondary-700 rounded-full h-1.5">
-															<div
-																className="bg-warning-500 h-1.5 rounded-full animate-pulse"
-																style={{ width: "40%" }}
-															/>
-														</div>
-														<p className="text-xs text-secondary-600 dark:text-white">
-															{complianceSetupStatus.status.message ||
-																"Removing OpenSCAP packages..."}
-														</p>
-													</div>
-												)}
-
-												{/* Ready State */}
-												{complianceSetupStatus?.status?.status === "ready" && (
-													<div className="flex items-center gap-2">
-														<CheckCircle2 className="h-4 w-4 text-green-600 dark:text-green-400" />
-														<span className="text-sm font-medium text-green-700 dark:text-green-300">
-															Compliance Tools Ready
-														</span>
-														{complianceSetupStatus.status.components && (
-															<div className="flex flex-wrap gap-1 ml-2">
-																{Object.entries(
-																	complianceSetupStatus.status.components,
-																)
-																	.filter(
-																		([, status]) => status !== "unavailable",
-																	)
-																	.map(([name, _status]) => (
-																		<span
-																			key={name}
-																			className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs bg-green-100 text-green-700 dark:bg-green-900 dark:text-green-300"
-																		>
-																			<CheckCircle2 className="h-3 w-3" />
-																			{name}
-																		</span>
-																	))}
-															</div>
-														)}
-													</div>
-												)}
-
-												{/* Partial State */}
-												{complianceSetupStatus?.status?.status ===
-													"partial" && (
-													<div className="space-y-2">
-														<div className="flex items-center gap-2">
-															<AlertTriangle className="h-4 w-4 text-warning-600 dark:text-warning-400" />
-															<span className="text-sm font-medium text-warning-700 dark:text-warning-300">
-																Partial Installation
-															</span>
-														</div>
-														<p className="text-xs text-secondary-600 dark:text-white">
-															{complianceSetupStatus.status.message ||
-																"Some components failed to install. Install OpenSCAP (and optionally Docker) on this host. See the Compliance Installation guide in the documentation."}
-														</p>
-														{complianceSetupStatus.status.components && (
-															<div className="flex flex-wrap gap-2">
-																{Object.entries(
-																	complianceSetupStatus.status.components,
-																)
-																	.filter(
-																		([, status]) => status !== "unavailable",
-																	)
-																	.map(([name, status]) => (
-																		<span
-																			key={name}
-																			className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs ${
-																				status === "ready"
-																					? "bg-green-100 text-green-700 dark:bg-green-900 dark:text-green-300"
-																					: "bg-red-100 text-red-700 dark:bg-red-900 dark:text-red-300"
-																			}`}
-																		>
-																			{status === "ready" ? (
-																				<CheckCircle2 className="h-3 w-3" />
-																			) : (
-																				<AlertCircle className="h-3 w-3" />
-																			)}
-																			{name}
-																		</span>
-																	))}
-															</div>
-														)}
-													</div>
-												)}
-
-												{/* Error State */}
-												{complianceSetupStatus?.status?.status === "error" && (
-													<div className="space-y-2">
-														<div className="flex items-center gap-2">
-															<AlertCircle className="h-4 w-4 text-danger-600 dark:text-danger-400" />
-															<span className="text-sm font-medium text-danger-700 dark:text-danger-300">
-																Installation Failed
-															</span>
-														</div>
-														<p className="text-xs text-danger-600 dark:text-danger-400">
-															{complianceSetupStatus?.status?.message ||
-																"Setup failed - check agent logs"}
-														</p>
-													</div>
-												)}
-
-												{/* Not ready / missing components: show actionable message */}
-												{complianceSetupStatus?.status?.status &&
-													![
-														"ready",
-														"installing",
-														"removing",
-														"partial",
-														"error",
-														"disabled",
-													].includes(complianceSetupStatus?.status?.status) && (
-														<div className="space-y-2">
-															<p className="text-sm text-secondary-700 dark:text-white">
-																Install OpenSCAP (and optionally Docker for
-																Docker Bench) on this host. Verify with{" "}
-																<code className="text-xs bg-secondary-200 dark:bg-secondary-700 px-1 rounded">
-																	oscap --version
-																</code>{" "}
-																and that SCAP content is present.
-															</p>
-															<p className="text-xs text-secondary-500 dark:text-white">
-																See the Compliance{" "}
-																<strong>Getting started</strong> or{" "}
-																<strong>Installation</strong> guide in the
-																documentation.
-															</p>
-														</div>
-													)}
-
-												{/* Fallback: Compliance enabled but no status in cache - assume ready */}
-												{!complianceSetupStatus?.status?.status &&
-													integrationsData?.data?.integrations?.compliance && (
-														<div className="flex items-center gap-2">
-															<CheckCircle2 className="h-4 w-4 text-green-600 dark:text-green-400" />
-															<span className="text-sm font-medium text-green-700 dark:text-green-300">
-																Compliance Tools Ready
-															</span>
-														</div>
-													)}
-											</div>
-										)}
-								</div>
-								<div className="flex-shrink-0">
-									{/* Three-state compliance mode selector - small inline */}
-									{(() => {
-										const currentMode =
-											integrationsData?.data?.compliance_mode ||
-											integrationsData?.compliance_mode ||
-											(integrationsData?.data?.integrations?.compliance
-												? integrationsData?.data?.compliance_on_demand_only ||
-													integrationsData?.compliance_on_demand_only
-													? "on-demand"
-													: "enabled"
-												: "disabled");
-										const isDisabled =
-											setComplianceModeMutation.isPending ||
-											complianceSetupStatus?.status?.status === "installing" ||
-											complianceSetupStatus?.status?.status === "removing";
-
-										return (
-											<div className="flex md:flex-col gap-0.5 bg-secondary-100 dark:bg-secondary-800 rounded-md p-0.5">
-												<button
-													type="button"
-													onClick={() =>
-														setComplianceModeMutation.mutate("disabled")
-													}
-													disabled={isDisabled}
-													title={
-														isDisabled
-															? "Agent is not connected or operation in progress"
-															: "Disable compliance scanning"
-													}
-													className={`flex-1 md:flex-none w-full min-h-[44px] md:min-h-0 px-2 py-1 text-xs font-medium rounded transition-colors ${
-														currentMode === "disabled"
-															? "bg-white dark:bg-secondary-700 text-secondary-900 dark:text-secondary-100 shadow-sm"
-															: "text-secondary-600 dark:text-white hover:text-secondary-900 dark:hover:text-secondary-100"
-													} ${
-														isDisabled
-															? "opacity-50 cursor-not-allowed"
-															: "cursor-pointer"
-													}`}
-												>
-													Disabled
-												</button>
-												<button
-													type="button"
-													onClick={() =>
-														setComplianceModeMutation.mutate("on-demand")
-													}
-													disabled={isDisabled}
-													title={
-														isDisabled
-															? "Agent is not connected or operation in progress"
-															: "Enable compliance scanning (on-demand only - runs when triggered from UI)"
-													}
-													className={`flex-1 md:flex-none w-full min-h-[44px] md:min-h-0 px-2 py-1 text-xs font-medium rounded transition-colors ${
-														currentMode === "on-demand"
-															? "bg-white dark:bg-secondary-700 text-secondary-900 dark:text-secondary-100 shadow-sm"
-															: "text-secondary-600 dark:text-white hover:text-secondary-900 dark:hover:text-secondary-100"
-													} ${
-														isDisabled
-															? "opacity-50 cursor-not-allowed"
-															: "cursor-pointer"
-													}`}
-												>
-													On-Demand
-												</button>
-												<button
-													type="button"
-													onClick={() =>
-														setComplianceModeMutation.mutate("enabled")
-													}
-													disabled={isDisabled}
-													title={
-														isDisabled
-															? "Agent is not connected or operation in progress"
-															: "Enable compliance scanning with automatic scheduled scans"
-													}
-													className={`flex-1 md:flex-none w-full min-h-[44px] md:min-h-0 px-2 py-1 text-xs font-medium rounded transition-colors ${
-														currentMode === "enabled"
-															? "bg-white dark:bg-secondary-700 text-secondary-900 dark:text-secondary-100 shadow-sm"
-															: "text-secondary-600 dark:text-white hover:text-secondary-900 dark:hover:text-secondary-100"
-													} ${
-														isDisabled
-															? "opacity-50 cursor-not-allowed"
-															: "cursor-pointer"
-													}`}
-												>
-													Enabled
-												</button>
-											</div>
-										);
-									})()}
-								</div>
-							</div>
-							{!wsStatus?.connected && (
-								<p className="text-xs text-warning-600 dark:text-warning-400 mt-2">
-									Agent must be connected via WebSocket to change compliance
-									settings
-								</p>
-							)}
-							{/* Mode description */}
-							{(() => {
-								const currentMode =
-									integrationsData?.data?.compliance_mode ||
-									integrationsData?.compliance_mode ||
-									(integrationsData?.data?.integrations?.compliance
-										? integrationsData?.data?.compliance_on_demand_only ||
-											integrationsData?.compliance_on_demand_only
-											? "on-demand"
-											: "enabled"
-										: "disabled");
-								const modeDescriptions = {
-									disabled:
-										"Compliance scanning is disabled. No scans will run.",
-									"on-demand":
-										"Compliance scans only run when manually triggered from the UI, not during scheduled reports.",
-									enabled:
-										"Compliance scanning is enabled with automatic scheduled scans during regular reports.",
-								};
-								return (
-									<>
-										<p className="text-xs text-secondary-500 dark:text-white mt-2">
-											{modeDescriptions[currentMode] ||
-												modeDescriptions.disabled}
-										</p>
-										{currentMode === "disabled" &&
-											installedComplianceTools.length > 0 && (
-												<div className="mt-3 flex items-start gap-2 rounded-lg border border-warning-300 dark:border-warning-600 bg-warning-50 dark:bg-warning-900/20 p-3">
-													<AlertTriangle className="h-4 w-4 mt-0.5 flex-shrink-0 text-warning-600 dark:text-warning-400" />
-													<p className="text-xs text-warning-800 dark:text-warning-200">
-														{compliance_tools_retained_text(
-															installedComplianceTools,
-														)}
-													</p>
+														))}
 												</div>
 											)}
-									</>
-								);
-							})()}
-
-							{/* Individual scanner toggles */}
-							{integrationsData?.data?.integrations?.compliance && (
-								<div className="mt-3 pt-3 border-t border-secondary-200 dark:border-secondary-700 space-y-2">
-									<p className="text-xs font-medium text-secondary-600 dark:text-white">
-										Scanner Types
-									</p>
-									<label className="flex items-center justify-between gap-2 min-h-[44px] md:min-h-0 cursor-pointer">
-										<span className="text-xs text-secondary-700 dark:text-white">
-											OpenSCAP (CIS Benchmarks)
-										</span>
-										<input
-											type="checkbox"
-											checked={
-												integrationsData?.data?.compliance_openscap_enabled ??
-												integrationsData?.compliance_openscap_enabled ??
-												true
-											}
-											onChange={(e) => {
-												adminHostsAPI
-													.setComplianceScanners(hostId, {
-														openscap_enabled: e.target.checked,
-													})
-													.then(() => refetchIntegrations())
-													.catch(() => {});
-											}}
-											className="h-4 w-4 rounded border-secondary-300 text-primary-600 focus:ring-primary-500"
-										/>
-									</label>
-									<label className="flex items-center justify-between gap-2 min-h-[44px] md:min-h-0 cursor-pointer">
-										<div className="flex flex-col">
-											<span className="text-xs text-secondary-700 dark:text-white">
-												Docker Bench
-											</span>
-											{!integrationsData?.data?.integrations?.docker && (
-												<span className="text-[10px] text-secondary-400">
-													Docker integration not enabled
-												</span>
-											)}
 										</div>
-										<input
-											type="checkbox"
-											checked={
-												integrationsData?.data
-													?.compliance_docker_bench_enabled ??
-												integrationsData?.compliance_docker_bench_enabled ??
-												false
-											}
-											disabled={!integrationsData?.data?.integrations?.docker}
-											onChange={(e) => {
-												adminHostsAPI
-													.setComplianceScanners(hostId, {
-														docker_bench_enabled: e.target.checked,
-													})
-													.then(() => refetchIntegrations())
-													.catch(() => {});
-											}}
-											className="h-4 w-4 rounded border-secondary-300 text-primary-600 focus:ring-primary-500 disabled:opacity-40"
-										/>
-									</label>
-								</div>
-							)}
-						</div>
-					</div>
-				</div>
-			)}
-		</div>
+									)}
+
+								{openscapPartialOnWindows && (
+									<div className="flex items-center gap-2 mb-2">
+										<CheckCircle2 className="h-4 w-4 text-green-600 dark:text-green-400" />
+										<span className="text-sm font-medium text-green-700 dark:text-green-300">
+											Docker Bench ready
+										</span>
+									</div>
+								)}
+
+								{(windowsScannerMissing || openscapPartialOnWindows) && (
+									<p className="text-sm text-secondary-700 dark:text-white">
+										{windowsNotice}
+									</p>
+								)}
+
+								{/* Error State */}
+								{complianceSetupStatus?.status?.status === "error" &&
+									!windowsScannerMissing && (
+										<div className="space-y-2">
+											<div className="flex items-center gap-2">
+												<AlertCircle className="h-4 w-4 text-danger-600 dark:text-danger-400" />
+												<span className="text-sm font-medium text-danger-700 dark:text-danger-300">
+													Installation Failed
+												</span>
+											</div>
+											<p className="text-xs text-danger-600 dark:text-danger-400">
+												{complianceSetupStatus?.status?.message ||
+													"Setup failed - check agent logs"}
+											</p>
+										</div>
+									)}
+
+								{/* Not ready / missing components: show actionable message */}
+								{complianceSetupStatus?.status?.status &&
+									![
+										"ready",
+										"installing",
+										"removing",
+										"partial",
+										"error",
+										"disabled",
+									].includes(complianceSetupStatus?.status?.status) && (
+										<div className="space-y-2">
+											<p className="text-sm text-secondary-700 dark:text-white">
+												Install OpenSCAP (and optionally Docker for Docker
+												Bench) on this host. Verify with{" "}
+												<code className="text-xs bg-secondary-200 dark:bg-secondary-700 px-1 rounded">
+													oscap --version
+												</code>{" "}
+												and that SCAP content is present.
+											</p>
+											<p className="text-xs text-secondary-500 dark:text-white">
+												See the Compliance <strong>Getting started</strong> or{" "}
+												<strong>Installation</strong> guide in the
+												documentation.
+											</p>
+										</div>
+									)}
+
+								{/* Fallback: Compliance enabled but no status in cache - assume ready */}
+								{!complianceSetupStatus?.status?.status &&
+									integrationsData?.data?.integrations?.compliance && (
+										<div className="flex items-center gap-2">
+											<CheckCircle2 className="h-4 w-4 text-green-600 dark:text-green-400" />
+											<span className="text-sm font-medium text-green-700 dark:text-green-300">
+												Compliance Tools Ready
+											</span>
+										</div>
+									)}
+							</div>
+						)}
+					{!integrationsData?.data?.integrations?.compliance &&
+						installedComplianceTools.length > 0 && (
+							<div className="flex items-start gap-2 rounded-lg border border-warning-300 dark:border-warning-600 bg-warning-50 dark:bg-warning-900/20 p-3">
+								<AlertTriangle className="h-4 w-4 mt-0.5 flex-shrink-0 text-warning-600 dark:text-warning-400" />
+								<p className="text-xs text-warning-800 dark:text-warning-200">
+									{compliance_tools_retained_text(installedComplianceTools)}
+								</p>
+							</div>
+						)}
+				</>
+			}
+			macNote={
+				isMacHost ? (
+					<p className="text-xs text-secondary-500 dark:text-secondary-300">
+						App Store update lookup is on by default. To turn it off, set{" "}
+						<code className="font-mono">lookup_enabled: false</code> under{" "}
+						<code className="font-mono">app_store:</code> in
+						/etc/patchmon/config.yml on the Mac.
+					</p>
+				) : null
+			}
+		/>
 	);
 
 	if (isLoading) {
@@ -1806,7 +1599,7 @@ const HostDetail = () => {
 		);
 	}
 
-	if (error) {
+	if (error && !host) {
 		return (
 			<div className="space-y-6">
 				<div className="flex items-center justify-between">
@@ -1820,26 +1613,11 @@ const HostDetail = () => {
 					</div>
 				</div>
 
-				<div className="bg-danger-50 border border-danger-200 rounded-md p-4">
-					<div className="flex">
-						<AlertTriangle className="h-5 w-5 text-danger-400" />
-						<div className="ml-3">
-							<h3 className="text-sm font-medium text-danger-800">
-								Error loading host
-							</h3>
-							<p className="text-sm text-danger-700 mt-1">
-								{error.message || "Failed to load host details"}
-							</p>
-							<button
-								type="button"
-								onClick={() => refetch()}
-								className="mt-2 btn-danger text-xs"
-							>
-								Try again
-							</button>
-						</div>
-					</div>
-				</div>
+				<ErrorPanel
+					title="Could not load the host"
+					error={error}
+					onRetry={refetch}
+				/>
 			</div>
 		);
 	}
@@ -1877,156 +1655,428 @@ const HostDetail = () => {
 		...host,
 		updatesCount: host.stats?.outdated_packages || 0,
 		securityUpdatesCount: host.stats?.security_updates || 0,
+		totalPackagesCount: host.stats?.total_packages,
 	};
+	const connection = wsStatus ?? host.ws_status ?? null;
 
 	// Prefer live uptime computed from host.boot_time (ticks every 60s); fall
 	// back to the agent-formatted host.system_uptime string for older agents
 	// that haven't reported boot_time yet.
+	const moduleLabel = (label, moduleKey) =>
+		hasModule(moduleKey) ? (
+			label
+		) : (
+			<span className="inline-flex items-center gap-1.5">
+				{label}
+				<Lock className="h-3 w-3" aria-label="Not licensed" />
+			</span>
+		);
+	const alertsOn = settings?.alerts_enabled !== false;
+	const complianceOn = Boolean(
+		integrationsData?.data?.integrations?.compliance,
+	);
+	const hostTabs = [
+		{ id: "overview", label: "Overview" },
+		{ id: "system", label: "System" },
+		{ id: "policy", label: "Policy" },
+		{
+			id: "vulnerabilities",
+			label: moduleLabel("Vulnerabilities", "pmvas"),
+		},
+		{ id: "activity", label: "Activity" },
+		{ id: "patching", label: "Patching" },
+		integrationsData?.data?.integrations?.docker && {
+			id: "docker",
+			label: "Docker",
+		},
+		complianceOn && { id: "compliance", label: "Compliance" },
+		isHypervisor && {
+			id: "guests",
+			label:
+				nodeSummary?.total > 0 ? `Guests (${nodeSummary.total})` : "Guests",
+		},
+		remoteAccessTabs.terminal && { id: "terminal", label: "Terminal" },
+	].filter(Boolean);
+
+	const canReboot = canRebootHosts();
+	const rebootState = rebootAvailability(host, {
+		canReboot,
+		connected: connection ? Boolean(connection.connected) : undefined,
+	});
+	const hostActions = [
+		mayManageHost && {
+			id: "fetch",
+			label: "Fetch report",
+			icon: Download,
+			note: wsStatus?.connected ? null : "Agent not connected",
+			disabled: fetchReportMutation.isPending || !wsStatus?.connected,
+			spinning: fetchReportMutation.isPending,
+			onSelect: () => fetchReportMutation.mutate(),
+		},
+		canReboot && {
+			id: "reboot",
+			label: "Reboot",
+			icon: Power,
+			note: rebootState.available
+				? null
+				: REBOOT_REASON_SHORT[rebootState.reason] || "Unavailable",
+			onSelect: () => setShowRebootModal(true),
+		},
+		{
+			id: "refresh",
+			label: "Refresh",
+			icon: RefreshCw,
+			disabled: isRefreshing,
+			spinning: isRefreshing,
+			onSelect: () => refreshHost(),
+		},
+		mayManageHost && {
+			id: "credentials",
+			label: host.machine_id ? "API keys" : "Deploy agent",
+			icon: Key,
+			onSelect: () => setShowCredentialsModal(true),
+		},
+		mayManageHost && {
+			id: "delete",
+			label: "Delete",
+			icon: Trash2,
+			danger: true,
+			onSelect: () => setShowDeleteModal(true),
+		},
+	].filter(Boolean);
+	const applyState = pendingApplyState(integrationsData);
+
 	const liveUptime = formatLiveUptime(host.boot_time, tickNow);
 	const displayUptime = liveUptime || host.system_uptime || null;
 
+	const scannerStatus = complianceSetupStatus?.status?.status;
+	const scannerInstalling =
+		scannerStatus === "installing" ||
+		complianceInstallJob?.status === "active" ||
+		complianceInstallJob?.status === "waiting";
+	const scannerReady = scannerStatus === "ready" || scannerStatus === "partial";
+	const scannerBadge = scannerBadgeFor({
+		ready: scannerReady,
+		installing: scannerInstalling,
+		windows: isWindowsHost,
+		status: scannerStatus,
+		unknown: setupFailed,
+	});
+	const scanDisabled =
+		!effectiveHostId ||
+		triggerComplianceScanMutation.isPending ||
+		!scannerReady;
+	const scanTitle = !scannerReady
+		? setupFailed
+			? "The scanner status could not be loaded"
+			: isWindowsHost
+				? "No compliance scanner is available on this host"
+				: "Install scanner first"
+		: wsStatus?.connected
+			? "Start compliance scan on this host"
+			: "Queue scan to run when agent is back online (max 1 per host)";
+	const runComplianceScan = () => {
+		if (complianceProfileId === "all") {
+			triggerComplianceScanMutation.mutate({
+				profileType: "all",
+				profileId: null,
+			});
+			return;
+		}
+		const profile =
+			complianceProfiles.find(
+				(p) => (p.xccdf_id || p.id) === complianceProfileId,
+			) || complianceProfiles[0];
+		triggerComplianceScanMutation.mutate({
+			profileType: profile?.type ?? "openscap",
+			profileId: complianceProfileId,
+		});
+	};
+
+	const openPolicy = () => {
+		if (isDesktop) handleTabChange("policy");
+		else
+			mobileIntegrationsRef.current?.scrollIntoView({
+				behavior: "smooth",
+				block: "start",
+			});
+	};
+
+	const openGuests = () => {
+		handleTabChange("guests");
+		mobileGuestsRef.current?.scrollIntoView?.({ block: "start" });
+	};
+
+	const networkSection = (
+		<HostNetworkSection
+			host={host}
+			canManage={mayManageHost}
+			onSetPrimary={(name) => setPrimaryInterfaceMutation.mutate(name)}
+			settingPrimary={setPrimaryInterfaceMutation.isPending}
+		/>
+	);
+	const rebootCard = (framed) => (
+		<HostRebootCard framed={framed} hostId={hostId} host={host} />
+	);
+	const mobileGuests = isHypervisor && (
+		<div ref={mobileGuestsRef} className="card p-4 scroll-mt-20">
+			<h3 className="text-lg font-semibold text-secondary-900 dark:text-white mb-4">
+				Guests
+			</h3>
+			<GuestsTab hostId={hostId} host={host} platform={hypervisorPlatform} />
+		</div>
+	);
+	const mobilePolicy = (
+		<div ref={mobileIntegrationsRef} className="scroll-mt-20">
+			<h3 className="text-lg font-semibold text-secondary-900 dark:text-white mb-4">
+				Policy
+			</h3>
+			{renderPolicyPanel()}
+		</div>
+	);
+	const showAlertsCard = alertsOn && canViewReports();
+	const notesFillRow = complianceOn !== showAlertsCard;
+
+	const overview = (
+		<div className="grid grid-cols-1 lg:grid-cols-6 gap-4 pb-4 lg:pb-0">
+			<div className="min-w-0 grid grid-cols-1 lg:col-span-6 lg:grid-cols-2 xl:grid-cols-3 gap-4">
+				<HostInfoCard
+					host={host}
+					canManage={mayManageHost}
+					onRename={(name) => updateFriendlyNameMutation.mutate(name)}
+					onConnectionChange={(change) =>
+						updateConnectionMutation.mutate(change)
+					}
+				/>
+				<HostAgentCard
+					host={host}
+					hostGroups={hostGroups}
+					canManage={mayManageHost}
+					connected={Boolean(wsStatus?.connected)}
+					globalAutoUpdate={Boolean(settings?.auto_update)}
+					onGroupsChange={(groupIds) =>
+						updateHostGroupsMutation.mutate({ hostId: host.id, groupIds })
+					}
+					onToggleAutoUpdate={() => handleAutoUpdateToggle()}
+					togglingAutoUpdate={toggleAutoUpdateMutation.isPending}
+					onForceUpdate={() => forceAgentUpdateMutation.mutate()}
+					forcingUpdate={forceAgentUpdateMutation.isPending}
+					message={updateMessage}
+				/>
+				<HostIntegrationsCard
+					query={integrationsQuery}
+					hostId={hostId}
+					host={host}
+					nodeKnown={!nodeSummaryPending}
+					isHypervisor={isHypervisor}
+					onOpenGuests={openGuests}
+					onOpenPolicy={openPolicy}
+				/>
+			</div>
+			<HostRunsCard
+				hostId={hostId}
+				className="lg:col-span-3"
+				actions={
+					isDesktop && canManagePatching() ? (
+						<HostPatchActions
+							compact
+							host={host}
+							hostId={hostId}
+							connected={Boolean(wsStatus?.connected)}
+							onPatchSuccess={handlePatchWizardSuccess}
+						/>
+					) : null
+				}
+			/>
+			{complianceOn && (
+				<HostComplianceCard
+					className="lg:col-span-3"
+					latestQuery={complianceLatestQuery}
+					lastScan={complianceLastScan}
+					scanner={scannerBadge}
+					scannerInfo={complianceSetupStatus?.status?.scanner_info}
+					mode={integrationsData?.compliance_mode}
+					profileName={
+						complianceProfileId === "all"
+							? "All Profiles"
+							: complianceProfiles.find(
+									(p) => (p.xccdf_id || p.id) === complianceProfileId,
+								)?.name
+					}
+					scan={{
+						allowed: canManageCompliance(),
+						run: runComplianceScan,
+						disabled: scanDisabled,
+						title: scanTitle,
+						pending: triggerComplianceScanMutation.isPending,
+					}}
+					feedback={complianceScanFeedback}
+					link={
+						isDesktop
+							? {
+									onClick: () => handleTabChange("compliance"),
+									label: "Open the Compliance tab",
+								}
+							: {
+									to: `/compliance/hosts/${hostId}`,
+									label: "View full compliance details",
+								}
+					}
+				/>
+			)}
+			{showAlertsCard && (
+				<HostAlertsCard
+					hostId={hostId}
+					className="lg:col-span-3"
+					shown={complianceOn ? 2 : 3}
+				/>
+			)}
+			<HostNotesCard
+				className={notesFillRow ? "lg:col-span-6" : "lg:col-span-3"}
+				notes={notes}
+				onChange={setNotes}
+				onSave={() => updateNotesMutation.mutate({ hostId: host.id, notes })}
+				saving={updateNotesMutation.isPending}
+				canManage={mayManageHost}
+				message={notesMessage}
+			/>
+		</div>
+	);
+
 	return (
 		<div className="min-h-[calc(100vh-var(--app-main-inset))] flex flex-col">
-			{/* Header */}
-			<div className="flex flex-col md:flex-row md:items-start md:justify-between gap-4 mb-4 pb-4 border-b border-secondary-200 dark:border-secondary-600">
-				<div className="flex items-start gap-3">
-					<Link
-						to="/hosts"
-						className="text-secondary-500 hover:text-secondary-700 dark:text-white dark:hover:text-secondary-200 mt-1"
-					>
-						<ArrowLeft className="h-5 w-5" />
-					</Link>
-					<div className="flex flex-col gap-2">
-						{/* Title row with friendly name + tri-state status pills */}
-						<div className="flex items-center gap-3 flex-wrap">
-							<h1 className="text-2xl font-semibold text-secondary-900 dark:text-white">
-								{host.friendly_name}
-							</h1>
-							<HostStatusPills
-								host={hostForPills}
-								wsStatus={wsStatus}
-								hostDownThresholdSeconds={hostDownThresholdSeconds}
-								updateIntervalMinutes={updateIntervalMinutes}
-							/>
-							{host.awaiting_post_patch_report_run_id && (
-								<Link
-									to={`/patching/runs/${host.awaiting_post_patch_report_run_id}`}
-									className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200 hover:bg-blue-200 dark:hover:bg-blue-800 transition-colors"
-									title="Patches were applied — awaiting a fresh inventory report from the agent"
-								>
-									<RefreshCw className="h-3 w-3 animate-spin" />
-									Awaiting inventory report
-								</Link>
-							)}
-						</div>
-						{/* Info row with uptime and last updated */}
-						{displayUptime && (
-							<div className="flex items-center gap-4 text-sm text-secondary-600 dark:text-white">
-								<div className="flex items-center gap-1">
-									<Clock className="h-3.5 w-3.5" />
-									<span className="text-xs font-medium">Uptime:</span>
-									<span className="text-xs">{displayUptime}</span>
-								</div>
-							</div>
-						)}
-					</div>
-				</div>
-				<div className="flex items-center gap-2 flex-wrap w-full md:w-auto">
-					{integrationsData?.pending_config_exists && (
-						<button
-							type="button"
-							onClick={() => setShowApplyConfigModal(true)}
-							disabled={!wsStatus?.connected}
-							className="btn-outline flex items-center gap-2 text-sm whitespace-nowrap border-warning-300 dark:border-warning-600 text-warning-700 dark:text-warning-300 hover:bg-warning-50 dark:hover:bg-warning-900/20"
-							title={
-								!wsStatus?.connected
-									? "Agent must be connected to apply changes"
-									: "Apply pending configuration to agent"
-							}
-						>
-							<Send className="h-4 w-4" />
-							<span className="hidden sm:inline">Apply</span>
-						</button>
-					)}
-					<div className="flex-1 min-w-0 flex items-center gap-2 flex-wrap">
-						<button
-							type="button"
-							onClick={() => fetchReportMutation.mutate()}
-							disabled={fetchReportMutation.isPending || !wsStatus?.connected}
-							className="btn-outline flex items-center gap-2 text-sm whitespace-nowrap"
-							title={
-								!wsStatus?.connected
-									? "Agent is not connected"
-									: "Fetch package data from agent"
-							}
-						>
-							<Download
-								className={`h-4 w-4 ${
-									fetchReportMutation.isPending ? "animate-spin" : ""
-								}`}
-							/>
-							<span className="hidden sm:inline">Fetch Report</span>
-							<span className="sm:hidden">Fetch</span>
-						</button>
-						{canManageHosts() && (
-							<button
-								type="button"
-								onClick={() => setShowPatchConfirmModal(true)}
-								disabled={!wsStatus?.connected}
-								className="btn-outline flex items-center gap-2 text-sm whitespace-nowrap"
-								title={patchAllTitle}
+			<PageHeader
+				title={host.friendly_name}
+				tabs={
+					isDesktop ? (
+						<HeaderTabs
+							tabs={hostTabs}
+							active={activeTab}
+							onChange={handleTabChange}
+							label="Host sections"
+						/>
+					) : null
+				}
+				actions={
+					<>
+						{canManagePatching() && (
+							<EmphasisFrame
+								active={host.stats?.outdated_packages > 0 && !patchAllNote}
 							>
-								<Wrench className="h-4 w-4" />
-								<span className="hidden sm:inline">Patch all</span>
-								<span className="sm:hidden">Patch</span>
-							</button>
+								<Tooltip content={patchAllTitle} side="bottom" variant="label">
+									<button
+										type="button"
+										onClick={() => setShowPatchConfirmModal(true)}
+										disabled={!wsStatus?.connected || nothingToPatch}
+										aria-label={`Patch all: ${patchAllTitle}`}
+										className="btn-outline gap-2 px-0 sm:px-3 h-[38px] min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 disabled:opacity-50 disabled:cursor-not-allowed"
+									>
+										<Wrench className="h-4 w-4" />
+										<span className="hidden sm:inline">Patch all</span>
+									</button>
+								</Tooltip>
+							</EmphasisFrame>
 						)}
-						{reportMessage.text && (
-							<p className="text-xs mt-1.5 text-secondary-600 dark:text-white">
-								{reportMessage.text}
-								{reportMessage.jobId && (
-									<span className="ml-1 font-mono text-secondary-500">
-										(Job #{reportMessage.jobId})
+						{applyState.pending && canManageHosts() && (
+							<Tooltip
+								content={
+									applyState.queued
+										? "Apply is queued until the agent next checks in, or its patch run or reboot has finished. Click to review the pending changes."
+										: wsStatus?.connected
+											? "Apply pending configuration to agent"
+											: "The agent is offline. Apply queues the changes for its next check-in."
+								}
+								side="bottom"
+							>
+								<button
+									type="button"
+									onClick={() => setShowApplyConfigModal(true)}
+									aria-label={
+										applyState.queued
+											? "Apply pending configuration (queued)"
+											: "Apply pending configuration to agent"
+									}
+									className="btn-outline flex items-center gap-2 whitespace-nowrap min-h-[44px] md:min-h-0 border-warning-300 dark:border-warning-600 text-warning-700 dark:text-warning-300 hover:bg-warning-50 dark:hover:bg-warning-900/20"
+								>
+									{applyState.queued ? (
+										<Clock className="h-4 w-4" />
+									) : (
+										<Send className="h-4 w-4" />
+									)}
+									<span className="hidden lg:inline">
+										{applyState.queued ? "Apply queued" : "Apply"}
 									</span>
-								)}
-							</p>
+								</button>
+							</Tooltip>
 						)}
-					</div>
-					<div className="flex items-center gap-2 flex-shrink-0">
-						<button
-							type="button"
-							onClick={() => setShowCredentialsModal(true)}
-							className={`btn-outline flex items-center text-sm whitespace-nowrap ${
-								host?.machine_id ? "justify-center p-2" : "gap-2"
-							}`}
-							title="View credentials"
-						>
-							<Key className="h-4 w-4" />
-							{!host?.machine_id && (
-								<span className="hidden sm:inline">Deploy Agent</span>
-							)}
-						</button>
-						<button
-							type="button"
-							onClick={() => refreshHost()}
-							disabled={isRefreshing}
-							className="btn-outline flex items-center justify-center p-2 text-sm"
-							title="Refresh host data"
-						>
-							<RefreshCw
-								className={`h-4 w-4 ${isRefreshing ? "animate-spin" : ""}`}
-							/>
-						</button>
-						<button
-							type="button"
-							onClick={() => setShowDeleteModal(true)}
-							className="btn-danger flex items-center justify-center p-2 text-sm"
-							title="Delete host"
-						>
-							<Trash2 className="h-4 w-4" />
-						</button>
-					</div>
+						<HostActionsMenu items={hostActions} />
+					</>
+				}
+			/>
+
+			<div className="flex items-center gap-x-3 gap-y-2 flex-wrap mb-4">
+				<Link
+					to="/hosts"
+					aria-label="Back to hosts"
+					className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 text-secondary-500 hover:text-secondary-700 dark:text-white dark:hover:text-secondary-200"
+				>
+					<ArrowLeft className="h-5 w-5" />
+				</Link>
+				<h1 className="text-lg font-semibold text-secondary-900 dark:text-white">
+					{host.friendly_name}
+				</h1>
+				<FavouriteStar
+					hostId={hostId}
+					hostName={host.friendly_name || host.hostname}
+				/>
+				<div className="basis-full min-w-0 flex flex-wrap items-center gap-x-4 md:gap-y-1">
+					<HostStatusSentence
+						hostId={hostId}
+						host={hostForPills}
+						wsStatus={connection}
+						hostDownThresholdSeconds={hostDownThresholdSeconds}
+						updateIntervalMinutes={updateIntervalMinutes}
+					/>
+					<HostNextActivity hostId={hostId} onOpenPolicy={openPolicy} />
 				</div>
+				<HostStatusPills
+					host={hostForPills}
+					wsStatus={connection}
+					hostDownThresholdSeconds={hostDownThresholdSeconds}
+					updateIntervalMinutes={updateIntervalMinutes}
+					onRebootClick={canReboot ? () => setShowRebootModal(true) : undefined}
+					rebootUnavailableNote={
+						rebootState.available ? undefined : rebootState.message
+					}
+				/>
+				<LatestRebootStatus hostId={hostId} />
+				{host.awaiting_post_patch_report_run_id && (
+					<Link
+						to={`/patching/runs/${host.awaiting_post_patch_report_run_id}`}
+						className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200 hover:bg-blue-200 dark:hover:bg-blue-800 transition-colors"
+						title="Patches were applied, awaiting a fresh inventory report from the agent"
+					>
+						<RefreshCw className="h-3 w-3 animate-spin" />
+						Awaiting inventory report
+					</Link>
+				)}
+				{displayUptime && (
+					<span className="inline-flex items-center gap-1 text-xs text-secondary-600 dark:text-white">
+						<Clock className="h-3.5 w-3.5" />
+						<span className="font-medium">Uptime:</span>
+						{displayUptime}
+					</span>
+				)}
+				{reportMessage.text && (
+					<span className="text-xs text-secondary-600 dark:text-white">
+						{reportMessage.text}
+						{reportMessage.jobId && (
+							<span className="ml-1 font-mono text-secondary-500">
+								(Job #{reportMessage.jobId})
+							</span>
+						)}
+					</span>
+				)}
 			</div>
 
 			<HostIdentityBanners
@@ -2035,1553 +2085,382 @@ const HostDetail = () => {
 				onRegenerateCredentials={() => setShowCredentialsModal(true)}
 			/>
 
-			{/* Package Statistics Cards */}
-			<div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-				<button
-					type="button"
-					onClick={() => navigate(`/packages?host=${hostId}`)}
-					className="card p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 text-left w-full"
-					title="View all packages for this host"
-				>
-					<div className="flex items-center">
-						<Package className="h-5 w-5 text-primary-600 mr-2" />
-						<div>
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Total Installed
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{host.stats.total_packages}
-							</p>
-						</div>
-					</div>
-				</button>
+			<InstallWarningBanner host={host} />
 
-				<button
-					type="button"
-					onClick={() => navigate(`/packages?host=${hostId}&filter=outdated`)}
-					className="card p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 text-left w-full"
-					title="View outdated packages for this host"
-				>
-					<div className="flex items-center">
-						<Clock className="h-5 w-5 text-warning-600 mr-2" />
-						<div>
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Outdated Packages
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{host.stats.outdated_packages}
-							</p>
-						</div>
-					</div>
-				</button>
+			<ReportRejectedBanner host={host} />
 
-				<button
-					type="button"
-					onClick={() => navigate(`/packages?host=${hostId}&filter=security`)}
-					className="card p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 text-left w-full"
-					title="View security packages for this host"
-				>
-					<div className="flex items-center">
-						<Shield className="h-5 w-5 text-danger-600 mr-2" />
-						<div>
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Security Updates
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{host.stats.security_updates}
-							</p>
-						</div>
-					</div>
-				</button>
+			<ReadOnlyHostBanner host={host} />
 
-				<button
-					type="button"
-					onClick={() => navigate(`/repositories?host=${hostId}`)}
-					className="card p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 text-left w-full"
-					title="View repositories for this host"
-				>
-					<div className="flex items-center">
-						<Database className="h-5 w-5 text-blue-600 mr-2" />
-						<div>
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Repos
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{isLoadingRepos ? "..." : repositories?.length || 0}
-							</p>
-						</div>
-					</div>
-				</button>
-			</div>
+			{!showsVulnBoard && (
+				<div className={`motion-stagger mb-4 ${statPillGridClass(4)}`}>
+					<StatPill
+						icon={Package}
+						iconClass="text-primary-600"
+						label="Total Installed"
+						short="Installed"
+						value={<CountUp value={host.stats.total_packages} />}
+						onClick={() => navigate(`/packages?host=${hostId}`)}
+						title="View all packages for this host"
+					/>
+					<StatPill
+						icon={Clock}
+						iconClass="text-warning-600"
+						label="Outdated Packages"
+						short="Outdated"
+						value={<CountUp value={host.stats.outdated_packages} />}
+						onClick={() => navigate(`/packages?host=${hostId}&filter=outdated`)}
+						title="View outdated packages for this host"
+					/>
+					<StatPill
+						icon={Shield}
+						iconClass="text-danger-600"
+						label="Security Updates"
+						short="Security"
+						value={<CountUp value={host.stats.security_updates} />}
+						onClick={() => navigate(`/packages?host=${hostId}&filter=security`)}
+						title="View security packages for this host"
+					/>
+					<StatPill
+						icon={Database}
+						iconClass="text-blue-600"
+						label="Repos"
+						value={
+							<CountUp
+								value={
+									isLoadingRepos
+										? "..."
+										: failedToLoad(reposQuery)
+											? "-"
+											: repositories?.length || 0
+								}
+							/>
+						}
+						onClick={() => navigate(`/repositories?host=${hostId}`)}
+						title="View repositories for this host"
+					/>
+				</div>
+			)}
 
 			{/* Main Content - Full Width */}
-			<div className="flex-1 md:overflow-hidden">
+			<div
+				className={`flex-1 ${activeTab === "overview" || showsVulnBoard ? "" : "md:overflow-hidden"}`}
+			>
 				{/* Mobile View - All sections as cards stacked vertically */}
-				<div className="md:hidden space-y-4 pb-4">
-					{/* Host Info Card */}
-					<div className="card p-4">
-						<h3 className="text-lg font-semibold text-secondary-900 dark:text-white mb-4 flex items-center gap-2">
-							<Server className="h-5 w-5 text-primary-600" />
-							Host Information
-						</h3>
-						<div className="space-y-4">
-							<div className="space-y-3">
-								<div>
-									<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
-										Friendly Name
-									</p>
-									<InlineEdit
-										value={host.friendly_name}
-										onSave={(newName) =>
-											updateFriendlyNameMutation.mutate(newName)
-										}
-										placeholder="Enter friendly name..."
-										maxLength={100}
-										validate={(value) => {
-											if (!value.trim()) return "Friendly name is required";
-											if (value.trim().length < 1)
-												return "Friendly name must be at least 1 character";
-											if (value.trim().length > 100)
-												return "Friendly name must be less than 100 characters";
-											return null;
-										}}
-										className="w-full text-sm"
-									/>
-								</div>
-
-								{host.hostname && (
-									<div>
-										<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
-											System Hostname
-										</p>
-										<p className="font-medium text-secondary-900 dark:text-white font-mono text-sm">
-											{host.hostname}
-										</p>
-									</div>
+				{!isDesktop && (
+					<div className="space-y-4 pb-4">
+						{canManagePatching() && (
+							<HostPatchActions
+								host={host}
+								hostId={hostId}
+								connected={Boolean(wsStatus?.connected)}
+								onPatchAll={() => setShowPatchConfirmModal(true)}
+								canViewPackages={canViewPackages()}
+								onPatchSuccess={handlePatchWizardSuccess}
+							/>
+						)}
+						{phoneSection && (
+							<div ref={phoneSectionRef} className="scroll-mt-28">
+								{phoneSection === "policy" ? (
+									mobilePolicy
+								) : (
+									<AgentActivityTab hostId={hostId} canReboot={canReboot} />
 								)}
-
-								{host.machine_id && (
-									<div>
-										<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
-											Machine ID
-										</p>
-										<p className="font-medium text-secondary-900 dark:text-white font-mono text-sm break-all">
-											{host.machine_id}
-										</p>
-									</div>
-								)}
-
-								<div>
-									<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
-										Host Groups
-									</p>
-									{(() => {
-										const groupIds =
-											host.host_group_memberships?.map(
-												(membership) => membership.host_groups.id,
-											) || [];
-										return (
-											<InlineMultiGroupEdit
-												key={`${host.id}-${groupIds.join(",")}`}
-												value={groupIds}
-												onSave={(newGroupIds) =>
-													updateHostGroupsMutation.mutate({
-														hostId: host.id,
-														groupIds: newGroupIds,
-													})
-												}
-												options={hostGroups || []}
-												placeholder="Select groups..."
-												className="w-full"
-											/>
-										);
-									})()}
-								</div>
-
-								<div>
-									<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
-										Integrations
-									</p>
-									<button
-										type="button"
-										onClick={() =>
-											mobileIntegrationsRef.current?.scrollIntoView({
-												behavior: "smooth",
-												block: "start",
-											})
-										}
-										className="inline-flex items-center min-h-[44px] text-sm text-primary-600 dark:text-primary-400 hover:underline"
-									>
-										Manage integrations
-									</button>
-								</div>
-
-								<div>
-									<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
-										Operating System
-									</p>
-									<div className="flex items-center gap-2">
-										<OSIcon osType={host.os_type} className="h-4 w-4" />
-										<p className="font-medium text-secondary-900 dark:text-white text-sm">
-											{host.os_type} {host.os_version}
-										</p>
-									</div>
-								</div>
-
-								<div>
-									<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
-										Agent Version
-									</p>
-									<div className="flex items-center gap-1.5 font-medium text-secondary-900 dark:text-white text-sm">
-										<span>{host.agent_version || "Unknown"}</span>
-										<AgentVersionIndicators host={host} />
-									</div>
-								</div>
-
-								<div>
-									<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
-										Config Version
-									</p>
-									<div className="font-medium text-secondary-900 dark:text-white text-sm">
-										<ConfigVersionValue host={host} />
-									</div>
-								</div>
-
-								<div>
-									<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
-										Agent Auto-update
-									</p>
-									<div className="flex items-center gap-2">
-										<button
-											type="button"
-											onClick={handleAutoUpdateToggle}
-											disabled={toggleAutoUpdateMutation.isPending}
-											className={`relative inline-flex h-5 w-9 items-center rounded-md transition-colors focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 ${
-												host.auto_update
-													? "bg-primary-600 dark:bg-primary-500"
-													: "bg-secondary-200 dark:bg-secondary-600"
-											}`}
-										>
-											<span
-												className={`inline-block h-3 w-3 transform rounded-md bg-white transition-transform ${
-													host.auto_update ? "translate-x-5" : "translate-x-1"
-												}`}
-											/>
-										</button>
-										{/* Warning badge when global auto-update is disabled */}
-										{!settings?.auto_update && host.auto_update && (
-											<span
-												className="text-amber-500 dark:text-amber-400"
-												title="Global auto-updates disabled in Settings > Agent Updates"
-											>
-												<AlertTriangle className="h-4 w-4" />
-											</span>
-										)}
-									</div>
-								</div>
-
-								<div>
-									<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
-										Force Agent Version Upgrade
-									</p>
-									<button
-										type="button"
-										onClick={() => forceAgentUpdateMutation.mutate()}
-										disabled={
-											forceAgentUpdateMutation.isPending || !wsStatus?.connected
-										}
-										title={
-											!wsStatus?.connected
-												? "Agent is not connected"
-												: "Force agent to update now"
-										}
-										className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-primary-600 dark:text-primary-400 bg-primary-50 dark:bg-primary-900/20 border border-primary-200 dark:border-primary-800 rounded-md hover:bg-primary-100 dark:hover:bg-primary-900/40 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-									>
-										<RefreshCw
-											className={`h-3 w-3 ${
-												forceAgentUpdateMutation.isPending ? "animate-spin" : ""
-											}`}
-										/>
-										{forceAgentUpdateMutation.isPending
-											? "Updating..."
-											: wsStatus?.connected
-												? "Update Now"
-												: "Offline"}
-									</button>
-									{updateMessage.text && (
-										<p className="text-xs mt-1.5 text-secondary-600 dark:text-white">
-											{updateMessage.text}
-											{updateMessage.jobId && (
-												<span className="ml-1 font-mono text-secondary-500">
-													(Job #{updateMessage.jobId})
-												</span>
-											)}
-										</p>
-									)}
-								</div>
 							</div>
-						</div>
-					</div>
+						)}
+						{openGuestsOnMobile && mobileGuests}
+						{overview}
 
-					{/* Network Card */}
-					{(host.dns_servers || host.network_interfaces) && (
+						{!openGuestsOnMobile && mobileGuests}
+
 						<div className="card p-4">
 							<h3 className="text-lg font-semibold text-secondary-900 dark:text-white mb-4 flex items-center gap-2">
 								<Wifi className="h-5 w-5 text-primary-600" />
 								Network
 							</h3>
-							<div className="space-y-4">
-								{host.dns_servers &&
-									Array.isArray(host.dns_servers) &&
-									host.dns_servers.length > 0 && (
-										<div>
-											<p className="text-xs text-secondary-500 dark:text-white mb-2">
-												DNS Servers
-											</p>
-											<div className="space-y-1">
-												{host.dns_servers.map((dns) => (
-													<div
-														key={dns}
-														className="bg-secondary-50 dark:bg-secondary-700 p-2 rounded border border-secondary-200 dark:border-secondary-600"
-													>
-														<p className="font-medium text-secondary-900 dark:text-white font-mono text-sm">
-															{dns}
-														</p>
-													</div>
-												))}
-											</div>
-										</div>
-									)}
-
-								{host.network_interfaces &&
-									Array.isArray(host.network_interfaces) &&
-									host.network_interfaces.length > 0 && (
-										<div>
-											<p className="text-xs text-secondary-500 dark:text-white mb-3">
-												Network Interfaces
-											</p>
-											<div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-												{host.network_interfaces.map((iface) => (
-													<div
-														key={iface.name}
-														className="border border-secondary-200 dark:border-secondary-700 rounded-lg p-3 bg-secondary-50 dark:bg-secondary-900/50"
-													>
-														{/* Interface Header */}
-														<div className="flex items-center justify-between mb-3">
-															<div className="flex items-center gap-2">
-																<p className="font-semibold text-secondary-900 dark:text-white text-sm">
-																	{iface.name}
-																</p>
-																{iface.type && (
-																	<span className="text-xs text-secondary-500 dark:text-white bg-secondary-200 dark:bg-secondary-700 px-2 py-0.5 rounded">
-																		{iface.type}
-																	</span>
-																)}
-																{iface.status && (
-																	<span
-																		className={`text-xs font-medium px-2 py-0.5 rounded ${
-																			iface.status === "up"
-																				? "bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200"
-																				: "bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200"
-																		}`}
-																	>
-																		{iface.status === "up" ? "UP" : "DOWN"}
-																	</span>
-																)}
-															</div>
-															{canManageHosts() && (
-																<button
-																	type="button"
-																	onClick={() =>
-																		setPrimaryInterfaceMutation.mutate(
-																			host?.primary_interface === iface.name
-																				? null
-																				: iface.name,
-																		)
-																	}
-																	disabled={
-																		setPrimaryInterfaceMutation.isPending
-																	}
-																	className="p-1 rounded hover:bg-secondary-200 dark:hover:bg-secondary-700 transition-colors"
-																	title={
-																		host?.primary_interface === iface.name
-																			? "Clear main interface"
-																			: "Set as main interface"
-																	}
-																>
-																	<Star
-																		className={`h-4 w-4 ${
-																			host?.primary_interface === iface.name
-																				? "fill-amber-400 text-amber-500"
-																				: "text-secondary-400 hover:text-amber-500"
-																		}`}
-																	/>
-																</button>
-															)}
-														</div>
-
-														{/* Interface Details */}
-														<div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs mb-3">
-															{iface.macAddress && (
-																<div>
-																	<p className="text-secondary-500 dark:text-white mb-0.5">
-																		MAC Address
-																	</p>
-																	<p className="font-mono text-secondary-900 dark:text-white">
-																		{iface.macAddress}
-																	</p>
-																</div>
-															)}
-															{iface.mtu && (
-																<div>
-																	<p className="text-secondary-500 dark:text-white mb-0.5">
-																		MTU
-																	</p>
-																	<p className="text-secondary-900 dark:text-white">
-																		{iface.mtu}
-																	</p>
-																</div>
-															)}
-															{iface.linkSpeed && iface.linkSpeed > 0 && (
-																<div>
-																	<p className="text-secondary-500 dark:text-white mb-0.5">
-																		Link Speed
-																	</p>
-																	<p className="text-secondary-900 dark:text-white">
-																		{iface.linkSpeed} Mbps
-																		{iface.duplex &&
-																			` (${iface.duplex} duplex)`}
-																	</p>
-																</div>
-															)}
-														</div>
-
-														{/* Addresses */}
-														{iface.addresses &&
-															Array.isArray(iface.addresses) &&
-															iface.addresses.length > 0 && (
-																<div className="space-y-2 pt-2 border-t border-secondary-200 dark:border-secondary-700">
-																	<p className="text-xs font-medium text-secondary-500 dark:text-white mb-2">
-																		IP Addresses
-																	</p>
-																	<div className="space-y-2">
-																		{iface.addresses.map((addr) => (
-																			<div
-																				key={`${addr.address}-${addr.family}`}
-																				className="bg-white dark:bg-secondary-800 rounded p-2 border border-secondary-200 dark:border-secondary-700"
-																			>
-																				<div className="flex items-center gap-2 mb-1">
-																					<span
-																						className={`inline-flex items-center px-1.5 py-0.5 rounded text-xs font-medium ${
-																							addr.family === "inet6"
-																								? "bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200"
-																								: "bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200"
-																						}`}
-																					>
-																						{addr.family === "inet6"
-																							? "inet6"
-																							: "inet"}
-																					</span>
-																					<span className="font-mono text-sm font-semibold text-secondary-900 dark:text-white">
-																						{addr.address}
-																						{addr.netmask && (
-																							<span className="text-secondary-500 dark:text-white ml-1">
-																								{addr.netmask}
-																							</span>
-																						)}
-																					</span>
-																				</div>
-																				{addr.gateway && (
-																					<div className="text-xs text-secondary-600 dark:text-white ml-1">
-																						Gateway:{" "}
-																						<span className="font-mono">
-																							{addr.gateway}
-																						</span>
-																					</div>
-																				)}
-																			</div>
-																		))}
-																	</div>
-																</div>
-															)}
-													</div>
-												))}
-											</div>
-										</div>
-									)}
-							</div>
+							{networkSection}
 						</div>
-					)}
 
-					{/* System Card */}
-					<div className="card p-4">
-						<h3 className="text-lg font-semibold text-secondary-900 dark:text-white mb-4 flex items-center gap-2">
-							<Terminal className="h-5 w-5 text-primary-600" />
-							System
-						</h3>
-						<div className="space-y-4">
-							{/* System Information */}
-							{(host.kernel_version || showSELinux || host.architecture) && (
-								<div>
-									<h4 className="text-sm font-medium text-secondary-900 dark:text-white mb-3 flex items-center gap-2">
-										<Terminal className="h-4 w-4 text-primary-600 dark:text-primary-400" />
-										System Information
-									</h4>
-									<div className="space-y-3">
-										{host.architecture && (
-											<div>
-												<p className="text-xs text-secondary-500 dark:text-white">
-													Architecture
-												</p>
-												<p className="font-medium text-secondary-900 dark:text-white text-sm">
-													{host.architecture}
-												</p>
-											</div>
-										)}
-
-										{host.kernel_version && (
-											<div>
-												<p className="text-xs text-secondary-500 dark:text-white">
-													Running Kernel
-												</p>
-												<p className="font-medium text-secondary-900 dark:text-white font-mono text-sm break-all">
-													{host.kernel_version}
-												</p>
-											</div>
-										)}
-
-										{host.installed_kernel_version && (
-											<div>
-												<p className="text-xs text-secondary-500 dark:text-white">
-													Installed Kernel
-												</p>
-												<p className="font-medium text-secondary-900 dark:text-white font-mono text-sm break-all">
-													{host.installed_kernel_version}
-												</p>
-											</div>
-										)}
-
-										{showSELinux && (
-											<div>
-												<p className="text-xs text-secondary-500 dark:text-white">
-													SELinux Status
-												</p>
-												<span
-													className={`inline-flex items-center px-2 py-1 rounded text-xs font-medium ${
-														host.selinux_status === "enabled"
-															? "bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200"
-															: host.selinux_status === "permissive"
-																? "bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200"
-																: "bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-200"
-													}`}
-												>
-													{host.selinux_status}
-												</span>
-											</div>
-										)}
-									</div>
-								</div>
-							)}
-
-							{/* Resource Information */}
-							{(host.boot_time ||
-								host.system_uptime ||
-								host.cpu_model ||
-								host.cpu_cores ||
-								host.ram_installed ||
-								host.swap_size !== undefined ||
-								(host.load_average &&
-									Array.isArray(host.load_average) &&
-									host.load_average.length > 0 &&
-									host.load_average.some((load) => load != null)) ||
-								(host.disk_details &&
-									Array.isArray(host.disk_details) &&
-									host.disk_details.length > 0)) && (
-								<div className="pt-4 border-t border-secondary-200 dark:border-secondary-600">
-									<h4 className="text-sm font-medium text-secondary-900 dark:text-white mb-3 flex items-center gap-2">
-										<Monitor className="h-4 w-4 text-primary-600 dark:text-primary-400" />
-										Resource Information
-									</h4>
-									<div className="space-y-3">
-										{displayUptime && (
-											<div>
-												<p className="text-xs text-secondary-500 dark:text-white">
-													System Uptime
-												</p>
-												<p className="font-medium text-secondary-900 dark:text-white text-sm">
-													{displayUptime}
-												</p>
-											</div>
-										)}
-
-										{host.cpu_model && (
-											<div>
-												<p className="text-xs text-secondary-500 dark:text-white">
-													CPU Model
-												</p>
-												<p className="font-medium text-secondary-900 dark:text-white text-sm">
-													{host.cpu_model}
-												</p>
-											</div>
-										)}
-
-										{host.cpu_cores && (
-											<div>
-												<p className="text-xs text-secondary-500 dark:text-white">
-													CPU Cores
-												</p>
-												<p className="font-medium text-secondary-900 dark:text-white text-sm">
-													{host.cpu_cores}
-												</p>
-											</div>
-										)}
-
-										{host.ram_installed != null && (
-											<div>
-												<p className="text-xs text-secondary-500 dark:text-white">
-													RAM Installed
-												</p>
-												<p className="font-medium text-secondary-900 dark:text-white text-sm">
-													{format_memory_gib(host.ram_installed)}
-												</p>
-											</div>
-										)}
-
-										{host.swap_size !== undefined &&
-											host.swap_size !== null && (
-												<div>
-													<p className="text-xs text-secondary-500 dark:text-white">
-														Swap Size
-													</p>
-													<p className="font-medium text-secondary-900 dark:text-white text-sm">
-														{format_memory_gib(host.swap_size)}
-													</p>
-												</div>
-											)}
-
-										{host.load_average &&
-											Array.isArray(host.load_average) &&
-											host.load_average.length > 0 &&
-											host.load_average.some((load) => load != null) && (
-												<div>
-													<p className="text-xs text-secondary-500 dark:text-white">
-														Load Average
-													</p>
-													<p className="font-medium text-secondary-900 dark:text-white text-sm">
-														{host.load_average
-															.filter((load) => load != null)
-															.map((load, index) => (
-																<span key={`load-${load}`}>
-																	{typeof load === "number"
-																		? load.toFixed(2)
-																		: String(load)}
-																	{index <
-																		host.load_average.filter(
-																			(load) => load != null,
-																		).length -
-																			1 && ", "}
-																</span>
-															))}
-													</p>
-												</div>
-											)}
-
-										{host.disk_details &&
-											Array.isArray(host.disk_details) &&
-											host.disk_details.length > 0 && (
-												<div className="pt-3 border-t border-secondary-200 dark:border-secondary-600">
-													<h5 className="text-sm font-medium text-secondary-900 dark:text-white mb-3 flex items-center gap-2">
-														<HardDrive className="h-4 w-4 text-primary-600 dark:text-primary-400" />
-														Disk Usage
-													</h5>
-													<div className="space-y-3 max-h-80 overflow-y-auto pr-2">
-														{host.disk_details.map((disk, index) => (
-															<div
-																key={`${disk.name ?? ""}-${disk.mountpoint ?? index}`}
-																className="bg-secondary-50 dark:bg-secondary-700 p-3 rounded-lg"
-															>
-																<div className="flex items-center gap-2 mb-2">
-																	<HardDrive className="h-4 w-4 text-secondary-500" />
-																	<span className="font-medium text-secondary-900 dark:text-white text-sm">
-																		{disk.name || `Disk ${index + 1}`}
-																	</span>
-																</div>
-																{disk.size && (
-																	<p className="text-xs text-secondary-600 dark:text-white mb-1">
-																		Size: {disk.size}
-																	</p>
-																)}
-																{disk.mountpoint && (
-																	<p className="text-xs text-secondary-600 dark:text-white mb-1">
-																		Mount: {disk.mountpoint}
-																	</p>
-																)}
-																{disk.usage &&
-																	typeof disk.usage === "number" && (
-																		<div className="mt-2">
-																			<div className="flex justify-between text-xs text-secondary-600 dark:text-white mb-1">
-																				<span>Usage</span>
-																				<span>{disk.usage}%</span>
-																			</div>
-																			<div className="w-full bg-secondary-200 dark:bg-secondary-600 rounded-full h-2">
-																				<div
-																					className="bg-primary-600 dark:bg-primary-400 h-2 rounded-full transition-all duration-300"
-																					style={{
-																						width: `${Math.min(Math.max(disk.usage, 0), 100)}%`,
-																					}}
-																				></div>
-																			</div>
-																		</div>
-																	)}
-															</div>
-														))}
-													</div>
-												</div>
-											)}
-									</div>
-								</div>
-							)}
-
-							{/* No Data State */}
-							{!host.kernel_version &&
-								!showSELinux &&
-								!host.architecture &&
-								!host.boot_time &&
-								!host.system_uptime &&
-								!host.cpu_model &&
-								!host.cpu_cores &&
-								!host.ram_installed &&
-								host.swap_size === undefined &&
-								(!host.load_average ||
-									!Array.isArray(host.load_average) ||
-									host.load_average.length === 0 ||
-									!host.load_average.some((load) => load != null)) &&
-								(!host.disk_details ||
-									!Array.isArray(host.disk_details) ||
-									host.disk_details.length === 0) && (
-									<div className="text-center py-8">
-										<Terminal className="h-8 w-8 text-secondary-400 mx-auto mb-2" />
-										<p className="text-sm text-secondary-500 dark:text-white">
-											No system information available
-										</p>
-									</div>
-								)}
-						</div>
-					</div>
-
-					{/* Package Reports + Agent Queue inline cards removed in v2.0.3.
-					    Both surfaces are now consolidated into the Agent Activity tab. */}
-
-					{/* Notes Card */}
-					<div className="card p-4">
-						<h3 className="text-lg font-semibold text-secondary-900 dark:text-white mb-4">
-							Notes
-						</h3>
-						<div className="space-y-4">
-							{notesMessage.text && (
-								<div
-									className={`rounded-md p-4 ${
-										notesMessage.type === "success"
-											? "bg-green-50 dark:bg-green-900 border border-green-200 dark:border-green-700"
-											: "bg-red-50 dark:bg-red-900 border border-red-200 dark:border-red-700"
-									}`}
-								>
-									<div className="flex">
-										{notesMessage.type === "success" ? (
-											<CheckCircle className="h-5 w-5 text-green-400 dark:text-green-300" />
-										) : (
-											<AlertCircle className="h-5 w-5 text-red-400 dark:text-red-300" />
-										)}
-										<div className="ml-3">
-											<p
-												className={`text-sm font-medium ${
-													notesMessage.type === "success"
-														? "text-green-800 dark:text-green-200"
-														: "text-red-800 dark:text-red-200"
-												}`}
-											>
-												{notesMessage.text}
-											</p>
-										</div>
-									</div>
-								</div>
-							)}
-
-							<div className="bg-secondary-50 dark:bg-secondary-700 rounded-lg p-4">
-								<textarea
-									value={notes}
-									onChange={(e) => setNotes(e.target.value)}
-									placeholder="Add notes about this host..."
-									className="w-full h-32 p-3 border border-secondary-200 dark:border-secondary-600 rounded-lg bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white placeholder-secondary-500 dark:placeholder-secondary-400 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 resize-none"
-									maxLength={1000}
-								/>
-								<div className="flex justify-between items-center mt-3">
-									<p className="text-xs text-secondary-500 dark:text-white">
-										{notes.length}/1000
-									</p>
-									<button
-										type="button"
-										onClick={() => {
-											updateNotesMutation.mutate({
-												hostId: host.id,
-												notes: notes,
-											});
-										}}
-										disabled={updateNotesMutation.isPending}
-										className="px-3 py-1.5 text-xs font-medium text-white bg-primary-600 hover:bg-primary-700 disabled:bg-primary-400 rounded-md transition-colors"
-									>
-										{updateNotesMutation.isPending ? "Saving..." : "Save Notes"}
-									</button>
-								</div>
-							</div>
-						</div>
-					</div>
-
-					{/* Integrations Card */}
-					<div ref={mobileIntegrationsRef} className="card p-4 scroll-mt-20">
-						<h3 className="text-lg font-semibold text-secondary-900 dark:text-white mb-4">
-							Integrations
-						</h3>
-						{renderIntegrationsPanel()}
-					</div>
-
-					{/* Reporting Card */}
-					{settings?.alerts_enabled !== false && (
+						{/* System Card */}
 						<div className="card p-4">
 							<h3 className="text-lg font-semibold text-secondary-900 dark:text-white mb-4 flex items-center gap-2">
-								<AlertTriangle className="h-5 w-5 text-primary-600" />
-								Reporting
+								<Terminal className="h-5 w-5 text-primary-600" />
+								System
 							</h3>
 							<div className="space-y-4">
-								<p className="text-xs text-secondary-600 dark:text-white">
-									Control whether this host triggers alert entries when it goes
-									offline. When disabled, no alerts will be created for this
-									host even if the global setting is enabled.
-								</p>
-
-								{/* Settings - Side by Side on larger mobile, stacked on small */}
-								<div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-									{/* Current Setting */}
+								{/* System Information */}
+								{(host.kernel_version || showSELinux || host.architecture) && (
 									<div>
-										<label className="text-xs font-medium text-secondary-500 dark:text-white mb-2 block">
-											Current Setting
-										</label>
-										<div className="text-sm text-secondary-900 dark:text-white">
-											{host?.host_down_alerts_enabled === null ? (
-												<span className="inline-flex items-center px-2 py-1 rounded bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200">
-													Inherit from global settings
-												</span>
-											) : host?.host_down_alerts_enabled === true ? (
-												<span className="inline-flex items-center px-2 py-1 rounded bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200">
-													Enabled
-												</span>
-											) : (
-												<span className="inline-flex items-center px-2 py-1 rounded bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-200">
-													Disabled
-												</span>
+										<h4 className="text-sm font-medium text-secondary-900 dark:text-white mb-3 flex items-center gap-2">
+											<Terminal className="h-4 w-4 text-primary-600 dark:text-primary-400" />
+											System Information
+										</h4>
+										<div className="space-y-3">
+											{host.architecture && (
+												<div>
+													<p className="text-xs text-secondary-500 dark:text-white">
+														Architecture
+													</p>
+													<p className="font-medium text-secondary-900 dark:text-white text-sm">
+														{host.architecture}
+													</p>
+												</div>
+											)}
+
+											{host.kernel_version && (
+												<div>
+													<p className="text-xs text-secondary-500 dark:text-white">
+														Running Kernel
+													</p>
+													<p className="font-medium text-secondary-900 dark:text-white font-mono text-sm break-all">
+														{host.kernel_version}
+													</p>
+												</div>
+											)}
+
+											{host.installed_kernel_version && (
+												<div>
+													<p className="text-xs text-secondary-500 dark:text-white">
+														Installed Kernel
+													</p>
+													<p className="font-medium text-secondary-900 dark:text-white font-mono text-sm break-all">
+														{host.installed_kernel_version}
+													</p>
+												</div>
+											)}
+
+											{showSELinux && (
+												<div>
+													<p className="text-xs text-secondary-500 dark:text-white">
+														SELinux Status
+													</p>
+													<span
+														className={`inline-flex items-center px-2 py-1 rounded text-xs font-medium ${
+															host.selinux_status === "enabled"
+																? "bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200"
+																: host.selinux_status === "permissive"
+																	? "bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200"
+																	: "bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-200"
+														}`}
+													>
+														{host.selinux_status}
+													</span>
+												</div>
 											)}
 										</div>
 									</div>
+								)}
 
-									{/* Global Setting Reference */}
-									{hostDownAlertConfig && (
-										<div>
-											<label className="text-xs font-medium text-secondary-500 dark:text-white mb-2 block">
-												Global Setting
-											</label>
-											<div className="text-sm text-secondary-600 dark:text-white">
-												{settings?.alerts_enabled === false ? (
-													<span className="inline-flex items-center px-2 py-1 rounded bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-200">
-														Disabled (Master Switch Off)
-													</span>
-												) : hostDownAlertConfig.is_enabled ? (
-													<span className="inline-flex items-center px-2 py-1 rounded bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200">
-														Enabled
-													</span>
-												) : (
-													<span className="inline-flex items-center px-2 py-1 rounded bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-200">
-														Disabled
-													</span>
+								{/* Resource Information */}
+								{(host.boot_time ||
+									host.system_uptime ||
+									host.cpu_model ||
+									host.cpu_cores ||
+									host.ram_installed ||
+									host.swap_size !== undefined ||
+									(host.load_average &&
+										Array.isArray(host.load_average) &&
+										host.load_average.length > 0 &&
+										host.load_average.some((load) => load != null)) ||
+									(host.disk_details &&
+										Array.isArray(host.disk_details) &&
+										host.disk_details.length > 0)) && (
+									<div className="pt-4 border-t border-secondary-200 dark:border-secondary-600">
+										<h4 className="text-sm font-medium text-secondary-900 dark:text-white mb-3 flex items-center gap-2">
+											<Monitor className="h-4 w-4 text-primary-600 dark:text-primary-400" />
+											Resource Information
+										</h4>
+										<div className="space-y-3">
+											{displayUptime && (
+												<div>
+													<p className="text-xs text-secondary-500 dark:text-white">
+														System Uptime
+													</p>
+													<p className="font-medium text-secondary-900 dark:text-white text-sm">
+														{displayUptime}
+													</p>
+												</div>
+											)}
+
+											{host.cpu_model && (
+												<div>
+													<p className="text-xs text-secondary-500 dark:text-white">
+														CPU Model
+													</p>
+													<p className="font-medium text-secondary-900 dark:text-white text-sm">
+														{host.cpu_model}
+													</p>
+												</div>
+											)}
+
+											{host.cpu_cores && (
+												<div>
+													<p className="text-xs text-secondary-500 dark:text-white">
+														CPU Cores
+													</p>
+													<p className="font-medium text-secondary-900 dark:text-white text-sm">
+														{host.cpu_cores}
+													</p>
+												</div>
+											)}
+
+											{host.ram_installed != null && (
+												<div>
+													<p className="text-xs text-secondary-500 dark:text-white">
+														RAM Installed
+													</p>
+													<p className="font-medium text-secondary-900 dark:text-white text-sm">
+														{format_memory_gib(host.ram_installed)}
+													</p>
+												</div>
+											)}
+
+											{host.swap_size !== undefined &&
+												host.swap_size !== null && (
+													<div>
+														<p className="text-xs text-secondary-500 dark:text-white">
+															Swap Size
+														</p>
+														<p className="font-medium text-secondary-900 dark:text-white text-sm">
+															{format_memory_gib(host.swap_size)}
+														</p>
+													</div>
 												)}
-												{host?.host_down_alerts_enabled === null &&
-													settings?.alerts_enabled !== false && (
-														<span className="ml-2 text-xs text-secondary-500 dark:text-white block mt-1">
-															(currently inherited)
-														</span>
-													)}
-											</div>
+
+											{host.load_average &&
+												Array.isArray(host.load_average) &&
+												host.load_average.length > 0 &&
+												host.load_average.some((load) => load != null) && (
+													<div>
+														<p className="text-xs text-secondary-500 dark:text-white">
+															Load Average
+														</p>
+														<p className="font-medium text-secondary-900 dark:text-white text-sm">
+															{host.load_average
+																.map((load, slot) => ({ load, slot }))
+																.filter(({ load }) => load != null)
+																.map(({ load, slot }, index) => (
+																	<span key={`load-${slot}`}>
+																		{typeof load === "number"
+																			? load.toFixed(2)
+																			: String(load)}
+																		{index <
+																			host.load_average.filter(
+																				(load) => load != null,
+																			).length -
+																				1 && ", "}
+																	</span>
+																))}
+														</p>
+													</div>
+												)}
+
+											{host.disk_details &&
+												Array.isArray(host.disk_details) &&
+												host.disk_details.length > 0 && (
+													<div className="pt-3 border-t border-secondary-200 dark:border-secondary-600">
+														<h5 className="text-sm font-medium text-secondary-900 dark:text-white mb-3 flex items-center gap-2">
+															<HardDrive className="h-4 w-4 text-primary-600 dark:text-primary-400" />
+															Disk Usage
+														</h5>
+														<div className="space-y-3 max-h-80 overflow-y-auto pr-2">
+															{host.disk_details.map((disk, index) => (
+																<div
+																	key={`${disk.name ?? ""}-${disk.mountpoint ?? index}`}
+																	className="bg-secondary-50 dark:bg-secondary-700 p-3 rounded-lg"
+																>
+																	<div className="flex items-center gap-2 mb-2">
+																		<HardDrive className="h-4 w-4 text-secondary-500" />
+																		<span className="font-medium text-secondary-900 dark:text-white text-sm">
+																			{disk.name || `Disk ${index + 1}`}
+																		</span>
+																	</div>
+																	{disk.size && (
+																		<p className="text-xs text-secondary-600 dark:text-white mb-1">
+																			Size: {disk.size}
+																		</p>
+																	)}
+																	{disk.mountpoint && (
+																		<p className="text-xs text-secondary-600 dark:text-white mb-1">
+																			Mount: {disk.mountpoint}
+																		</p>
+																	)}
+																	{disk.usage &&
+																		typeof disk.usage === "number" && (
+																			<div className="mt-2">
+																				<div className="flex justify-between text-xs text-secondary-600 dark:text-white mb-1">
+																					<span>Usage</span>
+																					<span>{disk.usage}%</span>
+																				</div>
+																				<div className="w-full bg-secondary-200 dark:bg-secondary-600 rounded-full h-2">
+																					<div
+																						className="bg-primary-600 dark:bg-primary-400 h-2 rounded-full transition-all duration-300"
+																						style={{
+																							width: `${Math.min(Math.max(disk.usage, 0), 100)}%`,
+																						}}
+																					></div>
+																				</div>
+																			</div>
+																		)}
+																</div>
+															))}
+														</div>
+													</div>
+												)}
 										</div>
-									)}
-								</div>
-
-								{/* Action Buttons */}
-								<div className="flex flex-wrap gap-2">
-									<button
-										type="button"
-										onClick={() => toggleHostDownAlertsMutation.mutate(null)}
-										disabled={
-											toggleHostDownAlertsMutation.isPending ||
-											host?.host_down_alerts_enabled === null
-										}
-										className={`px-3 py-1.5 text-sm font-medium rounded transition-colors ${
-											host?.host_down_alerts_enabled === null
-												? "bg-primary-600 text-white"
-												: "bg-secondary-200 dark:bg-secondary-600 text-secondary-700 dark:text-white hover:bg-secondary-300 dark:hover:bg-secondary-500"
-										} disabled:opacity-50 disabled:cursor-not-allowed`}
-									>
-										Inherit
-									</button>
-									<button
-										type="button"
-										onClick={() => toggleHostDownAlertsMutation.mutate(true)}
-										disabled={
-											toggleHostDownAlertsMutation.isPending ||
-											host?.host_down_alerts_enabled === true
-										}
-										className={`px-3 py-1.5 text-sm font-medium rounded transition-colors ${
-											host?.host_down_alerts_enabled === true
-												? "bg-green-600 text-white"
-												: "bg-secondary-200 dark:bg-secondary-600 text-secondary-700 dark:text-white hover:bg-secondary-300 dark:hover:bg-secondary-500"
-										} disabled:opacity-50 disabled:cursor-not-allowed`}
-									>
-										Enable
-									</button>
-									<button
-										type="button"
-										onClick={() => toggleHostDownAlertsMutation.mutate(false)}
-										disabled={
-											toggleHostDownAlertsMutation.isPending ||
-											host?.host_down_alerts_enabled === false
-										}
-										className={`px-3 py-1.5 text-sm font-medium rounded transition-colors ${
-											host?.host_down_alerts_enabled === false
-												? "bg-red-600 text-white"
-												: "bg-secondary-200 dark:bg-secondary-600 text-secondary-700 dark:text-white hover:bg-secondary-300 dark:hover:bg-secondary-500"
-										} disabled:opacity-50 disabled:cursor-not-allowed`}
-									>
-										Disable
-									</button>
-								</div>
-
-								{/* Success/Error Message */}
-								{updateMessage.text && (
-									<div
-										className={`text-sm ${
-											updateMessage.text.includes("successfully")
-												? "text-green-600 dark:text-green-400"
-												: "text-red-600 dark:text-red-400"
-										}`}
-									>
-										{updateMessage.text}
 									</div>
 								)}
+
+								{/* No Data State */}
+								{!host.kernel_version &&
+									!showSELinux &&
+									!host.architecture &&
+									!host.boot_time &&
+									!host.system_uptime &&
+									!host.cpu_model &&
+									!host.cpu_cores &&
+									!host.ram_installed &&
+									host.swap_size === undefined &&
+									(!host.load_average ||
+										!Array.isArray(host.load_average) ||
+										host.load_average.length === 0 ||
+										!host.load_average.some((load) => load != null)) &&
+									(!host.disk_details ||
+										!Array.isArray(host.disk_details) ||
+										host.disk_details.length === 0) && (
+										<div className="text-center py-8">
+											<Terminal className="h-8 w-8 text-secondary-400 mx-auto mb-2" />
+											<p className="text-sm text-secondary-500 dark:text-white">
+												No system information available
+											</p>
+										</div>
+									)}
 							</div>
 						</div>
-					)}
-				</div>
+
+						{rebootCard(true)}
+
+						{/* Integrations Card */}
+						{phoneSection !== "policy" && mobilePolicy}
+					</div>
+				)}
 
 				{/* Desktop View - Tab Interface */}
-				<div className="hidden md:block card">
-					<div className="flex border-b border-secondary-200 dark:border-secondary-600">
-						<button
-							type="button"
-							onClick={() => handleTabChange("host")}
-							className={`px-4 py-2 text-sm font-medium ${
-								activeTab === "host"
-									? "text-primary-600 dark:text-primary-400 border-b-2 border-primary-500"
-									: "text-secondary-500 dark:text-white hover:text-secondary-700 dark:hover:text-primary-400"
-							}`}
-						>
-							Host Info
-						</button>
-						<button
-							type="button"
-							onClick={() => handleTabChange("network")}
-							className={`px-4 py-2 text-sm font-medium ${
-								activeTab === "network"
-									? "text-primary-600 dark:text-primary-400 border-b-2 border-primary-500"
-									: "text-secondary-500 dark:text-white hover:text-secondary-700 dark:hover:text-primary-400"
-							}`}
-						>
-							Network
-						</button>
-						<button
-							type="button"
-							onClick={() => handleTabChange("system")}
-							className={`px-4 py-2 text-sm font-medium ${
-								activeTab === "system"
-									? "text-primary-600 dark:text-primary-400 border-b-2 border-primary-500"
-									: "text-secondary-500 dark:text-white hover:text-secondary-700 dark:hover:text-primary-400"
-							}`}
-						>
-							System
-						</button>
-						<button
-							type="button"
-							onClick={() => handleTabChange("activity")}
-							className={`px-4 py-2 text-sm font-medium ${
-								activeTab === "activity"
-									? "text-primary-600 dark:text-primary-400 border-b-2 border-primary-500"
-									: "text-secondary-500 dark:text-white hover:text-secondary-700 dark:hover:text-primary-400"
-							}`}
-						>
-							Agent Activity
-						</button>
-						<button
-							type="button"
-							onClick={() => handleTabChange("notes")}
-							className={`px-4 py-2 text-sm font-medium ${
-								activeTab === "notes"
-									? "text-primary-600 dark:text-primary-400 border-b-2 border-primary-500"
-									: "text-secondary-500 dark:text-white hover:text-secondary-700 dark:hover:text-primary-400"
-							}`}
-						>
-							Notes
-						</button>
-						<button
-							type="button"
-							onClick={() => handleTabChange("integrations")}
-							className={`px-4 py-2 text-sm font-medium ${
-								activeTab === "integrations"
-									? "text-primary-600 dark:text-primary-400 border-b-2 border-primary-500"
-									: "text-secondary-500 dark:text-white hover:text-secondary-700 dark:hover:text-primary-400"
-							}`}
-						>
-							Integrations
-						</button>
-						{settings?.alerts_enabled !== false && (
-							<button
-								type="button"
-								onClick={() => handleTabChange("reporting")}
-								className={`px-4 py-2 text-sm font-medium ${
-									activeTab === "reporting"
-										? "text-primary-600 dark:text-primary-400 border-b-2 border-primary-500"
-										: "text-secondary-500 dark:text-white hover:text-secondary-700 dark:hover:text-primary-400"
-								}`}
-							>
-								Reporting
-							</button>
+				{isDesktop && activeTab === "overview" && overview}
+				<div
+					className={
+						activeTab === "overview"
+							? "hidden"
+							: `hidden md:block ${showsVulnBoard ? "" : "card"}`
+					}
+				>
+					<div className={showsVulnBoard ? "" : "p-4"}>
+						{isDesktop && activeTab === "guests" && (
+							<GuestsTab
+								hostId={hostId}
+								host={host}
+								platform={hypervisorPlatform}
+							/>
 						)}
-						{/* Docker tab — only surfaced when the host has Docker installed.
-						    Tier-locked display (PLUS badge) kicks in if the tenant's
-						    plan doesn't include the docker module. */}
-						{integrationsData?.data?.integrations?.docker && (
-							<button
-								type="button"
-								onClick={() => handleTabChange("docker")}
-								className={`px-4 py-2 text-sm font-medium inline-flex items-center gap-2 ${
-									activeTab === "docker"
-										? "text-primary-600 dark:text-primary-400 border-b-2 border-primary-500"
-										: "text-secondary-500 dark:text-white hover:text-secondary-700 dark:hover:text-primary-400"
-								}`}
-							>
-								Docker
-								{!hasModule("docker") && (
-									<TierBadge tier={getRequiredTier("docker")} />
-								)}
-							</button>
-						)}
-						<button
-							type="button"
-							onClick={() => handleTabChange("patching")}
-							className={`px-4 py-2 text-sm font-medium inline-flex items-center gap-2 ${
-								activeTab === "patching"
-									? "text-primary-600 dark:text-primary-400 border-b-2 border-primary-500"
-									: "text-secondary-500 dark:text-white hover:text-secondary-700 dark:hover:text-primary-400"
-							}`}
-						>
-							Patching
-							{!hasModule("patching") && (
-								<TierBadge tier={getRequiredTier("patching")} />
-							)}
-						</button>
-						{/* Compliance tab — only surfaced when the host has OpenSCAP
-						    installed. MAX badge shown when module is absent. */}
-						{integrationsData?.data?.integrations?.compliance && (
-							<button
-								type="button"
-								onClick={() => handleTabChange("compliance")}
-								className={`px-4 py-2 text-sm font-medium inline-flex items-center gap-2 ${
-									activeTab === "compliance"
-										? "text-primary-600 dark:text-primary-400 border-b-2 border-primary-500"
-										: "text-secondary-500 dark:text-white hover:text-secondary-700 dark:hover:text-primary-400"
-								}`}
-							>
-								Compliance
-								{!hasModule("compliance") && (
-									<TierBadge tier={getRequiredTier("compliance")} />
-								)}
-							</button>
-						)}
-						{remoteAccessTabs.terminal && (
-							<button
-								type="button"
-								onClick={() => handleTabChange("terminal")}
-								className={`px-4 py-2 text-sm font-medium inline-flex items-center gap-2 ${
-									activeTab === "terminal"
-										? "text-primary-600 dark:text-primary-400 border-b-2 border-primary-500"
-										: "text-secondary-500 dark:text-white hover:text-secondary-700 dark:hover:text-primary-400"
-								}`}
-							>
-								Terminal
-								{!hasModule("ssh_terminal") && (
-									<TierBadge tier={getRequiredTier("ssh_terminal")} />
-								)}
-							</button>
-						)}
-						{remoteAccessTabs.rdp && (
-							<button
-								type="button"
-								onClick={() => handleTabChange("rdp")}
-								className={`px-4 py-2 text-sm font-medium inline-flex items-center gap-2 ${
-									activeTab === "rdp"
-										? "text-primary-600 dark:text-primary-400 border-b-2 border-primary-500"
-										: "text-secondary-500 dark:text-white hover:text-secondary-700 dark:hover:text-primary-400"
-								}`}
-							>
-								RDP
-								{!hasModule("rdp") && (
-									<TierBadge tier={getRequiredTier("rdp")} />
-								)}
-							</button>
-						)}
-					</div>
-
-					<div className="p-4">
-						{/* Host Information */}
-						{activeTab === "host" && (
-							<div className="space-y-4">
-								<div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-									<div>
-										<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
-											Friendly Name
-										</p>
-										<InlineEdit
-											value={host.friendly_name}
-											onSave={(newName) =>
-												updateFriendlyNameMutation.mutate(newName)
-											}
-											placeholder="Enter friendly name..."
-											maxLength={100}
-											validate={(value) => {
-												if (!value.trim()) return "Friendly name is required";
-												if (value.trim().length < 1)
-													return "Friendly name must be at least 1 character";
-												if (value.trim().length > 100)
-													return "Friendly name must be less than 100 characters";
-												return null;
-											}}
-											className="w-full text-sm"
-										/>
-									</div>
-
-									<div>
-										<p className="text-xs text-secondary-500 dark:text-white mb-1.5 flex items-center gap-2">
-											IP Address
-											{host?.primary_interface && (
-												<span className="text-xs text-amber-600 dark:text-amber-400">
-													(from {host.primary_interface})
-												</span>
-											)}
-										</p>
-										<InlineEdit
-											value={host.ip || ""}
-											onSave={(newIp) => {
-												if (!newIp.trim()) {
-													updateConnectionMutation.mutate({ ip: null });
-												} else {
-													updateConnectionMutation.mutate({ ip: newIp.trim() });
-												}
-											}}
-											placeholder="No IP set (click to add)"
-											disabled={!!host?.primary_interface}
-											validate={(value) => {
-												if (
-													value.trim() &&
-													!/^(\d{1,3}\.){3}\d{1,3}$/.test(value.trim()) &&
-													!/^(?=.*:.*:)[0-9a-fA-F:]+(\d{1,3}(\.\d{1,3}){3})?$/.test(
-														value.trim(),
-													)
-												) {
-													return "Invalid IP address format";
-												}
-												return null;
-											}}
-											className="w-full text-sm font-mono"
-										/>
-									</div>
-
-									<div>
-										<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
-											Hostname
-										</p>
-										<InlineEdit
-											value={host.hostname || ""}
-											onSave={(newHostname) => {
-												if (!newHostname.trim()) {
-													updateConnectionMutation.mutate({ hostname: null });
-												} else {
-													updateConnectionMutation.mutate({
-														hostname: newHostname.trim(),
-													});
-												}
-											}}
-											placeholder="No hostname set (click to add)"
-											maxLength={255}
-											className="w-full text-sm font-mono"
-										/>
-									</div>
-
-									{host.machine_id && (
-										<div>
-											<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
-												Machine ID
-											</p>
-											<p className="font-medium text-secondary-900 dark:text-white font-mono text-sm break-all">
-												{host.machine_id}
-											</p>
-										</div>
-									)}
-
-									<div>
-										<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
-											Host Groups
-										</p>
-										{/* Extract group IDs from the new many-to-many structure */}
-										{(() => {
-											const groupIds =
-												host.host_group_memberships?.map(
-													(membership) => membership.host_groups.id,
-												) || [];
-											return (
-												<InlineMultiGroupEdit
-													key={`${host.id}-${groupIds.join(",")}`}
-													value={groupIds}
-													onSave={(newGroupIds) =>
-														updateHostGroupsMutation.mutate({
-															hostId: host.id,
-															groupIds: newGroupIds,
-														})
-													}
-													options={hostGroups || []}
-													placeholder="Select groups..."
-													className="w-full"
-												/>
-											);
-										})()}
-									</div>
-
-									<div>
-										<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
-											Integrations
-										</p>
-										<button
-											type="button"
-											onClick={() => handleTabChange("integrations")}
-											className="text-sm text-primary-600 dark:text-primary-400 hover:underline"
-										>
-											Manage in Integrations tab
-										</button>
-									</div>
-
-									<div>
-										<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
-											Operating System
-										</p>
-										<div className="flex items-center gap-2">
-											<OSIcon osType={host.os_type} className="h-4 w-4" />
-											<p className="font-medium text-secondary-900 dark:text-white text-sm">
-												{host.os_type} {host.os_version}
-											</p>
-										</div>
-									</div>
-
-									<div>
-										<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
-											Agent Version
-										</p>
-										<div className="flex items-center gap-1.5 font-medium text-secondary-900 dark:text-white text-sm">
-											<span>{host.agent_version || "Unknown"}</span>
-											<AgentVersionIndicators host={host} />
-										</div>
-									</div>
-
-									<div>
-										<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
-											Config Version
-										</p>
-										<div className="font-medium text-secondary-900 dark:text-white text-sm">
-											<ConfigVersionValue host={host} />
-										</div>
-									</div>
-
-									<div>
-										<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
-											Agent Auto-update
-										</p>
-										<div className="flex items-center gap-2">
-											<button
-												type="button"
-												onClick={handleAutoUpdateToggle}
-												disabled={toggleAutoUpdateMutation.isPending}
-												className={`relative inline-flex h-5 w-9 items-center rounded-md transition-colors focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 ${
-													host.auto_update
-														? "bg-primary-600 dark:bg-primary-500"
-														: "bg-secondary-200 dark:bg-secondary-600"
-												}`}
-											>
-												<span
-													className={`inline-block h-3 w-3 transform rounded-md bg-white transition-transform ${
-														host.auto_update ? "translate-x-5" : "translate-x-1"
-													}`}
-												/>
-											</button>
-											{/* Warning badge when global auto-update is disabled */}
-											{!settings?.auto_update && host.auto_update && (
-												<span
-													className="text-amber-500 dark:text-amber-400"
-													title="Global auto-updates disabled in Settings > Agent Updates"
-												>
-													<AlertTriangle className="h-4 w-4" />
-												</span>
-											)}
-										</div>
-									</div>
-
-									<div>
-										<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
-											Force Agent Version Upgrade
-										</p>
-										<button
-											type="button"
-											onClick={() => forceAgentUpdateMutation.mutate()}
-											disabled={
-												forceAgentUpdateMutation.isPending ||
-												!wsStatus?.connected
-											}
-											title={
-												!wsStatus?.connected
-													? "Agent is not connected"
-													: "Force agent to update now"
-											}
-											className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-primary-600 dark:text-primary-400 bg-primary-50 dark:bg-primary-900/20 border border-primary-200 dark:border-primary-800 rounded-md hover:bg-primary-100 dark:hover:bg-primary-900/40 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-										>
-											<RefreshCw
-												className={`h-3 w-3 ${
-													forceAgentUpdateMutation.isPending
-														? "animate-spin"
-														: ""
-												}`}
-											/>
-											{forceAgentUpdateMutation.isPending
-												? "Updating..."
-												: wsStatus?.connected
-													? "Update Now"
-													: "Offline"}
-										</button>
-										{updateMessage.text && (
-											<p className="text-xs mt-1.5 text-secondary-600 dark:text-white">
-												{updateMessage.text}
-												{updateMessage.jobId && (
-													<span className="ml-1 font-mono text-secondary-500">
-														(Job #{updateMessage.jobId})
-													</span>
-												)}
-											</p>
-										)}
-									</div>
-								</div>
-							</div>
-						)}
-
-						{/* Network Information */}
-						{activeTab === "network" &&
-							(host.dns_servers || host.network_interfaces) && (
-								<div className="space-y-6">
-									{/* DNS Servers */}
-									{host.dns_servers &&
-										Array.isArray(host.dns_servers) &&
-										host.dns_servers.length > 0 && (
-											<div>
-												<h4 className="text-sm font-medium text-secondary-900 dark:text-white mb-3 flex items-center gap-2">
-													<Wifi className="h-4 w-4 text-primary-600 dark:text-primary-400" />
-													DNS Servers
-												</h4>
-												<div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-													{host.dns_servers.map((dns) => (
-														<div
-															key={dns}
-															className="bg-secondary-50 dark:bg-secondary-700 p-3 rounded-lg border border-secondary-200 dark:border-secondary-600"
-														>
-															<p className="font-mono text-sm font-medium text-secondary-900 dark:text-white">
-																{dns}
-															</p>
-														</div>
-													))}
-												</div>
-											</div>
-										)}
-
-									{/* Network Interfaces */}
-									{host.network_interfaces &&
-										Array.isArray(host.network_interfaces) &&
-										host.network_interfaces.length > 0 && (
-											<div>
-												<h4 className="text-sm font-medium text-secondary-900 dark:text-white mb-4 flex items-center gap-2">
-													<Wifi className="h-4 w-4 text-primary-600 dark:text-primary-400" />
-													Network Interfaces
-												</h4>
-												<div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-													{host.network_interfaces.map((iface) => (
-														<div
-															key={iface.name}
-															className="border border-secondary-200 dark:border-secondary-700 rounded-lg p-4 bg-secondary-50 dark:bg-secondary-900/50"
-														>
-															{/* Interface Header */}
-															<div className="flex items-center justify-between mb-3">
-																<div className="flex items-center gap-2">
-																	<p className="font-semibold text-secondary-900 dark:text-white text-sm">
-																		{iface.name}
-																	</p>
-																	{iface.type && (
-																		<span className="text-xs text-secondary-500 dark:text-white bg-secondary-200 dark:bg-secondary-700 px-2 py-0.5 rounded">
-																			{iface.type}
-																		</span>
-																	)}
-																	{iface.status && (
-																		<span
-																			className={`text-xs font-medium px-2 py-0.5 rounded ${
-																				iface.status === "up"
-																					? "bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200"
-																					: "bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200"
-																			}`}
-																		>
-																			{iface.status === "up" ? "UP" : "DOWN"}
-																		</span>
-																	)}
-																</div>
-																{canManageHosts() && (
-																	<button
-																		type="button"
-																		onClick={() =>
-																			setPrimaryInterfaceMutation.mutate(
-																				host?.primary_interface === iface.name
-																					? null
-																					: iface.name,
-																			)
-																		}
-																		disabled={
-																			setPrimaryInterfaceMutation.isPending
-																		}
-																		className="p-1 rounded hover:bg-secondary-200 dark:hover:bg-secondary-700 transition-colors"
-																		title={
-																			host?.primary_interface === iface.name
-																				? "Clear main interface"
-																				: "Set as main interface"
-																		}
-																	>
-																		<Star
-																			className={`h-4 w-4 ${
-																				host?.primary_interface === iface.name
-																					? "fill-amber-400 text-amber-500"
-																					: "text-secondary-400 hover:text-amber-500"
-																			}`}
-																		/>
-																	</button>
-																)}
-															</div>
-
-															{/* Interface Details */}
-															<div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs mb-3">
-																{iface.macAddress && (
-																	<div>
-																		<p className="text-secondary-500 dark:text-white mb-0.5">
-																			MAC Address
-																		</p>
-																		<p className="font-mono text-secondary-900 dark:text-white">
-																			{iface.macAddress}
-																		</p>
-																	</div>
-																)}
-																{iface.mtu && (
-																	<div>
-																		<p className="text-secondary-500 dark:text-white mb-0.5">
-																			MTU
-																		</p>
-																		<p className="text-secondary-900 dark:text-white">
-																			{iface.mtu}
-																		</p>
-																	</div>
-																)}
-																{iface.linkSpeed && iface.linkSpeed > 0 && (
-																	<div>
-																		<p className="text-secondary-500 dark:text-white mb-0.5">
-																			Link Speed
-																		</p>
-																		<p className="text-secondary-900 dark:text-white">
-																			{iface.linkSpeed} Mbps
-																			{iface.duplex &&
-																				` (${iface.duplex} duplex)`}
-																		</p>
-																	</div>
-																)}
-															</div>
-
-															{/* Addresses */}
-															{iface.addresses &&
-																Array.isArray(iface.addresses) &&
-																iface.addresses.length > 0 && (
-																	<div className="space-y-2 pt-3 border-t border-secondary-200 dark:border-secondary-700">
-																		<p className="text-xs font-medium text-secondary-500 dark:text-white mb-2">
-																			IP Addresses
-																		</p>
-																		<div className="space-y-2">
-																			{iface.addresses.map((addr) => (
-																				<div
-																					key={`${addr.address}-${addr.family}`}
-																					className="bg-white dark:bg-secondary-800 rounded p-2 border border-secondary-200 dark:border-secondary-700"
-																				>
-																					<div className="flex items-center gap-2 mb-1">
-																						<span
-																							className={`inline-flex items-center px-1.5 py-0.5 rounded text-xs font-medium ${
-																								addr.family === "inet6"
-																									? "bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200"
-																									: "bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200"
-																							}`}
-																						>
-																							{addr.family === "inet6"
-																								? "inet6"
-																								: "inet"}
-																						</span>
-																						<span className="font-mono text-sm font-semibold text-secondary-900 dark:text-white">
-																							{addr.address}
-																							{addr.netmask && (
-																								<span className="text-secondary-500 dark:text-white ml-1">
-																									{addr.netmask}
-																								</span>
-																							)}
-																						</span>
-																					</div>
-																					{addr.gateway && (
-																						<div className="text-xs text-secondary-600 dark:text-white ml-1">
-																							Gateway:{" "}
-																							<span className="font-mono">
-																								{addr.gateway}
-																							</span>
-																						</div>
-																					)}
-																				</div>
-																			))}
-																		</div>
-																	</div>
-																)}
-														</div>
-													))}
-												</div>
-											</div>
-										)}
-								</div>
-							)}
 
 						{/* System Information */}
 						{activeTab === "system" && (
@@ -3775,9 +2654,10 @@ const HostDetail = () => {
 														</div>
 														<p className="font-medium text-secondary-900 dark:text-white text-sm">
 															{host.load_average
-																.filter((load) => load != null)
-																.map((load, index) => (
-																	<span key={`load-${load}`}>
+																.map((load, slot) => ({ load, slot }))
+																.filter(({ load }) => load != null)
+																.map(({ load, slot }, index) => (
+																	<span key={`load-${slot}`}>
 																		{typeof load === "number"
 																			? load.toFixed(2)
 																			: String(load)}
@@ -3880,150 +2760,53 @@ const HostDetail = () => {
 							</div>
 						)}
 
-						{activeTab === "network" &&
-							!(
-								host.ip ||
-								host.gateway_ip ||
-								host.dns_servers ||
-								host.network_interfaces
-							) && (
-								<div className="text-center py-8">
-									<Wifi className="h-8 w-8 text-secondary-400 mx-auto mb-2" />
-									<p className="text-sm text-secondary-500 dark:text-white">
-										No network information available
-									</p>
-								</div>
-							)}
+						{isDesktop && activeTab === "system" && (
+							<div className="mt-6 pt-4 border-t border-secondary-200 dark:border-secondary-600 space-y-6">
+								{networkSection}
+								{rebootCard(false)}
+							</div>
+						)}
+
+						{activeTab === "vulnerabilities" &&
+							(hasModule("pmvas") ? (
+								<HostVulnerabilitiesTab
+									hostId={hostId}
+									hostName={host?.friendly_name || host?.hostname}
+								/>
+							) : (
+								<UpgradeRequiredContent module="pmvas" variant="inline" />
+							))}
 
 						{/* Agent Activity (merged Package Reports + Agent Queue) */}
-						{activeTab === "activity" && <AgentActivityTab hostId={hostId} />}
+						{isDesktop && activeTab === "activity" && (
+							<AgentActivityTab hostId={hostId} canReboot={canReboot} />
+						)}
 
-						{/* Terminal - Always mounted and open to preserve connection, hidden when not active.
-						    Gated by the ssh_terminal module (Max tier). When the module
-						    isn't in the tenant's plan, render the upgrade content
-						    instead so the tab is discoverable rather than silently
-						    broken. Backend ticket endpoints still return 403. */}
-						{host && remoteAccessTabs.terminal && hasModule("ssh_terminal") && (
+						{/* Terminal - Always mounted and open to preserve connection, hidden when not active. */}
+						{host && remoteAccessTabs.terminal && (
 							<div className={activeTab === "terminal" ? "" : "hidden"}>
 								<SshTerminal
 									host={host}
 									isOpen={true}
-									onClose={() => handleTabChange("host")}
+									onClose={() => handleTabChange("overview")}
 									embedded={true}
 								/>
 							</div>
 						)}
-						{activeTab === "terminal" &&
-							remoteAccessTabs.terminal &&
-							!hasModule("ssh_terminal") && (
-								<UpgradeRequiredContent
-									module="ssh_terminal"
-									variant="inline"
-								/>
-							)}
 
-						{/* RDP - Windows hosts only. Gated by the rdp module (Max tier). */}
-						{host && remoteAccessTabs.rdp && hasModule("rdp") && (
-							<div className={activeTab === "rdp" ? "" : "hidden"}>
-								<RdpViewer host={host} isOpen={activeTab === "rdp"} />
-							</div>
+						{isDesktop && activeTab === "policy" && (
+							<div>{renderPolicyPanel()}</div>
 						)}
-						{activeTab === "rdp" &&
-							remoteAccessTabs.rdp &&
-							!hasModule("rdp") && (
-								<UpgradeRequiredContent module="rdp" variant="inline" />
-							)}
-
-						{/* Notes */}
-						{activeTab === "notes" && (
-							<div className="space-y-4">
-								<div className="flex items-center justify-between">
-									<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
-										Host Notes
-									</h3>
-								</div>
-
-								{/* Success/Error Message */}
-								{notesMessage.text && (
-									<div
-										className={`rounded-md p-4 ${
-											notesMessage.type === "success"
-												? "bg-green-50 dark:bg-green-900 border border-green-200 dark:border-green-700"
-												: "bg-red-50 dark:bg-red-900 border border-red-200 dark:border-red-700"
-										}`}
-									>
-										<div className="flex">
-											{notesMessage.type === "success" ? (
-												<CheckCircle className="h-5 w-5 text-green-400 dark:text-green-300" />
-											) : (
-												<AlertCircle className="h-5 w-5 text-red-400 dark:text-red-300" />
-											)}
-											<div className="ml-3">
-												<p
-													className={`text-sm font-medium ${
-														notesMessage.type === "success"
-															? "text-green-800 dark:text-green-200"
-															: "text-red-800 dark:text-red-200"
-													}`}
-												>
-													{notesMessage.text}
-												</p>
-											</div>
-										</div>
-									</div>
-								)}
-
-								<div className="bg-secondary-50 dark:bg-secondary-700 rounded-lg p-4">
-									<textarea
-										value={notes}
-										onChange={(e) => setNotes(e.target.value)}
-										placeholder="Add notes about this host... (e.g., purpose, special configurations, maintenance notes)"
-										className="w-full h-32 p-3 border border-secondary-200 dark:border-secondary-600 rounded-lg bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white placeholder-secondary-500 dark:placeholder-secondary-400 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 resize-none"
-										maxLength={1000}
-									/>
-									<div className="flex justify-between items-center mt-3">
-										<p className="text-xs text-secondary-500 dark:text-white">
-											Use this space to add important information about this
-											host for your team
-										</p>
-										<div className="flex items-center gap-2">
-											<span className="text-xs text-secondary-400 dark:text-white">
-												{notes.length}/1000
-											</span>
-											<button
-												type="button"
-												onClick={() => {
-													updateNotesMutation.mutate({
-														hostId: host.id,
-														notes: notes,
-													});
-												}}
-												disabled={updateNotesMutation.isPending}
-												className="px-3 py-1.5 text-xs font-medium text-white bg-primary-600 hover:bg-primary-700 disabled:bg-primary-400 rounded-md transition-colors"
-											>
-												{updateNotesMutation.isPending
-													? "Saving..."
-													: "Save Notes"}
-											</button>
-										</div>
-									</div>
-								</div>
-							</div>
-						)}
-
-						{/* Integrations */}
-						{activeTab === "integrations" && renderIntegrationsPanel()}
 
 						{/* Docker Tab */}
-						{activeTab === "docker" && !hasModule("docker") && (
-							<UpgradeRequiredContent module="docker" variant="inline" />
-						)}
-						{activeTab === "docker" && hasModule("docker") && (
+						{activeTab === "docker" && (
 							<div className="space-y-4">
 								{isLoadingDocker ? (
 									<div className="flex items-center justify-center h-32">
 										<RefreshCw className="h-6 w-6 animate-spin text-primary-600" />
 									</div>
+								) : failedToLoad(dockerQuery) ? (
+									<LoadError query={dockerQuery} what="the Docker data" />
 								) : !dockerData ? (
 									<div className="text-center py-8">
 										<Database className="h-12 w-12 text-gray-400 mx-auto mb-4" />
@@ -4046,10 +2829,16 @@ const HostDetail = () => {
 
 											return (
 												<div className="flex items-center justify-between gap-2 border-b border-secondary-200 dark:border-secondary-600 pb-2 flex-wrap">
-													<div className="flex gap-2 flex-wrap">
+													<div
+														ref={dockerSubTabRef}
+														className="flex gap-2 flex-wrap glass-segmented"
+														data-tone="soft"
+													>
+														{dockerSubTabIndicator}
 														<button
 															type="button"
 															onClick={() => setDockerSubTab("stacks")}
+															data-active={dockerSubTab === "stacks"}
 															className={`px-3 py-1.5 text-xs font-medium rounded-t flex items-center gap-1.5 ${
 																dockerSubTab === "stacks"
 																	? "bg-primary-100 dark:bg-primary-900 text-primary-700 dark:text-primary-300"
@@ -4064,6 +2853,7 @@ const HostDetail = () => {
 														<button
 															type="button"
 															onClick={() => setDockerSubTab("containers")}
+															data-active={dockerSubTab === "containers"}
 															className={`px-3 py-1.5 text-xs font-medium rounded-t flex items-center gap-1.5 ${
 																dockerSubTab === "containers"
 																	? "bg-primary-100 dark:bg-primary-900 text-primary-700 dark:text-primary-300"
@@ -4078,6 +2868,7 @@ const HostDetail = () => {
 														<button
 															type="button"
 															onClick={() => setDockerSubTab("images")}
+															data-active={dockerSubTab === "images"}
 															className={`px-3 py-1.5 text-xs font-medium rounded-t flex items-center gap-1.5 ${
 																dockerSubTab === "images"
 																	? "bg-primary-100 dark:bg-primary-900 text-primary-700 dark:text-primary-300"
@@ -4092,6 +2883,7 @@ const HostDetail = () => {
 														<button
 															type="button"
 															onClick={() => setDockerSubTab("volumes")}
+															data-active={dockerSubTab === "volumes"}
 															className={`px-3 py-1.5 text-xs font-medium rounded-t flex items-center gap-1.5 ${
 																dockerSubTab === "volumes"
 																	? "bg-primary-100 dark:bg-primary-900 text-primary-700 dark:text-primary-300"
@@ -4106,6 +2898,7 @@ const HostDetail = () => {
 														<button
 															type="button"
 															onClick={() => setDockerSubTab("networks")}
+															data-active={dockerSubTab === "networks"}
 															className={`px-3 py-1.5 text-xs font-medium rounded-t flex items-center gap-1.5 ${
 																dockerSubTab === "networks"
 																	? "bg-primary-100 dark:bg-primary-900 text-primary-700 dark:text-primary-300"
@@ -4126,17 +2919,19 @@ const HostDetail = () => {
 																{dockerRefreshMessage.text}
 															</span>
 														)}
-														<button
-															onClick={() => refreshDockerMutation.mutate()}
-															disabled={refreshDockerMutation.isPending}
-															className="flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium text-primary-600 dark:text-primary-400 bg-primary-50 dark:bg-primary-900/20 hover:bg-primary-100 dark:hover:bg-primary-900/30 rounded border border-primary-200 dark:border-primary-800 transition-colors disabled:opacity-50"
-															title="Re-sync Docker data from agent"
-														>
-															<RefreshCw
-																className={`h-3.5 w-3.5 ${refreshDockerMutation.isPending ? "animate-spin" : ""}`}
-															/>
-															Re-sync
-														</button>
+														{canManageHosts() && (
+															<button
+																onClick={() => refreshDockerMutation.mutate()}
+																disabled={refreshDockerMutation.isPending}
+																className="flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium text-primary-600 dark:text-primary-400 bg-primary-50 dark:bg-primary-900/20 hover:bg-primary-100 dark:hover:bg-primary-900/30 rounded border border-primary-200 dark:border-primary-800 transition-colors disabled:opacity-50"
+																title="Re-sync Docker data from agent"
+															>
+																<RefreshCw
+																	className={`h-3.5 w-3.5 ${refreshDockerMutation.isPending ? "animate-spin" : ""}`}
+																/>
+																Re-sync
+															</button>
+														)}
 														{canManageHosts() && (
 															<button
 																type="button"
@@ -4335,7 +3130,7 @@ const HostDetail = () => {
 														No containers found
 													</p>
 												) : (
-													<div className="overflow-x-auto">
+													<TableShell>
 														<table className="w-full text-sm">
 															<thead>
 																<tr className="text-left text-xs text-secondary-500 dark:text-white border-b border-secondary-200 dark:border-secondary-600">
@@ -4441,7 +3236,7 @@ const HostDetail = () => {
 																))}
 															</tbody>
 														</table>
-													</div>
+													</TableShell>
 												)}
 											</div>
 										)}
@@ -4454,7 +3249,7 @@ const HostDetail = () => {
 														No images found
 													</p>
 												) : (
-													<div className="overflow-x-auto">
+													<TableShell>
 														<table className="w-full text-sm">
 															<thead>
 																<tr className="text-left text-xs text-secondary-500 dark:text-white border-b border-secondary-200 dark:border-secondary-600">
@@ -4516,7 +3311,7 @@ const HostDetail = () => {
 																))}
 															</tbody>
 														</table>
-													</div>
+													</TableShell>
 												)}
 											</div>
 										)}
@@ -4529,7 +3324,7 @@ const HostDetail = () => {
 														No volumes found
 													</p>
 												) : (
-													<div className="overflow-x-auto">
+													<TableShell>
 														<table className="w-full text-sm">
 															<thead>
 																<tr className="text-left text-xs text-secondary-500 dark:text-white border-b border-secondary-200 dark:border-secondary-600">
@@ -4572,7 +3367,7 @@ const HostDetail = () => {
 																))}
 															</tbody>
 														</table>
-													</div>
+													</TableShell>
 												)}
 											</div>
 										)}
@@ -4585,7 +3380,7 @@ const HostDetail = () => {
 														No networks found
 													</p>
 												) : (
-													<div className="overflow-x-auto">
+													<TableShell>
 														<table className="w-full text-sm">
 															<thead>
 																<tr className="text-left text-xs text-secondary-500 dark:text-white border-b border-secondary-200 dark:border-secondary-600">
@@ -4627,7 +3422,7 @@ const HostDetail = () => {
 																))}
 															</tbody>
 														</table>
-													</div>
+													</TableShell>
 												)}
 											</div>
 										)}
@@ -4637,11 +3432,18 @@ const HostDetail = () => {
 						)}
 
 						{/* Patching Tab */}
-						{activeTab === "patching" && !hasModule("patching") && (
-							<UpgradeRequiredContent module="patching" variant="inline" />
-						)}
-						{activeTab === "patching" && hasModule("patching") && (
+						{activeTab === "patching" && (
 							<div className="space-y-4">
+								{canManagePatching() && (
+									<HostPatchActions
+										host={host}
+										hostId={hostId}
+										connected={Boolean(wsStatus?.connected)}
+										onPatchAll={() => setShowPatchConfirmModal(true)}
+										canViewPackages={canViewPackages()}
+										onPatchSuccess={handlePatchWizardSuccess}
+									/>
+								)}
 								<div className="flex flex-wrap items-center gap-3 mb-4">
 									<span className="text-sm text-secondary-600 dark:text-secondary-400">
 										Status:
@@ -4665,27 +3467,30 @@ const HostDetail = () => {
 										<option value="agent_disconnected">
 											Agent disconnected
 										</option>
+										<option value="declined">Declined</option>
 									</select>
 								</div>
-								{(patchingRunsData?.runs?.length === 0 ||
-									!patchingRunsData?.runs) && (
-									<div className="text-center py-8">
-										<Package className="h-12 w-12 text-secondary-400 mx-auto mb-4" />
-										<p className="text-secondary-500 dark:text-white">
-											No patch runs for this host yet
-										</p>
-									</div>
-								)}
+								<LoadError query={runsQuery} what="the patch runs" />
+								{!failedToLoad(runsQuery) &&
+									(patchingRunsData?.runs?.length === 0 ||
+										!patchingRunsData?.runs) && (
+										<div className="text-center py-8">
+											<Package className="h-12 w-12 text-secondary-400 mx-auto mb-4" />
+											<p className="text-secondary-500 dark:text-white">
+												No patch runs for this host yet
+											</p>
+										</div>
+									)}
 								{(patchingRunsData?.runs?.length ?? 0) > 0 && (
 									<div className="card overflow-hidden">
-										<div className="overflow-x-auto">
+										<TableShell>
 											<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 												<thead className="bg-secondary-50 dark:bg-secondary-700">
 													<tr>
-														<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+														<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
 															Type
 														</th>
-														<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+														<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
 															<button
 																type="button"
 																onClick={() => {
@@ -4694,7 +3499,7 @@ const HostDetail = () => {
 																		d === "asc" ? "desc" : "asc",
 																	);
 																}}
-																className="flex items-center gap-1 hover:text-secondary-700 dark:hover:text-secondary-200"
+																className="th-sort"
 															>
 																Status
 																{patchingRunsSortField === "status" ? (
@@ -4708,7 +3513,7 @@ const HostDetail = () => {
 																)}
 															</button>
 														</th>
-														<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+														<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
 															<button
 																type="button"
 																onClick={() => {
@@ -4717,7 +3522,7 @@ const HostDetail = () => {
 																		d === "asc" ? "desc" : "asc",
 																	);
 																}}
-																className="flex items-center gap-1 hover:text-secondary-700 dark:hover:text-secondary-200"
+																className="th-sort"
 															>
 																Started
 																{patchingRunsSortField === "started_at" ? (
@@ -4731,7 +3536,7 @@ const HostDetail = () => {
 																)}
 															</button>
 														</th>
-														<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+														<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
 															<button
 																type="button"
 																onClick={() => {
@@ -4740,7 +3545,7 @@ const HostDetail = () => {
 																		d === "asc" ? "desc" : "asc",
 																	);
 																}}
-																className="flex items-center gap-1 hover:text-secondary-700 dark:hover:text-secondary-200"
+																className="th-sort"
 															>
 																Completed
 																{patchingRunsSortField === "completed_at" ? (
@@ -4754,7 +3559,7 @@ const HostDetail = () => {
 																)}
 															</button>
 														</th>
-														<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+														<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
 															Actions
 														</th>
 													</tr>
@@ -4811,7 +3616,7 @@ const HostDetail = () => {
 													))}
 												</tbody>
 											</table>
-										</div>
+										</TableShell>
 										{(patchingRunsData?.pagination?.total ?? 0) > 0 && (
 											<div className="flex items-center justify-between px-6 py-3 bg-white dark:bg-secondary-800 border-t border-secondary-200 dark:border-secondary-600">
 												<div className="flex items-center gap-4">
@@ -4886,11 +3691,24 @@ const HostDetail = () => {
 							</div>
 						)}
 
-						{/* Compliance - same card styling as Agent queue tab */}
-						{activeTab === "compliance" && !hasModule("compliance") && (
-							<UpgradeRequiredContent module="compliance" variant="inline" />
+						{activeTab === "patching" && (
+							<div className="mt-6 flex flex-col gap-4">
+								<p className="text-sm text-secondary-600 dark:text-secondary-300">
+									Reboots of this host, with their status, who asked for them
+									and any error, are listed in{" "}
+									<Link
+										to="?tab=activity&type=reboot"
+										className="text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300 underline"
+									>
+										Agent Activity
+									</Link>
+									.
+								</p>
+							</div>
 						)}
-						{activeTab === "compliance" && hasModule("compliance") && (
+
+						{/* Compliance - same card styling as Agent queue tab */}
+						{activeTab === "compliance" && (
 							<div className="space-y-6">
 								<div className="flex items-center justify-between">
 									<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
@@ -4909,15 +3727,25 @@ const HostDetail = () => {
 												<p className="text-sm text-warning-700 dark:text-warning-300 mt-1">
 													{complianceLastScan.error_message || "Scan failed"}
 												</p>
+												<RunApiCredential run={complianceLastScan} />
 											</div>
 										</div>
 									</div>
 								)}
 
-								{/* Summary stats - clickable to scan results filtered by status + host */}
+								{loadState(complianceLatestQuery) !== "forbidden" && (
+									<LoadError
+										query={complianceLatestQuery}
+										what="the latest scan"
+									/>
+								)}
 								{complianceLatest && (
-									<div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-										<Link
+									<div className={statPillGridClass(4)}>
+										<StatPill
+											icon={CheckCircle2}
+											iconClass="text-green-600 dark:text-green-400"
+											label="Passed"
+											value={complianceLatest.passed ?? " -"}
 											to="/compliance"
 											state={{
 												complianceTab: "scan-results",
@@ -4928,22 +3756,13 @@ const HostDetail = () => {
 														complianceLatest.compliance_profiles?.type || "",
 												},
 											}}
-											className="card p-4 hover:bg-secondary-50 dark:hover:bg-secondary-700/50 transition-colors"
 											title="View passing rules for this host"
-										>
-											<div className="flex items-center">
-												<CheckCircle2 className="h-5 w-5 text-green-600 dark:text-green-400 mr-2" />
-												<div>
-													<p className="text-sm text-secondary-500 dark:text-white">
-														Passed
-													</p>
-													<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-														{complianceLatest.passed ?? " -"}
-													</p>
-												</div>
-											</div>
-										</Link>
-										<Link
+										/>
+										<StatPill
+											icon={AlertCircle}
+											iconClass="text-red-600 dark:text-red-400"
+											label="Failed"
+											value={complianceLatest.failed ?? " -"}
 											to="/compliance"
 											state={{
 												complianceTab: "scan-results",
@@ -4954,22 +3773,16 @@ const HostDetail = () => {
 														complianceLatest.compliance_profiles?.type || "",
 												},
 											}}
-											className="card p-4 hover:bg-secondary-50 dark:hover:bg-secondary-700/50 transition-colors"
 											title="View failing rules for this host"
-										>
-											<div className="flex items-center">
-												<AlertCircle className="h-5 w-5 text-red-600 dark:text-red-400 mr-2" />
-												<div>
-													<p className="text-sm text-secondary-500 dark:text-white">
-														Failed
-													</p>
-													<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-														{complianceLatest.failed ?? " -"}
-													</p>
-												</div>
-											</div>
-										</Link>
-										<Link
+										/>
+										<StatPill
+											icon={MinusCircle}
+											iconClass="text-secondary-600 dark:text-white"
+											label="Skipped"
+											value={
+												(complianceLatest.skipped ?? 0) +
+													(complianceLatest.not_applicable ?? 0) || " -"
+											}
 											to="/compliance"
 											state={{
 												complianceTab: "scan-results",
@@ -4980,404 +3793,304 @@ const HostDetail = () => {
 														complianceLatest.compliance_profiles?.type || "",
 												},
 											}}
-											className="card p-4 hover:bg-secondary-50 dark:hover:bg-secondary-700/50 transition-colors"
 											title="View skipped/N/A rules for this host"
-										>
-											<div className="flex items-center">
-												<MinusCircle className="h-5 w-5 text-secondary-600 dark:text-white mr-2" />
-												<div>
-													<p className="text-sm text-secondary-500 dark:text-white">
-														Skipped
-													</p>
-													<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-														{(complianceLatest.skipped ?? 0) +
-															(complianceLatest.not_applicable ?? 0) || " -"}
-													</p>
-												</div>
-											</div>
-										</Link>
-										<div className="card p-4">
-											<div className="flex items-center">
-												<Calendar className="h-5 w-5 text-primary-600 dark:text-primary-400 mr-2" />
-												<div>
-													<p className="text-sm text-secondary-500 dark:text-white">
-														Last Scan
-													</p>
-													<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-														{complianceLatest.completed_at
-															? formatDate(complianceLatest.completed_at)
-															: " -"}
-													</p>
-												</div>
-											</div>
-										</div>
+										/>
+										<StatPill
+											icon={Calendar}
+											iconClass="text-primary-600 dark:text-primary-400"
+											label="Last Scan"
+											short="Scan"
+											value={
+												complianceLatest.completed_at
+													? compactScanTime(complianceLatest.completed_at)[1]
+													: "-"
+											}
+											title={
+												complianceLatest.completed_at
+													? formatPlannedTime(complianceLatest.completed_at)
+													: "Last Scan"
+											}
+											suffix={zoneWhereItDiffers(complianceLatest.completed_at)}
+											keepSuffix
+										/>
 									</div>
+								)}
+								{complianceLatest && (
+									<RunApiCredential run={complianceLatest} />
+								)}
+
+								{windowsNotice && (
+									<p className="text-sm text-secondary-700 dark:text-secondary-200">
+										{windowsNotice}
+									</p>
 								)}
 
 								{/* Compliance scanner card - consistent layout: details left, actions right */}
 								{integrationsData?.data?.integrations?.compliance && (
 									<div className="card p-4">
-										<div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
-											{/* Left: scanner status and details */}
-											<div className="min-w-0 flex-1">
-												<div className="flex items-center gap-2 mb-3">
-													<Shield className="h-5 w-5 text-primary-600 dark:text-primary-400 flex-shrink-0" />
-													<span className="text-sm font-medium text-secondary-900 dark:text-white">
-														Compliance scanner
+										<div className="flex flex-wrap items-center gap-x-4 gap-y-3">
+											<div className="flex items-center gap-2 min-w-0 mr-auto">
+												<Shield className="h-5 w-5 text-primary-600 dark:text-primary-400 flex-shrink-0" />
+												<span className="text-sm font-medium text-secondary-900 dark:text-white whitespace-nowrap">
+													Compliance scanner
+												</span>
+												<span
+													className={`px-2 py-0.5 rounded text-xs font-medium ${scannerBadge.className}`}
+												>
+													{scannerBadge.label}
+												</span>
+												{complianceSetupStatus?.source === "cached" && (
+													<span className="text-xs text-secondary-500 dark:text-white italic">
+														(cached)
 													</span>
-													{(() => {
-														const isJobActive =
-															complianceInstallJob?.status === "active" ||
-															complianceInstallJob?.status === "waiting";
-														const scannerStatus =
-															complianceSetupStatus?.status?.status;
-														let label, colorClass;
-														if (
-															scannerStatus === "ready" ||
-															scannerStatus === "partial"
-														) {
-															label = "Ready";
-															colorClass =
-																"bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300";
-														} else if (
-															scannerStatus === "installing" ||
-															isJobActive
-														) {
-															label = "Installing…";
-															colorClass =
-																"bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300";
-														} else if (scannerStatus === "error") {
-															label = "Error";
-															colorClass =
-																"bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-300";
-														} else {
-															label = "Not installed";
-															colorClass =
-																"bg-secondary-100 text-secondary-700 dark:bg-secondary-600 dark:text-secondary-200";
-														}
-														return (
-															<span
-																className={`px-2 py-0.5 rounded text-xs font-medium ${colorClass}`}
-															>
-																{label}
-															</span>
-														);
-													})()}
-													{complianceSetupStatus?.source === "cached" && (
-														<span className="text-xs text-secondary-500 dark:text-white italic">
-															(cached)
-														</span>
-													)}
-												</div>
-												<div className="space-y-1.5 text-sm">
-													{complianceSetupStatus?.status?.scanner_info
-														?.openscap_version && (
-														<div className="flex gap-2">
-															<span className="text-secondary-500 dark:text-white font-medium shrink-0">
-																OpenSCAP
-															</span>
-															<span className="text-secondary-900 dark:text-white font-mono">
-																{
-																	complianceSetupStatus.status.scanner_info
-																		.openscap_version
-																}
-															</span>
-														</div>
-													)}
-													{(complianceSetupStatus?.status?.scanner_info
-														?.content_package ||
-														complianceSetupStatus?.status?.scanner_info
-															?.ssg_version) && (
-														<div className="flex gap-2">
-															<span className="text-secondary-500 dark:text-white font-medium shrink-0">
-																SSG content
-															</span>
-															<span className="text-secondary-900 dark:text-white font-mono">
-																{complianceSetupStatus.status.scanner_info
-																	.content_package ||
-																	complianceSetupStatus.status.scanner_info
-																		.ssg_version ||
-																	" -"}
-															</span>
-														</div>
-													)}
-													{complianceSetupStatus?.status?.scanner_info
-														?.content_file && (
-														<div className="flex gap-2">
-															<span className="text-secondary-500 dark:text-white font-medium shrink-0">
-																Content file on server
-															</span>
-															<span className="text-secondary-900 dark:text-white font-mono text-xs break-all min-w-0">
-																{
-																	complianceSetupStatus.status.scanner_info
-																		.content_file
-																}
-															</span>
-														</div>
-													)}
-												</div>
-												{!complianceSetupStatus?.status?.scanner_info
-													?.openscap_version &&
-													!complianceSetupStatus?.status?.scanner_info
-														?.content_file && (
-														<p className="text-xs text-secondary-500 dark:text-white mt-1">
-															No version or path data yet. Use Refresh status or
-															Install scanner.
-														</p>
-													)}
-												{(complianceSetupStatus?.status?.scanner_info
-													?.ssg_needs_upgrade ||
-													complianceSetupStatus?.status?.scanner_info
-														?.content_mismatch) && (
-													<div className="mt-2 space-y-1">
-														{complianceSetupStatus.status.scanner_info
-															.ssg_needs_upgrade && (
-															<p className="text-xs text-amber-600 dark:text-amber-400">
-																{complianceSetupStatus.status.scanner_info
-																	.ssg_upgrade_message ||
-																	"SSG upgrade recommended"}
-															</p>
-														)}
-														{(complianceSetupStatus.status.scanner_info
-															.content_mismatch ||
-															complianceSetupStatus.status.scanner_info
-																.mismatch_warning) && (
-															<p className="text-xs text-amber-600 dark:text-amber-400">
-																{complianceSetupStatus.status.scanner_info
-																	.mismatch_warning ||
-																	"Content mismatch with OS"}
-															</p>
-														)}
+												)}
+											</div>
+											<div className="flex flex-wrap items-center justify-end gap-2 ml-auto">
+												<button
+													type="button"
+													onClick={() => {
+														adminHostsAPI
+															.requestComplianceStatus(hostId)
+															.then(() => {
+																refetchComplianceStatus();
+																safeSetTimeout(
+																	() => refetchComplianceStatus(),
+																	2000,
+																);
+																safeSetTimeout(
+																	() => refetchComplianceStatus(),
+																	5000,
+																);
+															})
+															.catch(() => {});
+													}}
+													className="btn-outline inline-flex items-center gap-2 text-sm"
+													title="Ask agent to report current scanner status"
+												>
+													<RefreshCw className="h-4 w-4" />
+													Refresh status
+												</button>
+												{/* "partial" means some scanner failed to install, which is
+												    precisely when this button is needed. Excluding it here left
+												    any host with Docker permanently stuck: OpenSCAP missing plus
+												    Docker Bench ready resolves to "partial", and the only way to
+												    install OpenSCAP was hidden by that same status. */}
+												{canManageCompliance() &&
+													complianceSetupStatus?.status?.status !== "ready" &&
+													wsStatus?.connected &&
+													(!isWindowsHost ||
+														complianceInstallJob?.status === "active" ||
+														complianceInstallJob?.status === "waiting") &&
+													(complianceInstallJob?.status !== "active" &&
+													complianceInstallJob?.status !== "waiting" ? (
+														<button
+															type="button"
+															onClick={() =>
+																installComplianceScannerMutation.mutate()
+															}
+															disabled={
+																installComplianceScannerMutation.isPending
+															}
+															className={`${
+																complianceSetupStatus?.status?.status ===
+																"partial"
+																	? "btn-outline"
+																	: "btn-primary"
+															} inline-flex items-center gap-2 text-sm whitespace-nowrap`}
+														>
+															{installComplianceScannerMutation.isPending
+																? "Starting…"
+																: complianceSetupStatus?.status?.status ===
+																		"partial"
+																	? "Retry install"
+																	: "Install scanner"}
+														</button>
+													) : (
+														<button
+															type="button"
+															onClick={() => {
+																complianceAPI
+																	.cancelInstallScanner(hostId)
+																	.then(() => {
+																		setComplianceInstallJob(null);
+																		refetchComplianceStatus();
+																	})
+																	.catch(() => {});
+															}}
+															className="btn-outline inline-flex items-center gap-2 text-sm"
+														>
+															Cancel
+														</button>
+													))}
+												<Link
+													to={`/compliance/hosts/${hostId}`}
+													className="btn-outline inline-flex items-center gap-2 text-sm"
+												>
+													<ExternalLink className="h-4 w-4" />
+													View Full Details
+												</Link>
+												{canManageCompliance() && (
+													<div className="flex w-full sm:w-auto items-center gap-2 min-w-0">
+														<label
+															htmlFor="compliance-profile-select"
+															className="text-sm text-secondary-500 dark:text-white whitespace-nowrap shrink-0"
+														>
+															Profile:
+														</label>
+														<select
+															id="compliance-profile-select"
+															value={complianceProfileId}
+															onChange={(e) =>
+																setComplianceProfileId(e.target.value)
+															}
+															className="input py-1.5 text-sm min-w-0 w-full sm:w-auto sm:max-w-[20rem] truncate"
+															title={
+																selectedComplianceProfileName ||
+																"Select profile for next scan"
+															}
+														>
+															<option value="all">All Profiles</option>
+															{complianceProfiles.map((p) => (
+																<option
+																	key={p.xccdf_id || p.id}
+																	value={p.xccdf_id || p.id}
+																>
+																	{p.name}
+																	{p.type === "docker-bench"
+																		? " (Docker Bench)"
+																		: ""}
+																</option>
+															))}
+														</select>
+														<button
+															type="button"
+															onClick={runComplianceScan}
+															disabled={scanDisabled}
+															className="btn-primary inline-flex items-center gap-2 text-sm whitespace-nowrap flex-shrink-0"
+															title={scanTitle}
+														>
+															<Play className="h-4 w-4" />
+															{triggerComplianceScanMutation.isPending
+																? "Starting…"
+																: wsStatus?.connected
+																	? "Run scan now"
+																	: "Queue scan for when agent is online"}
+														</button>
 													</div>
 												)}
-												{(complianceSetupStatus?.status?.scanner_info
-													?.docker_bench_available ||
-													complianceSetupStatus?.status?.scanner_info
-														?.oscap_docker_available) && (
-													<p className="text-xs text-secondary-500 dark:text-white mt-2">
-														{[
-															complianceSetupStatus.status.scanner_info
-																.docker_bench_available && "Docker Bench",
-															complianceSetupStatus.status.scanner_info
-																.oscap_docker_available && "oscap-docker",
-														]
-															.filter(Boolean)
-															.join(", ")}{" "}
-														available
-													</p>
-												)}
-											</div>
-											{/* Right: actions */}
-											<div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:gap-2 sm:flex-shrink-0">
-												<div className="flex flex-wrap items-center gap-2">
-													<button
-														type="button"
-														onClick={() => {
-															adminHostsAPI
-																.requestComplianceStatus(hostId)
-																.then(() => {
-																	refetchComplianceStatus();
-																	safeSetTimeout(
-																		() => refetchComplianceStatus(),
-																		2000,
-																	);
-																	safeSetTimeout(
-																		() => refetchComplianceStatus(),
-																		5000,
-																	);
-																})
-																.catch(() => {});
-														}}
-														className="btn-outline inline-flex items-center gap-2 text-sm"
-														title="Ask agent to report current scanner status"
-													>
-														<RefreshCw className="h-4 w-4" />
-														Refresh status
-													</button>
-													{/* "partial" means some scanner failed to install, which is
-													    precisely when this button is needed. Excluding it here left
-													    any host with Docker permanently stuck: OpenSCAP missing plus
-													    Docker Bench ready resolves to "partial", and the only way to
-													    install OpenSCAP was hidden by that same status. */}
-													{complianceSetupStatus?.status?.status !== "ready" &&
-														wsStatus?.connected &&
-														(complianceInstallJob?.status !== "active" &&
-														complianceInstallJob?.status !== "waiting" ? (
-															<button
-																type="button"
-																onClick={() =>
-																	installComplianceScannerMutation.mutate()
-																}
-																disabled={
-																	installComplianceScannerMutation.isPending
-																}
-																className="btn-primary inline-flex items-center gap-2 text-sm"
-															>
-																{installComplianceScannerMutation.isPending
-																	? "Starting…"
-																	: complianceSetupStatus?.status?.status ===
-																			"partial"
-																		? "Retry install"
-																		: "Install scanner"}
-															</button>
-														) : (
-															<button
-																type="button"
-																onClick={() => {
-																	complianceAPI
-																		.cancelInstallScanner(hostId)
-																		.then(() => {
-																			setComplianceInstallJob(null);
-																			refetchComplianceStatus();
-																		})
-																		.catch(() => {});
-																}}
-																className="btn-outline inline-flex items-center gap-2 text-sm"
-															>
-																Cancel
-															</button>
-														))}
-													<Link
-														to={`/compliance/hosts/${hostId}`}
-														className="btn-outline inline-flex items-center gap-2 text-sm"
-													>
-														<ExternalLink className="h-4 w-4" />
-														View Full Details
-													</Link>
-												</div>
-												{/* Profile + Run scan: compact row, fixed-width dropdown */}
-												<div className="flex items-center gap-2 shrink-0">
-													<label
-														htmlFor="compliance-profile-select"
-														className="text-sm text-secondary-500 dark:text-white whitespace-nowrap shrink-0"
-													>
-														Profile:
-													</label>
-													<select
-														id="compliance-profile-select"
-														value={complianceProfileId}
-														onChange={(e) =>
-															setComplianceProfileId(e.target.value)
-														}
-														className="px-2 py-1.5 bg-secondary-700 dark:bg-secondary-800 border border-secondary-600 rounded-lg text-white text-sm min-w-0 max-w-[180px] shrink"
-														title="Select profile for next scan"
-													>
-														<option value="all">All Profiles</option>
-														{(complianceSetupStatus?.status?.scanner_info
-															?.available_profiles?.length > 0
-															? complianceSetupStatus.status.scanner_info
-																	.available_profiles
-															: [
-																	{
-																		id: "level1_server",
-																		name: "CIS Level 1 Server",
-																		type: "openscap",
-																		xccdf_id:
-																			"xccdf_org.ssgproject.content_profile_cis_level1_server",
-																	},
-																	{
-																		id: "level2_server",
-																		name: "CIS Level 2 Server",
-																		type: "openscap",
-																		xccdf_id:
-																			"xccdf_org.ssgproject.content_profile_cis_level2_server",
-																	},
-																	{
-																		id: "docker-bench",
-																		name: "Docker Bench",
-																		type: "docker-bench",
-																		xccdf_id: "docker-bench",
-																	},
-																]
-														).map((p) => (
-															<option
-																key={p.xccdf_id || p.id}
-																value={p.xccdf_id || p.id}
-															>
-																{p.name}
-																{p.type === "docker-bench"
-																	? " (Docker Bench)"
-																	: ""}
-															</option>
-														))}
-													</select>
-													<button
-														type="button"
-														onClick={() => {
-															const profiles =
-																complianceSetupStatus?.status?.scanner_info
-																	?.available_profiles?.length > 0
-																	? complianceSetupStatus.status.scanner_info
-																			.available_profiles
-																	: [
-																			{
-																				id: "level1_server",
-																				xccdf_id:
-																					"xccdf_org.ssgproject.content_profile_cis_level1_server",
-																				type: "openscap",
-																			},
-																			{
-																				id: "level2_server",
-																				xccdf_id:
-																					"xccdf_org.ssgproject.content_profile_cis_level2_server",
-																				type: "openscap",
-																			},
-																			{
-																				id: "docker-bench",
-																				xccdf_id: "docker-bench",
-																				type: "docker-bench",
-																			},
-																		];
-															const profile =
-																profiles.find(
-																	(p) =>
-																		(p.xccdf_id || p.id) ===
-																		complianceProfileId,
-																) ||
-																(complianceProfileId === "all"
-																	? null
-																	: profiles[0]);
-															triggerComplianceScanMutation.mutate({
-																profileType:
-																	complianceProfileId === "all"
-																		? "all"
-																		: (profile?.type ?? "openscap"),
-																profileId:
-																	complianceProfileId === "all"
-																		? null
-																		: complianceProfileId,
-															});
-														}}
-														disabled={
-															!effectiveHostId ||
-															triggerComplianceScanMutation.isPending ||
-															(complianceSetupStatus?.status?.status !==
-																"ready" &&
-																complianceSetupStatus?.status?.status !==
-																	"partial")
-														}
-														className="btn-primary inline-flex items-center gap-2 text-sm"
-														title={
-															complianceSetupStatus?.status?.status !==
-																"ready" &&
-															complianceSetupStatus?.status?.status !==
-																"partial"
-																? "Install scanner first"
-																: wsStatus?.connected
-																	? "Start compliance scan on this host"
-																	: "Queue scan to run when agent is back online (max 1 per host)"
-														}
-													>
-														<Play className="h-4 w-4" />
-														{triggerComplianceScanMutation.isPending
-															? "Starting…"
-															: wsStatus?.connected
-																? "Run scan now"
-																: "Queue scan for when agent is online"}
-													</button>
-												</div>
 											</div>
 										</div>
+										{(() => {
+											const info = complianceSetupStatus?.status?.scanner_info;
+											const hostSSG = info?.ssg_version || "";
+											const serverSSG = serverSSGInfo?.version || "";
+											const usesSSG =
+												!info?.mscp_version &&
+												!!(hostSSG || info?.content_package);
+											const ssgBehind =
+												usesSSG &&
+												complianceSetupStatus?.status?.enabled !== false &&
+												!!info?.openscap_version &&
+												ssgContentBehind(hostSSG, serverSSG);
+											const details = [
+												info?.mscp_version && {
+													label: "mSCP content",
+													value: info.mscp_version,
+												},
+												info?.windows_baseline_os && {
+													label: "Checked as",
+													value: info.windows_baseline_os,
+												},
+												info?.windows_baseline_version && {
+													label: "Baseline rules",
+													value: info.windows_baseline_version,
+												},
+												info?.openscap_version && {
+													label: "OpenSCAP",
+													value: info.openscap_version,
+												},
+												usesSSG && {
+													label: "SSG content on this host",
+													value: info.content_package?.endsWith("(server)")
+														? `${hostSSG} (synced from PatchMon)`
+														: info.content_package || hostSSG,
+												},
+												ssgBehind && {
+													label: "SSG bundled on server",
+													value: serverSSG,
+												},
+												info?.content_file && {
+													label: "Content file in use",
+													value: info.content_file,
+													breakAll: true,
+												},
+											].filter(Boolean);
+											const warnings = [
+												ssgBehind &&
+													`This host has SSG ${hostSSG || "content of unknown version"}; the server bundles ${serverSSG}. The server offers the newer content when the agent reconnects and at its daily SSG check.`,
+												info?.ssg_needs_upgrade &&
+													(info.ssg_upgrade_message ||
+														"SSG upgrade recommended"),
+												!scannerInstalling &&
+													(info?.content_mismatch || info?.mismatch_warning) &&
+													(info.mismatch_warning || "Content mismatch with OS"),
+											].filter(Boolean);
+											return (
+												<>
+													{details.length > 0 ? (
+														<dl className="mt-4 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-x-6 gap-y-3 text-sm">
+															{details.map((d) => (
+																<div key={d.label} className="min-w-0">
+																	<dt className="text-xs font-medium text-secondary-500 dark:text-white">
+																		{d.label}
+																	</dt>
+																	<dd
+																		className={`mt-0.5 font-mono text-secondary-900 dark:text-white ${
+																			d.breakAll ? "break-all" : "break-words"
+																		}`}
+																	>
+																		{d.value}
+																	</dd>
+																</div>
+															))}
+														</dl>
+													) : (
+														!isWindowsHost && (
+															<p className="text-xs text-secondary-500 dark:text-white mt-3">
+																No version or path data yet. Use Refresh status
+																or Install scanner.
+															</p>
+														)
+													)}
+													{warnings.length > 0 && (
+														<div className="mt-4 flex items-start gap-2 rounded-lg border border-warning-300 dark:border-warning-600 bg-warning-50 dark:bg-warning-900/20 p-3">
+															<AlertTriangle className="h-4 w-4 mt-0.5 flex-shrink-0 text-warning-600 dark:text-warning-400" />
+															<div className="space-y-1 text-sm text-warning-800 dark:text-warning-200">
+																{warnings.map((w) => (
+																	<p key={w}>{w}</p>
+																))}
+															</div>
+														</div>
+													)}
+												</>
+											);
+										})()}
+										{(complianceSetupStatus?.status?.scanner_info
+											?.docker_bench_available ||
+											complianceSetupStatus?.status?.scanner_info
+												?.oscap_docker_available) && (
+											<p className="text-xs text-secondary-500 dark:text-white mt-2">
+												{[
+													complianceSetupStatus.status.scanner_info
+														.docker_bench_available && "Docker Bench",
+													complianceSetupStatus.status.scanner_info
+														.oscap_docker_available && "oscap-docker",
+												]
+													.filter(Boolean)
+													.join(", ")}{" "}
+												available
+											</p>
+										)}
 										{complianceScanFeedback && (
 											<div
 												className={`mt-3 px-3 py-2 rounded-lg text-sm ${
@@ -5490,8 +4203,8 @@ const HostDetail = () => {
 								{!integrationsData?.data?.integrations?.compliance && (
 									<div className="card p-4">
 										<p className="text-sm text-secondary-500 dark:text-white mb-2">
-											Compliance is not enabled for this host. Enable it in the
-											Integrations tab.
+											Compliance is not enabled for this host. Turn it on in the
+											host's policy in Policies.
 										</p>
 										{installedComplianceTools.length > 0 && (
 											<div className="mb-3 flex items-start gap-2 rounded-lg border border-warning-300 dark:border-warning-600 bg-warning-50 dark:bg-warning-900/20 p-3">
@@ -5513,142 +4226,6 @@ const HostDetail = () => {
 										</Link>
 									</div>
 								)}
-							</div>
-						)}
-
-						{/* Reporting */}
-						{activeTab === "reporting" && (
-							<div className="space-y-4">
-								<div className="bg-secondary-50 dark:bg-secondary-700 rounded-lg p-4 border border-secondary-200 dark:border-secondary-600">
-									<div className="flex items-center gap-3 mb-3">
-										<AlertTriangle className="h-5 w-5 text-primary-600 dark:text-primary-400" />
-										<h4 className="text-sm font-medium text-secondary-900 dark:text-white">
-											Host Agent Down Alerts
-										</h4>
-									</div>
-									<p className="text-xs text-secondary-600 dark:text-white mb-4">
-										Control whether this host triggers alert entries when it
-										goes offline. When disabled, no alerts will be created for
-										this host even if the global setting is enabled.
-									</p>
-
-									{/* Settings and Buttons - Side by Side */}
-									<div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
-										{/* Current Setting */}
-										<div>
-											<label className="text-xs font-medium text-secondary-500 dark:text-white mb-2 block">
-												Current Setting
-											</label>
-											<div className="text-sm text-secondary-900 dark:text-white">
-												{host?.host_down_alerts_enabled === null ? (
-													<span className="inline-flex items-center px-2 py-1 rounded bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200">
-														Inherit from global settings
-													</span>
-												) : host?.host_down_alerts_enabled === true ? (
-													<span className="inline-flex items-center px-2 py-1 rounded bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200">
-														Enabled
-													</span>
-												) : (
-													<span className="inline-flex items-center px-2 py-1 rounded bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-200">
-														Disabled
-													</span>
-												)}
-											</div>
-										</div>
-
-										{/* Global Setting Reference */}
-										{hostDownAlertConfig && (
-											<div>
-												<label className="text-xs font-medium text-secondary-500 dark:text-white mb-2 block">
-													Global Setting
-												</label>
-												<div className="text-sm text-secondary-600 dark:text-white">
-													{settings?.alerts_enabled === false ? (
-														<span className="inline-flex items-center px-2 py-1 rounded bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-200">
-															Disabled (Master Switch Off)
-														</span>
-													) : hostDownAlertConfig.is_enabled ? (
-														<span className="inline-flex items-center px-2 py-1 rounded bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200">
-															Enabled
-														</span>
-													) : (
-														<span className="inline-flex items-center px-2 py-1 rounded bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-200">
-															Disabled
-														</span>
-													)}
-													{host?.host_down_alerts_enabled === null &&
-														settings?.alerts_enabled !== false && (
-															<span className="ml-2 text-xs text-secondary-500 dark:text-white">
-																(currently inherited)
-															</span>
-														)}
-												</div>
-											</div>
-										)}
-									</div>
-
-									{/* Action Buttons */}
-									<div className="flex flex-wrap gap-2">
-										<button
-											type="button"
-											onClick={() => toggleHostDownAlertsMutation.mutate(null)}
-											disabled={
-												toggleHostDownAlertsMutation.isPending ||
-												host?.host_down_alerts_enabled === null
-											}
-											className={`px-3 py-1.5 text-sm font-medium rounded transition-colors ${
-												host?.host_down_alerts_enabled === null
-													? "bg-primary-600 text-white"
-													: "bg-secondary-200 dark:bg-secondary-600 text-secondary-700 dark:text-white hover:bg-secondary-300 dark:hover:bg-secondary-500"
-											} disabled:opacity-50 disabled:cursor-not-allowed`}
-										>
-											Inherit
-										</button>
-										<button
-											type="button"
-											onClick={() => toggleHostDownAlertsMutation.mutate(true)}
-											disabled={
-												toggleHostDownAlertsMutation.isPending ||
-												host?.host_down_alerts_enabled === true
-											}
-											className={`px-3 py-1.5 text-sm font-medium rounded transition-colors ${
-												host?.host_down_alerts_enabled === true
-													? "bg-green-600 text-white"
-													: "bg-secondary-200 dark:bg-secondary-600 text-secondary-700 dark:text-white hover:bg-secondary-300 dark:hover:bg-secondary-500"
-											} disabled:opacity-50 disabled:cursor-not-allowed`}
-										>
-											Enable
-										</button>
-										<button
-											type="button"
-											onClick={() => toggleHostDownAlertsMutation.mutate(false)}
-											disabled={
-												toggleHostDownAlertsMutation.isPending ||
-												host?.host_down_alerts_enabled === false
-											}
-											className={`px-3 py-1.5 text-sm font-medium rounded transition-colors ${
-												host?.host_down_alerts_enabled === false
-													? "bg-red-600 text-white"
-													: "bg-secondary-200 dark:bg-secondary-600 text-secondary-700 dark:text-white hover:bg-secondary-300 dark:hover:bg-secondary-500"
-											} disabled:opacity-50 disabled:cursor-not-allowed`}
-										>
-											Disable
-										</button>
-									</div>
-
-									{/* Success/Error Message */}
-									{updateMessage.text && (
-										<div
-											className={`mt-3 text-sm ${
-												updateMessage.text.includes("successfully")
-													? "text-green-600 dark:text-green-400"
-													: "text-red-600 dark:text-red-400"
-											}`}
-										>
-											{updateMessage.text}
-										</div>
-									)}
-								</div>
 							</div>
 						)}
 					</div>
@@ -5696,153 +4273,52 @@ const HostDetail = () => {
 				/>
 			)}
 
-			{/* Apply Pending Config Modal */}
-			{showApplyConfigModal && integrationsData?.pending_config_exists && (
-				<ModalPortal>
-					<div className="fixed inset-0 bg-black/50 flex items-center justify-center z-[120]">
-						<div className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-md w-full mx-4 overflow-hidden">
-							<div className="p-6">
-								<div className="flex items-start gap-4">
-									<div className="flex-shrink-0 w-10 h-10 rounded-full bg-warning-100 dark:bg-warning-900/30 flex items-center justify-center">
-										<Send className="h-5 w-5 text-warning-600 dark:text-warning-400" />
-									</div>
-									<div className="flex-1 min-w-0">
-										<h3 className="text-lg font-semibold text-secondary-900 dark:text-white">
-											Apply Pending Configuration
-										</h3>
-										<p className="mt-2 text-sm text-secondary-600 dark:text-white">
-											The following changes will be applied to the agent on{" "}
-											<strong>{host?.friendly_name || host?.hostname}</strong>:
-										</p>
-										<ul className="mt-3 space-y-1.5 text-sm text-secondary-700 dark:text-secondary-300">
-											{(() => {
-												const pending = integrationsData?.pending_config || {};
-												const hasComplianceMode = "compliance_mode" in pending;
-												// Order: Docker, Compliance, Compliance mode, OpenSCAP, Docker Bench
-												const order = [
-													"docker_enabled",
-													"compliance_enabled",
-													"compliance_mode",
-													"compliance_on_demand_only",
-													"compliance_openscap_enabled",
-													"compliance_docker_bench_enabled",
-												];
-												const entries = order
-													.filter((key) => {
-														if (!(key in pending)) return false;
-														// Skip redundant: compliance_enabled/compliance_on_demand_only when compliance_mode present
-														if (
-															hasComplianceMode &&
-															(key === "compliance_enabled" ||
-																key === "compliance_on_demand_only")
-														)
-															return false;
-														return true;
-													})
-													.map((key) => {
-														const val = pending[key];
-														const label =
-															key === "docker_enabled"
-																? "Docker monitoring"
-																: key === "compliance_enabled"
-																	? "Compliance scanning"
-																	: key === "compliance_mode"
-																		? "Compliance mode"
-																		: key === "compliance_on_demand_only"
-																			? "Compliance schedule"
-																			: key === "compliance_openscap_enabled"
-																				? "OpenSCAP"
-																				: key ===
-																						"compliance_docker_bench_enabled"
-																					? "Docker Bench"
-																					: key;
-														let displayVal;
-														if (key === "compliance_mode") {
-															displayVal =
-																val === "disabled"
-																	? "Disabled"
-																	: val === "on-demand"
-																		? "On-demand"
-																		: val === "enabled"
-																			? "Scheduled"
-																			: String(val);
-														} else if (key === "compliance_on_demand_only") {
-															displayVal = val ? "On-demand only" : "Scheduled";
-														} else if (typeof val === "boolean") {
-															displayVal = val ? "Enabled" : "Disabled";
-														} else {
-															displayVal = String(val);
-														}
-														return { key, label, displayVal };
-													});
-												return entries.map(({ key, label, displayVal }) => (
-													<li key={key} className="flex items-center gap-2">
-														<CheckCircle className="h-4 w-4 text-warning-500 flex-shrink-0" />
-														<span>
-															{label}: <strong>{displayVal}</strong>
-														</span>
-													</li>
-												));
-											})()}
-										</ul>
-										<p className="mt-4 text-sm text-secondary-600 dark:text-white border-t border-secondary-200 dark:border-secondary-600 pt-4">
-											When applied, the agent&apos;s <strong>config.yml</strong>{" "}
-											will be updated and the{" "}
-											<strong>service will restart</strong> on the host.
-										</p>
-									</div>
-								</div>
-							</div>
-							<div className="bg-secondary-50 dark:bg-secondary-700/50 px-6 py-4 flex flex-col sm:flex-row gap-3 sm:justify-end">
-								<button
-									type="button"
-									onClick={() => setShowApplyConfigModal(false)}
-									className="px-4 py-2 text-sm font-medium text-secondary-700 dark:text-secondary-200 bg-white dark:bg-secondary-600 border border-secondary-300 dark:border-secondary-500 rounded-md hover:bg-secondary-50 dark:hover:bg-secondary-500 transition-colors"
-								>
-									Cancel
-								</button>
-								<button
-									type="button"
-									onClick={() => {
-										applyPendingConfigMutation.mutate(undefined, {
-											onSuccess: () => setShowApplyConfigModal(false),
-										});
-									}}
-									disabled={
-										applyPendingConfigMutation.isPending || !wsStatus?.connected
-									}
-									className="px-4 py-2 text-sm font-medium text-white bg-warning-600 hover:bg-warning-700 rounded-md transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
-								>
-									{applyPendingConfigMutation.isPending ? (
-										<>
-											<Loader2 className="h-4 w-4 animate-spin" />
-											Applying...
-										</>
-									) : (
-										<>
-											<Send className="h-4 w-4" />
-											Apply
-										</>
-									)}
-								</button>
-							</div>
-						</div>
-					</div>
-				</ModalPortal>
-			)}
+			<RebootHostsModal
+				isOpen={showRebootModal}
+				onClose={() => setShowRebootModal(false)}
+				hosts={[rebootHostRecord({ ...host, id: hostId })]}
+				canReboot={canReboot}
+				connected={wsStatus ? Boolean(wsStatus.connected) : undefined}
+			/>
+
+			<ApplyPendingModal
+				isOpen={
+					showApplyConfigModal && !!integrationsData?.pending_config_exists
+				}
+				onClose={() => setShowApplyConfigModal(false)}
+				hostName={host?.friendly_name || host?.hostname}
+				pendingConfig={integrationsData?.pending_config}
+				connected={Boolean(wsStatus?.connected)}
+				queued={applyState.queued}
+				isApplying={applyPendingConfigMutation.isPending}
+				onApply={() =>
+					applyPendingConfigMutation.mutate(undefined, {
+						onSuccess: () => setShowApplyConfigModal(false),
+					})
+				}
+			/>
 
 			{/* Auto-Update Confirmation Dialog */}
 			{autoUpdateDialog && (
 				<ModalPortal>
 					<div className="fixed inset-0 bg-black/50 flex items-center justify-center z-[120]">
-						<div className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-md w-full mx-4 overflow-hidden">
+						<div
+							ref={autoUpdateDialogRef}
+							role="dialog"
+							aria-modal="true"
+							aria-labelledby="host-auto-update-dialog-title"
+							className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-md w-full mx-4 overflow-hidden"
+						>
 							<div className="p-6">
 								<div className="flex items-start gap-4">
 									<div className="flex-shrink-0 w-10 h-10 rounded-full bg-amber-100 dark:bg-amber-900/30 flex items-center justify-center">
 										<AlertTriangle className="h-5 w-5 text-amber-600 dark:text-amber-400" />
 									</div>
 									<div className="flex-1">
-										<h3 className="text-lg font-semibold text-secondary-900 dark:text-white">
+										<h3
+											id="host-auto-update-dialog-title"
+											className="text-lg font-semibold text-secondary-900 dark:text-white"
+										>
 											Global Auto-Updates Disabled
 										</h3>
 										<p className="mt-2 text-sm text-secondary-600 dark:text-white">
@@ -5861,14 +4337,14 @@ const HostDetail = () => {
 								<button
 									type="button"
 									onClick={() => setAutoUpdateDialog(false)}
-									className="px-4 py-2 text-sm font-medium text-secondary-700 dark:text-secondary-200 bg-white dark:bg-secondary-600 border border-secondary-300 dark:border-secondary-500 rounded-md hover:bg-secondary-50 dark:hover:bg-secondary-500 transition-colors"
+									className="btn-outline"
 								>
 									Cancel
 								</button>
 								<button
 									type="button"
 									onClick={handleEnableHostOnly}
-									className="px-4 py-2 text-sm font-medium text-secondary-700 dark:text-secondary-200 bg-white dark:bg-secondary-600 border border-secondary-300 dark:border-secondary-500 rounded-md hover:bg-secondary-50 dark:hover:bg-secondary-500 transition-colors"
+									className="btn-outline"
 								>
 									Enable Host Only
 								</button>
@@ -5876,7 +4352,7 @@ const HostDetail = () => {
 									type="button"
 									onClick={handleEnableBoth}
 									disabled={enableGlobalAutoUpdateMutation.isPending}
-									className="px-4 py-2 text-sm font-medium text-white bg-primary-600 rounded-md hover:bg-primary-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+									className="btn-primary disabled:opacity-50 disabled:cursor-not-allowed"
 								>
 									{enableGlobalAutoUpdateMutation.isPending
 										? "Enabling..."

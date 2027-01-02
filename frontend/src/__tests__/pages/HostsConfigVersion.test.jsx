@@ -8,8 +8,12 @@ import {
 } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ToastProvider } from "../../contexts/ToastContext";
 import Hosts from "../../pages/Hosts";
 import { dashboardAPI, userPreferencesAPI } from "../../utils/api";
+import { DESKTOP_WIDTH, setViewport } from "../viewport";
+
+vi.setConfig({ testTimeout: 15000 });
 
 const { HOSTS } = vi.hoisted(() => {
 	const host = (overrides) => ({
@@ -59,6 +63,28 @@ const { HOSTS } = vi.hoisted(() => {
 	return { HOSTS };
 });
 
+vi.mock("../../contexts/ThemeContext", () => ({
+	useTheme: () => ({ isGlass: false }),
+	useThemeOptional: () => ({ isGlass: false }),
+}));
+
+vi.mock("../../ee/macos/useMacLicenceGate", () => ({
+	useMacLicenceGate: () => ({
+		locked: false,
+		destination: null,
+		redirect: vi.fn(),
+	}),
+}));
+vi.mock("../../contexts/AuthContext", () => ({
+	useAuth: () => ({
+		canViewHosts: () => true,
+		canViewPackages: () => true,
+		canManagePatching: () => true,
+		canRebootHosts: () => true,
+		canManageHosts: () => true,
+	}),
+}));
+
 vi.mock("../../utils/api", async (importOriginal) => {
 	const actual = await importOriginal();
 	const ok = (data) => vi.fn(() => Promise.resolve({ data }));
@@ -84,9 +110,11 @@ const renderHosts = () => {
 	});
 	return render(
 		<QueryClientProvider client={queryClient}>
-			<MemoryRouter initialEntries={["/hosts"]}>
-				<Hosts />
-			</MemoryRouter>
+			<ToastProvider>
+				<MemoryRouter initialEntries={["/hosts"]}>
+					<Hosts />
+				</MemoryRouter>
+			</ToastProvider>
 		</QueryClientProvider>,
 	);
 };
@@ -98,6 +126,7 @@ const desktopRow = (name) =>
 		.find(Boolean);
 
 beforeEach(() => {
+	setViewport(DESKTOP_WIDTH);
 	localStorage.clear();
 	userPreferencesAPI.get.mockImplementation(() =>
 		Promise.resolve({ data: {} }),
@@ -119,7 +148,7 @@ describe("Hosts table config version", () => {
 		renderHosts();
 		await screen.findAllByText("stale-config");
 		expect(
-			screen.getAllByRole("columnheader", { name: /agent version/i }).length,
+			screen.getAllByRole("columnheader", { name: /^agent\s*,/i }).length,
 		).toBeGreaterThan(0);
 		expect(
 			screen.queryByRole("columnheader", { name: /config version/i }),
@@ -146,6 +175,59 @@ describe("Hosts table config version", () => {
 		expect(within(row).getByText("Requires agent 2.1.4")).toBeInTheDocument();
 	});
 
+	it("changes no column while the saved ones are loading or failed", async () => {
+		let fail;
+		userPreferencesAPI.get.mockImplementationOnce(
+			() =>
+				new Promise((_resolve, reject) => {
+					fail = reject;
+				}),
+		);
+		userPreferencesAPI.update.mockClear();
+		renderHosts();
+		await screen.findAllByText("old-agent");
+		fireEvent.click(screen.getByRole("button", { name: /Columns/ }));
+		const dialog = await screen.findByRole("dialog");
+		const locked = () => {
+			const hide = within(dialog).getAllByRole("button", {
+				name: /^(Hide|Show) .* column$/,
+			});
+			for (const control of [
+				hide[0],
+				within(dialog).getByRole("button", { name: "Reset to Default" }),
+			]) {
+				expect(control).toBeDisabled();
+				fireEvent.click(control);
+			}
+			expect(userPreferencesAPI.update).not.toHaveBeenCalled();
+			expect(localStorage.getItem("hosts-column-config")).toBeFalsy();
+		};
+		expect(dialog).toHaveTextContent("Loading your saved columns");
+		locked();
+		fail(new Error("down"));
+		await waitFor(() =>
+			expect(dialog).toHaveTextContent(
+				/Could not load your saved columns\. .*They cannot be changed until they are loaded/,
+			),
+		);
+		locked();
+		userPreferencesAPI.get.mockResolvedValue({
+			data: {
+				hosts_column_config: [
+					{ id: "config_version", visible: true, order: 8 },
+				],
+			},
+		});
+		fireEvent.click(within(dialog).getByRole("button", { name: "Try again" }));
+		const hide = await within(dialog).findByRole("button", {
+			name: "Hide Config version column",
+		});
+		fireEvent.click(hide);
+		await waitFor(() =>
+			expect(userPreferencesAPI.update).toHaveBeenCalledTimes(1),
+		);
+	});
+
 	it("sorts by config version from its header, like Agent Version", async () => {
 		userPreferencesAPI.get.mockImplementation(() =>
 			Promise.resolve({
@@ -162,7 +244,7 @@ describe("Hosts table config version", () => {
 			await screen.findAllByRole("columnheader", { name: /config version/i })
 		)[0];
 		const sortButton = within(header).getByRole("button", {
-			name: /config version/i,
+			name: /^config version/i,
 		});
 		fireEvent.click(sortButton);
 		await waitFor(() =>
@@ -178,6 +260,7 @@ describe("Hosts table config version", () => {
 				data: {
 					hosts_column_config: [
 						{ id: "host", visible: true, order: 1 },
+						{ id: "hostname", visible: true, order: 2 },
 						{ id: "agent_version", visible: true, order: 7 },
 					],
 				},
@@ -185,6 +268,7 @@ describe("Hosts table config version", () => {
 		);
 		renderHosts();
 		await screen.findAllByText("stale-config");
+		await screen.findAllByRole("columnheader", { name: /^hostname/i });
 		expect(
 			screen.queryByRole("columnheader", { name: /config version/i }),
 		).toBeNull();

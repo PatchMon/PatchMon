@@ -67,7 +67,12 @@ type ComplianceScannerInfo struct {
 	OpenSCAPVersion      string   `json:"openscap_version,omitempty"`
 	DockerBenchAvailable bool     `json:"docker_bench_available"`
 	OscapDockerAvailable bool     `json:"oscap_docker_available"`
+	MSCPAvailable        bool     `json:"mscp_available,omitempty"`
+	MSCPVersion          string   `json:"mscp_version,omitempty"`
 	AvailableProfiles    []string `json:"available_profiles,omitempty"`
+
+	WindowsBaselineAvailable bool   `json:"windows_baseline_available,omitempty"`
+	WindowsBaselineVersion   string `json:"windows_baseline_version,omitempty"`
 }
 
 // CompliancePayload represents the payload sent to the compliance endpoint

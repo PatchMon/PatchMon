@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,15 +23,19 @@ import (
 const (
 	complianceInstallJobPrefix    = "compliance_install_job:"
 	complianceInstallCancelPrefix = "compliance_install_cancel:"
-	complianceInstallTimeout      = 5 * time.Minute
-	compliancePollInterval        = 2 * time.Second
 	complianceScanRetryDelay      = 1 * time.Minute
 	complianceInstallRetryDelay   = 30 * time.Second
+	// InstallReportWindow is how long an agent has to report the end of an install it was sent.
+	InstallReportWindow = 20 * time.Minute
+	// InstallNotReported is the outcome of an install whose agent let InstallReportWindow pass.
+	InstallNotReported = "The agent did not report the install finishing. Check the agent log, then click Install Scanner to try again."
 	// maxScanRequeueAttempts limits how many times a run_scan job will be
 	// re-queued when the agent is offline, preventing infinite loops for
 	// decommissioned or permanently unreachable agents.
 	maxScanRequeueAttempts = 30 // ~30 minutes at 1-minute intervals
 )
+
+var errWindowsScannerNotReported = errors.New("this host has not reported its Windows scanner yet. If its agent is older than this server, update the agent, then try again")
 
 type complianceScannerStatusPayload struct {
 	Components  map[string]string `json:"components"`
@@ -41,14 +46,16 @@ type complianceScannerStatusPayload struct {
 }
 
 // ValidateComplianceScanReadiness checks scanner state the agent has already reported.
-// Unknown or absent scanner status is allowed so older agents are not blocked.
-func ValidateComplianceScanReadiness(scannerStatus []byte, profileType string, profileID *string, openscapEnabled, dockerBenchEnabled bool) error {
-	requested := requestedComplianceScanners(profileType, profileID)
+// Unknown or absent scanner status is allowed so older agents are not blocked, except for the Windows
+// scanner: an agent that does not report it does not have it.
+// benchmark is the host's scanner type from store.OSBenchmark; openscapEnabled is its toggle.
+func ValidateComplianceScanReadiness(scannerStatus []byte, profileType string, profileID *string, openscapEnabled, dockerBenchEnabled bool, benchmark string) error {
+	requested := requestedComplianceScanners(profileType, profileID, benchmark)
 	if len(requested) == 0 {
 		if openscapEnabled {
-			requested = append(requested, "openscap")
+			requested = append(requested, benchmark)
 		}
-		if dockerBenchEnabled {
+		if dockerBenchEnabled && benchmark != store.BenchmarkMSCP {
 			requested = append(requested, "docker-bench")
 		}
 		if len(requested) == 0 {
@@ -58,11 +65,14 @@ func ValidateComplianceScanReadiness(scannerStatus []byte, profileType string, p
 
 	for _, scanner := range requested {
 		switch scanner {
-		case "openscap":
+		case store.BenchmarkOpenSCAP, store.BenchmarkMSCP, store.BenchmarkWindows:
 			if !openscapEnabled {
-				return fmt.Errorf("OpenSCAP scanner is disabled for this host")
+				return fmt.Errorf("%s scanner is disabled for this host", scannerDisplayName(scanner))
 			}
 		case "docker-bench":
+			if benchmark == store.BenchmarkMSCP {
+				return fmt.Errorf("docker-bench scanner is not supported on macOS")
+			}
 			if !dockerBenchEnabled {
 				return fmt.Errorf("docker-bench scanner is disabled for this host")
 			}
@@ -70,6 +80,9 @@ func ValidateComplianceScanReadiness(scannerStatus []byte, profileType string, p
 	}
 
 	status, ok := parseComplianceScannerStatus(scannerStatus)
+	if slices.Contains(requested, store.BenchmarkWindows) && status.Components[store.BenchmarkWindows] == "" {
+		return errWindowsScannerNotReported
+	}
 	if !ok {
 		return nil
 	}
@@ -81,20 +94,18 @@ func ValidateComplianceScanReadiness(scannerStatus []byte, profileType string, p
 	return nil
 }
 
-func requestedComplianceScanners(profileType string, profileID *string) []string {
+func requestedComplianceScanners(profileType string, profileID *string, benchmark string) []string {
 	if profileID != nil && strings.TrimSpace(*profileID) == "docker-bench" {
 		return []string{"docker-bench"}
 	}
 
 	switch strings.TrimSpace(profileType) {
-	case "openscap":
-		return []string{"openscap"}
 	case "docker-bench":
 		return []string{"docker-bench"}
 	case "", "all":
 		return nil
 	default:
-		return []string{"openscap"}
+		return []string{benchmark}
 	}
 }
 
@@ -133,12 +144,37 @@ func blockedScannerStatus(status complianceScannerStatusPayload, scanner string)
 	return "", false
 }
 
+// effectiveScanType resolves the requested type for a host whose own scanner is benchmark. It
+// reports false when nothing that was asked for is enabled.
+func effectiveScanType(requested, benchmark string, osEnabled, dockerBenchEnabled bool) (string, bool) {
+	all := requested == "" || requested == "all"
+	switch {
+	case requested == "docker-bench":
+		return requested, true
+	case benchmark == store.BenchmarkMSCP:
+		return benchmark, osEnabled
+	case !all && benchmark == store.BenchmarkWindows:
+		return benchmark, true
+	case !all:
+		return requested, true
+	case osEnabled && dockerBenchEnabled:
+		return "all", true
+	case dockerBenchEnabled:
+		return "docker-bench", true
+	}
+	return benchmark, osEnabled
+}
+
 func scannerDisplayName(scanner string) string {
 	switch scanner {
 	case "openscap":
 		return "OpenSCAP"
 	case "docker-bench":
 		return "Docker Bench"
+	case "mscp":
+		return "mSCP (macOS)"
+	case store.BenchmarkWindows:
+		return "Windows Server baseline"
 	default:
 		return scanner
 	}
@@ -182,6 +218,43 @@ func (h *RunScanHandler) ProcessTask(ctx context.Context, t *asynq.Task) error {
 	if d != nil {
 		ctx = hostctx.WithDB(ctx, d)
 	}
+	// Not deferred: a panic leaves the task to be retried, so its queued record must stay.
+	err = h.runScan(ctx, p, d)
+	if d != nil && !errors.Is(err, ErrRetryLater) {
+		_ = d.Queries.DeleteComplianceQueuedScan(ctx, p.HostID)
+	}
+	return err
+}
+
+// recordScan records the scan as running, once for each scanner that the agent runs for it.
+func (h *RunScanHandler) recordScan(ctx context.Context, p RunScanPayload, profileType, benchmark string) ([]string, error) {
+	type profile struct{ name, scanner string }
+	var profiles []profile
+	all := profileType == "all"
+	if profileType == store.BenchmarkOpenSCAP || (all && benchmark == store.BenchmarkOpenSCAP) {
+		profiles = append(profiles, profile{"OpenSCAP Scan", store.BenchmarkOpenSCAP})
+	}
+	if profileType == store.BenchmarkMSCP {
+		profiles = append(profiles, profile{"mSCP Scan", store.BenchmarkMSCP})
+	}
+	if profileType == store.BenchmarkWindows || (all && benchmark == store.BenchmarkWindows) {
+		profiles = append(profiles, profile{store.WindowsRunningProfileName, store.BenchmarkWindows})
+	}
+	if all || profileType == "docker-bench" {
+		profiles = append(profiles, profile{"Docker Bench Security", "docker-bench"})
+	}
+	ids := make([]string, 0, len(profiles))
+	for _, pr := range profiles {
+		prof, err := h.compliance.GetOrCreateProfile(ctx, pr.name, pr.scanner)
+		if err != nil {
+			return nil, fmt.Errorf("profile %q: %w", pr.name, err)
+		}
+		ids = append(ids, prof.ID)
+	}
+	return h.compliance.RecordRunningScans(ctx, p.HostID, ids, p.APICredentialID, p.APICredentialName)
+}
+
+func (h *RunScanHandler) runScan(ctx context.Context, p RunScanPayload, d *database.DB) error {
 	taskID, _ := asynq.GetTaskID(ctx)
 	retryCount, _ := asynq.GetRetryCount(ctx)
 	attempt := int32(retryCount + 1)
@@ -205,9 +278,15 @@ func (h *RunScanHandler) ProcessTask(ctx context.Context, t *asynq.Task) error {
 		})
 	}
 
-	if !h.registry.IsConnected(p.ApiID) {
+	if d != nil {
+		if err := d.Queries.DeleteRunningComplianceScansOfHost(ctx, p.HostID); err != nil {
+			h.log.Warn("run_scan: could not remove the records of an earlier attempt", "host_id", p.HostID, "error", err)
+		}
+	}
+
+	if !agentInTaskScope(h.registry, p.ApiID, p.Host) {
 		if h.integrationStatus != nil && h.integrationStatus.IsComplianceScanCancelled(ctx, p.HostID) {
-			h.log.Info("run_scan: cancelled, not re-queuing", "api_id", p.ApiID, "host_id", p.HostID)
+			h.log.Info("run_scan: cancelled, not re-queuing", "host_id", p.HostID)
 			if taskID != "" && d != nil {
 				_ = d.Queries.UpdateJobHistoryCompleted(ctx, taskID)
 			}
@@ -215,7 +294,7 @@ func (h *RunScanHandler) ProcessTask(ctx context.Context, t *asynq.Task) error {
 		}
 		if scanRetriesExhausted(ctx) {
 			h.log.Warn("run_scan: agent offline, max re-queue attempts reached - giving up",
-				"api_id", p.ApiID, "host_id", p.HostID)
+				"host_id", p.HostID)
 			if taskID != "" && d != nil {
 				msg := "Agent remained offline after maximum retry attempts"
 				_ = d.Queries.UpdateJobHistoryFailed(ctx, db.UpdateJobHistoryFailedParams{
@@ -224,7 +303,7 @@ func (h *RunScanHandler) ProcessTask(ctx context.Context, t *asynq.Task) error {
 			}
 			return nil
 		}
-		h.log.Info("run_scan: agent offline, will retry", "api_id", p.ApiID)
+		h.log.Info("run_scan: agent offline, will retry", "host_id", p.HostID)
 		if taskID != "" && d != nil {
 			_ = d.Queries.UpdateJobHistoryDelayed(ctx, taskID)
 		}
@@ -233,31 +312,28 @@ func (h *RunScanHandler) ProcessTask(ctx context.Context, t *asynq.Task) error {
 
 	openscapEnabled := true
 	dockerBenchEnabled := false
+	benchmark := store.BenchmarkOpenSCAP
 	host, err := d.Queries.GetHostByID(ctx, p.HostID)
 	if err == nil {
 		openscapEnabled = host.ComplianceOpenscapEnabled
 		dockerBenchEnabled = host.ComplianceDockerBenchEnabled
+		benchmark = store.OSBenchmark(host.PackageManager, host.OsType)
 	}
 
-	effectiveProfileType := p.ProfileType
-	if effectiveProfileType == "" || effectiveProfileType == "all" {
-		if openscapEnabled && !dockerBenchEnabled {
-			effectiveProfileType = "openscap"
-		} else if !openscapEnabled && dockerBenchEnabled {
-			effectiveProfileType = "docker-bench"
-		} else if !openscapEnabled && !dockerBenchEnabled {
-			h.log.Warn("run_scan: both scanners disabled, skipping", "host_id", p.HostID)
-			if taskID != "" && d != nil {
-				_ = d.Queries.UpdateJobHistoryCompleted(ctx, taskID)
-			}
-			return nil
-		} else {
-			effectiveProfileType = "all"
+	effectiveProfileType, enabled := effectiveScanType(p.ProfileType, benchmark, openscapEnabled, dockerBenchEnabled)
+	if !enabled {
+		h.log.Warn("run_scan: no enabled scanner, skipping", "host_id", p.HostID, "scanner", benchmark)
+		if taskID != "" && d != nil {
+			_ = d.Queries.UpdateJobHistoryCompleted(ctx, taskID)
 		}
+		return nil
+	}
+	if benchmark == store.BenchmarkMSCP {
+		dockerBenchEnabled = false
 	}
 
 	if err == nil {
-		if readinessErr := ValidateComplianceScanReadiness(host.ComplianceScannerStatus, effectiveProfileType, p.ProfileID, openscapEnabled, dockerBenchEnabled); readinessErr != nil {
+		if readinessErr := ValidateComplianceScanReadiness(host.ComplianceScannerStatus, effectiveProfileType, p.ProfileID, openscapEnabled, dockerBenchEnabled, benchmark); readinessErr != nil {
 			h.log.Warn("run_scan: scanner not ready", "host_id", p.HostID, "error", readinessErr)
 			if taskID != "" && d != nil {
 				msg := readinessErr.Error()
@@ -285,73 +361,67 @@ func (h *RunScanHandler) ProcessTask(ctx context.Context, t *asynq.Task) error {
 	if profileID != "" {
 		msg["profile_id"] = profileID
 	}
-	if err := h.registry.SendJSON(p.ApiID, msg); err != nil {
-		if h.integrationStatus != nil && h.integrationStatus.IsComplianceScanCancelled(ctx, p.HostID) {
-			h.log.Info("run_scan: cancelled after write failed", "api_id", p.ApiID, "host_id", p.HostID)
-			if taskID != "" && d != nil {
+	cancelled := func() bool {
+		return h.integrationStatus != nil && h.integrationStatus.IsComplianceScanCancelled(ctx, p.HostID)
+	}
+	retryOrGiveUp := func(what, giveUp string, err error) error {
+		if cancelled() {
+			h.log.Info("run_scan: cancelled, not re-queuing", "host_id", p.HostID)
+			if taskID != "" {
 				_ = d.Queries.UpdateJobHistoryCompleted(ctx, taskID)
 			}
 			return nil
 		}
-		h.log.Warn("run_scan: write failed", "api_id", p.ApiID, "error", err)
+		h.log.Warn("run_scan: attempt failed", "host_id", p.HostID, "step", what, "error", err)
 		if scanRetriesExhausted(ctx) {
-			h.log.Warn("run_scan: write failed, max re-queue attempts reached - giving up",
-				"api_id", p.ApiID, "host_id", p.HostID)
-			if taskID != "" && d != nil {
-				msg := "Failed to communicate with agent after maximum retry attempts"
-				_ = d.Queries.UpdateJobHistoryFailed(ctx, db.UpdateJobHistoryFailedParams{
-					JobID: taskID, ErrorMessage: &msg,
-				})
+			h.log.Warn("run_scan: max re-queue attempts reached - giving up", "host_id", p.HostID)
+			if taskID != "" {
+				_ = d.Queries.UpdateJobHistoryFailed(ctx, db.UpdateJobHistoryFailedParams{JobID: taskID, ErrorMessage: &giveUp})
 			}
 			return nil
 		}
-		if taskID != "" && d != nil {
+		if taskID != "" {
 			_ = d.Queries.UpdateJobHistoryDelayed(ctx, taskID)
 		}
-		return fmt.Errorf("send to agent: %w", ErrRetryLater)
+		return fmt.Errorf("%s: %w", what, ErrRetryLater)
 	}
 
-	if h.integrationStatus != nil && h.integrationStatus.IsComplianceScanCancelled(ctx, p.HostID) {
-		h.log.Info("run_scan: cancelled after dispatch, recalling scan", "api_id", p.ApiID, "host_id", p.HostID)
-		_ = h.registry.SendJSON(p.ApiID, map[string]interface{}{"type": "compliance_scan_cancel"})
-		if taskID != "" && d != nil {
-			_ = d.Queries.UpdateJobHistoryCompleted(ctx, taskID)
+	scanIDs, err := h.recordScan(ctx, p, effectiveProfileType, benchmark)
+	if err != nil {
+		return retryOrGiveUp("record the scan", "The server could not record the scan, so it was not sent to the agent", err)
+	}
+	sent := false
+	defer func() {
+		if sent {
+			return
 		}
-		return nil
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if err := h.compliance.RemoveRunningScans(cleanupCtx, scanIDs); err != nil {
+			h.log.Warn("run_scan: could not remove the record of a scan that was not sent", "host_id", p.HostID, "error", err)
+		}
+	}()
+	sending := time.Now()
+	if err := sendConfirmedInTaskScope(ctx, h.registry, p.ApiID, p.Host, msg, taskSendTimeout); err != nil && !errors.Is(err, agentregistry.ErrNotConfirmed) {
+		return retryOrGiveUp("send to agent", "Failed to communicate with agent after maximum retry attempts", err)
+	}
+	sent = true
+	if err := h.compliance.KeepSentScans(context.WithoutCancel(ctx), scanIDs, sending); err != nil {
+		h.log.Warn("run_scan: could not keep the record of the scan", "host_id", p.HostID, "error", err)
 	}
 
-	profilesToUse := []string{}
-	if effectiveProfileType == "all" || effectiveProfileType == "openscap" {
-		prof, err := h.compliance.GetOrCreateProfile(ctx, "OpenSCAP Scan", "openscap")
-		if err != nil {
-			h.log.Warn("run_scan: could not resolve OpenSCAP profile", "host_id", p.HostID, "error", err)
-		} else {
-			profilesToUse = append(profilesToUse, prof.ID)
-		}
-	}
-	if effectiveProfileType == "all" || effectiveProfileType == "docker-bench" {
-		prof, err := h.compliance.GetOrCreateProfile(ctx, "Docker Bench Security", "docker-bench")
-		if err != nil {
-			h.log.Warn("run_scan: could not resolve Docker Bench profile", "host_id", p.HostID, "error", err)
-		} else {
-			profilesToUse = append(profilesToUse, prof.ID)
-		}
-	}
-	for _, profileID := range profilesToUse {
-		if err := h.compliance.CreateRunningScan(ctx, p.HostID, profileID); err != nil {
-			h.log.Warn("run_scan: could not record running scan", "host_id", p.HostID, "profile_id", profileID, "error", err)
-		}
-	}
-	if h.integrationStatus != nil && h.integrationStatus.IsComplianceScanCancelled(ctx, p.HostID) {
-		if _, err := h.compliance.CancelActiveScans(ctx, p.HostID); err != nil {
-			h.log.Warn("run_scan: could not cancel placeholders after late cancel", "host_id", p.HostID, "error", err)
+	if cancelled() {
+		h.log.Info("run_scan: cancelled after dispatch, recalling scan", "host_id", p.HostID)
+		_ = sendJSONInTaskScope(h.registry, p.ApiID, p.Host, map[string]interface{}{"type": "compliance_scan_cancel"})
+		if _, err := h.compliance.CancelActiveScans(ctx, p.HostID, h.integrationStatus.ComplianceScanCancelMessage(ctx, p.HostID)); err != nil {
+			h.log.Warn("run_scan: could not record the cancel", "host_id", p.HostID, "error", err)
 		}
 	}
 
 	if taskID != "" && d != nil {
 		_ = d.Queries.UpdateJobHistoryCompleted(ctx, taskID)
 	}
-	h.log.Info("run_scan: triggered", "host_id", p.HostID, "api_id", p.ApiID)
+	h.log.Info("run_scan: triggered", "host_id", p.HostID)
 	return nil
 }
 
@@ -399,128 +469,56 @@ func (h *InstallComplianceToolsHandler) ProcessTask(ctx context.Context, t *asyn
 	retryCount, _ := asynq.GetRetryCount(ctx)
 	attempt := int32(retryCount + 1)
 
-	if d != nil && taskID != "" && retryCount == 0 {
+	record := d != nil && taskID != ""
+	if record && retryCount == 0 {
 		host, err := d.Queries.GetHostByApiID(ctx, p.ApiID)
 		var hostID *string
 		if err == nil {
 			hostID = &host.ID
 		}
-		apiIDPtr := &p.ApiID
 		_ = d.Queries.InsertJobHistory(ctx, db.InsertJobHistoryParams{
 			ID:            uuid.New().String(),
 			JobID:         taskID,
 			QueueName:     QueueCompliance,
 			JobName:       TypeInstallComplianceTools,
 			HostID:        hostID,
-			ApiID:         apiIDPtr,
+			ApiID:         &p.ApiID,
 			Status:        "active",
 			AttemptNumber: attempt,
 		})
+	} else if record {
+		_ = d.Queries.ResumeDelayedJobHistory(ctx, db.ResumeDelayedJobHistoryParams{JobID: taskID, AttemptNumber: attempt})
 	}
-
-	cancelKey := workerTenantKey(p.Host, complianceInstallCancelPrefix+taskID)
-	if rdb != nil {
-		if cancelled, _ := rdb.Get(ctx, cancelKey).Result(); cancelled != "" {
-			_ = rdb.Del(ctx, cancelKey).Err()
-			errMsg := "Cancelled by user"
-			if taskID != "" && d != nil {
-				_ = d.Queries.UpdateJobHistoryFailed(ctx, db.UpdateJobHistoryFailedParams{JobID: taskID, ErrorMessage: &errMsg})
-			}
-			return nil
+	retryLater := func(msg string) error {
+		if maxRetry, _ := asynq.GetMaxRetry(ctx); record && retryCount >= maxRetry {
+			_ = d.Queries.UpdateJobHistoryFailed(ctx, db.UpdateJobHistoryFailedParams{JobID: taskID, ErrorMessage: &msg})
+		} else if record {
+			_ = d.Queries.UpdateJobHistoryDelayed(ctx, taskID)
 		}
-	}
-
-	if !h.registry.IsConnected(p.ApiID) {
-		msg := "Agent is not connected. Cannot run install."
-		maxRetry, _ := asynq.GetMaxRetry(ctx)
-		if taskID != "" && d != nil {
-			if retryCount >= maxRetry {
-				_ = d.Queries.UpdateJobHistoryFailed(ctx, db.UpdateJobHistoryFailedParams{JobID: taskID, ErrorMessage: &msg})
-			} else {
-				_ = d.Queries.UpdateJobHistoryDelayed(ctx, taskID)
-			}
-		}
-		h.log.Info("install_compliance_tools: agent not connected", "api_id", p.ApiID, "attempt", attempt)
+		h.log.Info("install_compliance_tools: not sent", "host_id", p.HostID, "attempt", attempt, "reason", msg)
 		return fmt.Errorf("%s: %w", msg, ErrRetryLater)
 	}
 
-	msg := map[string]interface{}{"type": "install_scanner", "job_id": taskID}
-	if err := h.registry.SendJSON(p.ApiID, msg); err != nil {
-		errMsg := "Failed to send install_scanner command to agent"
-		if taskID != "" && d != nil {
-			_ = d.Queries.UpdateJobHistoryFailed(ctx, db.UpdateJobHistoryFailedParams{JobID: taskID, ErrorMessage: &errMsg})
-		}
-		return err
-	}
-
-	if rdb == nil {
-		if taskID != "" && d != nil {
-			_ = d.Queries.UpdateJobHistoryCompleted(ctx, taskID)
-		}
-		h.log.Info("install_compliance_tools: sent (no Redis for polling)", "host_id", p.HostID)
-		return nil
-	}
-
-	statusKey := workerTenantKey(p.Host, "integration_status:"+p.ApiID+":compliance")
-	deadline := time.Now().Add(complianceInstallTimeout)
-	pollTimer := time.NewTimer(compliancePollInterval)
-	defer pollTimer.Stop()
-
-	for time.Now().Before(deadline) {
-		select {
-		case <-ctx.Done():
-			errMsg := "Job cancelled (context cancelled)"
-			if taskID != "" && d != nil {
-				_ = d.Queries.UpdateJobHistoryFailed(ctx, db.UpdateJobHistoryFailedParams{JobID: taskID, ErrorMessage: &errMsg})
-			}
-			return ctx.Err()
-		default:
-		}
-
-		cancelled, _ := rdb.Get(ctx, cancelKey).Result()
-		if cancelled != "" {
-			_ = rdb.Del(ctx, cancelKey).Err()
-			errMsg := "Cancelled by user"
-			if taskID != "" && d != nil {
-				_ = d.Queries.UpdateJobHistoryFailed(ctx, db.UpdateJobHistoryFailedParams{JobID: taskID, ErrorMessage: &errMsg})
+	// CancelInstall sets this flag before it settles the history row, so read it only once the row exists.
+	if rdb != nil {
+		if cancelled, _ := rdb.Get(ctx, workerTenantKey(p.Host, complianceInstallCancelPrefix+taskID)).Result(); cancelled != "" {
+			if record {
+				msg := store.JobCancelledMessage
+				_ = d.Queries.FailUnfinishedJobHistory(ctx, db.FailUnfinishedJobHistoryParams{JobID: taskID, ErrorMessage: &msg})
 			}
 			return nil
 		}
-
-		raw, err := rdb.Get(ctx, statusKey).Result()
-		if err == nil {
-			if finished, failure := InstallOutcome(raw, taskID); finished {
-				if failure == "" {
-					if taskID != "" && d != nil {
-						_ = d.Queries.UpdateJobHistoryCompleted(ctx, taskID)
-					}
-					h.log.Info("install_compliance_tools: completed", "host_id", p.HostID)
-					return nil
-				}
-				if taskID != "" && d != nil {
-					_ = d.Queries.UpdateJobHistoryFailed(ctx, db.UpdateJobHistoryFailedParams{JobID: taskID, ErrorMessage: &failure})
-				}
-				return nil
-			}
-		}
-
-		pollTimer.Reset(compliancePollInterval)
-		select {
-		case <-ctx.Done():
-			errMsg := "Job cancelled (context cancelled)"
-			if taskID != "" && d != nil {
-				_ = d.Queries.UpdateJobHistoryFailed(ctx, db.UpdateJobHistoryFailedParams{JobID: taskID, ErrorMessage: &errMsg})
-			}
-			return ctx.Err()
-		case <-pollTimer.C:
-		}
 	}
 
-	errMsg := "Install timed out after 5 minutes"
-	if taskID != "" && d != nil {
-		_ = d.Queries.UpdateJobHistoryFailed(ctx, db.UpdateJobHistoryFailedParams{JobID: taskID, ErrorMessage: &errMsg})
+	if !agentInTaskScope(h.registry, p.ApiID, p.Host) {
+		return retryLater("Agent is not connected. Cannot run install.")
 	}
-	h.log.Warn("install_compliance_tools: timeout", "host_id", p.HostID)
+	msg := map[string]interface{}{"type": "install_scanner", "job_id": taskID}
+	if err := sendJSONInTaskScope(h.registry, p.ApiID, p.Host, msg); err != nil {
+		h.log.Warn("install_compliance_tools: write failed", "host_id", p.HostID, "error", err)
+		return retryLater("Failed to send install_scanner command to agent")
+	}
+	h.log.Info("install_compliance_tools: sent, the agent reports the outcome", "host_id", p.HostID)
 	return nil
 }
 

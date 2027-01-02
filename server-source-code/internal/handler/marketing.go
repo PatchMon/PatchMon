@@ -15,6 +15,7 @@ import (
 )
 
 const marketingSubscribeURL = "https://marketing.9.technology/index.php/lists/lq880fhpl44b6/subscribe"
+const newsletterUnavailable = "The newsletter is not available here"
 const honeypotField = "62f7db5ee090a53e362464fbe0341d7154a992bb"
 
 // MarketingHandler handles marketing-related routes (e.g. newsletter subscribe proxy).
@@ -51,7 +52,7 @@ func SubscribeToList(ctx context.Context, name, email string) error {
 		return fmt.Errorf("post to marketing list: %w", err)
 	}
 	defer func() {
-		_, _ = io.Copy(io.Discard, resp.Body)
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 		_ = resp.Body.Close()
 	}()
 
@@ -70,7 +71,7 @@ func SubscribeToList(ctx context.Context, name, email string) error {
 //
 // Call after a successful user insert with a populated u.ID and u.Email.
 func AutoSubscribeIfHosted(reqCtx context.Context, adminMode bool, users *store.UsersStore, log *slog.Logger, u *models.User) {
-	if !adminMode || users == nil || u == nil || u.Email == "" {
+	if !adminMode || inWorkspace(reqCtx) || users == nil || u == nil || u.Email == "" {
 		return
 	}
 	// Discord auto-creation synthesises `discord_<id>@discord.local` when
@@ -108,6 +109,10 @@ func AutoSubscribeIfHosted(reqCtx context.Context, adminMode bool, users *store.
 func (h *MarketingHandler) Subscribe(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		Error(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	if inWorkspace(r.Context()) {
+		Error(w, http.StatusForbidden, newsletterUnavailable)
 		return
 	}
 

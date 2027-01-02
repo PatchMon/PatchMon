@@ -9,6 +9,7 @@ import (
 	"time"
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -19,6 +20,9 @@ var ErrInvalidPendingLogin = errors.New("invalid or expired login ticket")
 const (
 	pendingLoginPrefix = "auth:pending_tfa:"
 	pendingLoginTTL    = 5 * time.Minute
+
+	PendingLoginTTL     = pendingLoginTTL
+	PendingLoginDiscord = "discord"
 )
 
 // PendingLoginStore holds short-lived, single-use tickets proving the first
@@ -36,10 +40,32 @@ func NewPendingLoginStore(rdb *hostctx.RedisResolver) *PendingLoginStore {
 // against a different account.
 type pendingLoginData struct {
 	UserID    string `json:"userId"`
+	Check     string `json:"check"`
+	Method    string `json:"method,omitempty"`
 	CreatedAt int64  `json:"createdAt"`
 }
 
-func (s *PendingLoginStore) Create(ctx context.Context, userID string) (string, error) {
+// PendingLogin is a used ticket.
+type PendingLogin struct {
+	UserID string
+	Method string // PendingLoginDiscord, or empty for a password or the client portal
+	check  string
+}
+
+// StillHolds reports whether the user signs in the same way as when the ticket was issued.
+func (p PendingLogin) StillHolds(u *models.User) bool {
+	return p.check != "" && p.check == signInCheck(u)
+}
+
+func (s *PendingLoginStore) Create(ctx context.Context, user *models.User) (string, error) {
+	return s.create(ctx, user, "")
+}
+
+func (s *PendingLoginStore) CreateDiscord(ctx context.Context, user *models.User) (string, error) {
+	return s.create(ctx, user, PendingLoginDiscord)
+}
+
+func (s *PendingLoginStore) create(ctx context.Context, user *models.User, method string) (string, error) {
 	rdb := s.rdb.RDB(ctx)
 	if rdb == nil {
 		return "", errors.New("pending login: redis not available")
@@ -52,7 +78,9 @@ func (s *PendingLoginStore) Create(ctx context.Context, userID string) (string, 
 	ticket := hex.EncodeToString(b)
 
 	raw, err := json.Marshal(pendingLoginData{
-		UserID:    userID,
+		UserID:    user.ID,
+		Check:     signInCheck(user),
+		Method:    method,
 		CreatedAt: time.Now().UnixMilli(),
 	})
 	if err != nil {
@@ -66,32 +94,32 @@ func (s *PendingLoginStore) Create(ctx context.Context, userID string) (string, 
 	return ticket, nil
 }
 
-// GETDEL, so one ticket drives exactly one verification attempt whatever the
+// takeOnce, so one ticket drives exactly one verification attempt whatever the
 // outcome; a captured ticket cannot be replayed against TOTP codes.
-func (s *PendingLoginStore) Consume(ctx context.Context, ticket string) (string, error) {
+func (s *PendingLoginStore) Consume(ctx context.Context, ticket string) (PendingLogin, error) {
 	if ticket == "" {
-		return "", ErrInvalidPendingLogin
+		return PendingLogin{}, ErrInvalidPendingLogin
 	}
 	rdb := s.rdb.RDB(ctx)
 	if rdb == nil {
-		return "", ErrInvalidPendingLogin
+		return PendingLogin{}, ErrInvalidPendingLogin
 	}
 
 	key := hostctx.TenantKey(ctx, pendingLoginPrefix+ticket)
-	raw, err := rdb.GetDel(ctx, key).Result()
+	raw, err := takeOnce(ctx, rdb, key)
 	if err != nil {
 		if errors.Is(err, redis.Nil) {
-			return "", ErrInvalidPendingLogin
+			return PendingLogin{}, ErrInvalidPendingLogin
 		}
-		return "", err
+		return PendingLogin{}, err
 	}
 
 	var data pendingLoginData
 	if err := json.Unmarshal([]byte(raw), &data); err != nil {
-		return "", ErrInvalidPendingLogin
+		return PendingLogin{}, ErrInvalidPendingLogin
 	}
 	if data.UserID == "" {
-		return "", ErrInvalidPendingLogin
+		return PendingLogin{}, ErrInvalidPendingLogin
 	}
-	return data.UserID, nil
+	return PendingLogin{UserID: data.UserID, Method: data.Method, check: data.Check}, nil
 }

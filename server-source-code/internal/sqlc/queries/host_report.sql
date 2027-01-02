@@ -46,7 +46,7 @@ UPDATE hosts SET
     reboot_reason = CASE
         WHEN (patch_reboot_pending_boot_time IS NOT NULL
                 AND ABS(EXTRACT(EPOCH FROM (COALESCE(sqlc.narg('boot_time')::timestamptz, boot_time) - patch_reboot_pending_boot_time))) < 60)
-             AND NOT COALESCE(sqlc.narg('needs_reboot')::boolean, false) THEN 'Restart required to finish a patch run'
+             AND NOT COALESCE(sqlc.narg('needs_reboot')::boolean, false) THEN 'Reboot required to finish a patch run'
         WHEN sqlc.narg('needs_reboot')::boolean IS NULL THEN reboot_reason
         WHEN sqlc.narg('needs_reboot')::boolean IS TRUE
              AND sqlc.narg('reboot_reason')::text IS NULL THEN reboot_reason
@@ -58,6 +58,9 @@ UPDATE hosts SET
     interfaces_hash = COALESCE(sqlc.narg('interfaces_hash')::text, interfaces_hash),
     hostname_hash = COALESCE(sqlc.narg('hostname_hash')::text, hostname_hash),
     last_full_report_at = COALESCE(sqlc.narg('last_full_report_at')::timestamp, last_full_report_at),
+    report_rejected_at = CASE WHEN sqlc.arg('clear_report_rejection')::boolean THEN NULL ELSE report_rejected_at END,
+    report_rejected_reason = CASE WHEN sqlc.arg('clear_report_rejection')::boolean THEN NULL ELSE report_rejected_reason END,
+    report_rejected_message = CASE WHEN sqlc.arg('clear_report_rejection')::boolean THEN NULL ELSE report_rejected_message END,
     awaiting_post_patch_report_run_id = NULL,
     patch_reboot_pending_boot_time = CASE WHEN (patch_reboot_pending_boot_time IS NOT NULL
             AND ABS(EXTRACT(EPOCH FROM (COALESCE(sqlc.narg('boot_time')::timestamptz, boot_time) - patch_reboot_pending_boot_time))) < 60) THEN patch_reboot_pending_boot_time END
@@ -208,6 +211,7 @@ INSERT INTO host_packages (
     wua_guid, wua_kb, wua_severity, wua_categories,
     wua_description, wua_support_url, wua_revision_number,
     winget_id, winget_pinned, winget_store_app, wua_browse_only, wua_update_type,
+    installed_on_request, homepage, deprecated, disabled, deprecation_reason, auto_updates, category,
     last_checked
 )
 SELECT
@@ -227,6 +231,13 @@ SELECT
     winget_store_app,
     wua_browse_only,
     NULLIF(wua_update_type, '')          AS wua_update_type,
+    installed_on_request,
+    NULLIF(homepage, '')                 AS homepage,
+    COALESCE(deprecated, false),
+    COALESCE(disabled, false),
+    NULLIF(deprecation_reason, '')       AS deprecation_reason,
+    COALESCE(auto_updates, false),
+    NULLIF(category, '')                 AS category,
     NOW()
 FROM jsonb_to_recordset(sqlc.arg('payload')::jsonb)
     AS t(
@@ -238,7 +249,10 @@ FROM jsonb_to_recordset(sqlc.arg('payload')::jsonb)
         wua_categories jsonb,
         wua_description text, wua_support_url text,
         wua_revision_number int,
-        winget_id text, winget_pinned boolean, winget_store_app boolean, wua_browse_only boolean, wua_update_type text
+        winget_id text, winget_pinned boolean, winget_store_app boolean, wua_browse_only boolean, wua_update_type text,
+        installed_on_request boolean,
+        homepage text, deprecated boolean, disabled boolean, deprecation_reason text, auto_updates boolean,
+        category text
     )
 ORDER BY package_id;
 
@@ -268,3 +282,6 @@ SELECT
 FROM host_packages hp
 JOIN packages p ON p.id = hp.package_id
 WHERE hp.host_id = $1 AND p.category = 'Windows Update';
+
+-- name: SetHostInstallWarning :exec
+UPDATE hosts SET install_warning = NULLIF(sqlc.arg('install_warning')::text, '') WHERE id = sqlc.arg('id') AND install_warning IS DISTINCT FROM NULLIF(sqlc.arg('install_warning')::text, '');

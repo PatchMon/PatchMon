@@ -1,18 +1,22 @@
 package store
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtime"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 	"github.com/google/uuid"
@@ -96,6 +100,13 @@ type ReportPackage struct {
 	WingetID          string   `json:"wingetId,omitempty"`
 	WingetPinned      bool     `json:"wingetPinned,omitempty"`
 	WingetStoreApp    bool     `json:"wingetStoreApp,omitempty"`
+	// macOS (Homebrew) metadata, stored only for macOS hosts.
+	Homepage           string `json:"homepage,omitempty"`
+	Deprecated         bool   `json:"deprecated,omitempty"`
+	Disabled           bool   `json:"disabled,omitempty"`
+	DeprecationReason  string `json:"deprecationReason,omitempty"`
+	AutoUpdates        bool   `json:"autoUpdates,omitempty"`
+	InstalledOnRequest *bool  `json:"installedOnRequest,omitempty"`
 }
 
 // ReportRepository is a single repository from the agent report.
@@ -129,20 +140,22 @@ type ReportPayload struct {
 	// BootTime, when present, is the host's boot instant (UTC) as collected
 	// by the agent. Persists to hosts.boot_time so the frontend can compute
 	// live uptime. Agents pre-dating this field will omit it.
-	BootTime          *time.Time      `json:"bootTime,omitempty"`
-	LoadAverage       []float64       `json:"loadAverage"`
-	CPUModel          string          `json:"cpuModel"`
-	CPUCores          int             `json:"cpuCores"`
-	RAMInstalled      float64         `json:"ramInstalled"`
-	SwapSize          float64         `json:"swapSize"`
-	DiskDetails       json.RawMessage `json:"diskDetails"`
-	GatewayIP         string          `json:"gatewayIp"`
-	DNSServers        []string        `json:"dnsServers"`
-	NetworkInterfaces json.RawMessage `json:"networkInterfaces"`
-	ExecutionTime     float64         `json:"executionTime"`
-	NeedsReboot       bool            `json:"needsReboot"`
-	RebootReason      string          `json:"rebootReason"`
-	PackageManager    string          `json:"packageManager"`
+	BootTime          *time.Time              `json:"bootTime,omitempty"`
+	LoadAverage       []float64               `json:"loadAverage"`
+	CPUModel          string                  `json:"cpuModel"`
+	CPUCores          int                     `json:"cpuCores"`
+	RAMInstalled      float64                 `json:"ramInstalled"`
+	SwapSize          float64                 `json:"swapSize"`
+	DiskDetails       json.RawMessage         `json:"diskDetails"`
+	GatewayIP         string                  `json:"gatewayIp"`
+	DNSServers        []string                `json:"dnsServers"`
+	NetworkInterfaces json.RawMessage         `json:"networkInterfaces"`
+	ExecutionTime     float64                 `json:"executionTime"`
+	NeedsReboot       bool                    `json:"needsReboot"`
+	RebootReason      string                  `json:"rebootReason"`
+	InstallWarning    *string                 `json:"installWarning,omitempty"`
+	PackageManager    string                  `json:"packageManager"`
+	HostPermissions   *models.HostPermissions `json:"host_permissions,omitempty"`
 	// Sections, when non-nil, restricts which top-level blocks the server
 	// processes. Empty / absent means "full report" for backwards compatibility
 	// with old agents.
@@ -159,6 +172,8 @@ type ReportPayload struct {
 	// WindowsUpdatesOmitted means the agent left its Windows Update rows out of this report
 	// (it could not scan during a patch run); the host's stored ones are kept.
 	WindowsUpdatesOmitted bool `json:"windowsUpdatesOmitted,omitempty"`
+	// SizeBytes is the size of the request, set by the handler.
+	SizeBytes int64 `json:"-"`
 }
 
 // ReportHashes is the four "main report" canonical hashes the agent ships
@@ -444,9 +459,9 @@ func (s *ReportStore) ProcessReport(ctx context.Context, hostID string, payload 
 	// being written; partial reports without interfaces leave hosts.ip alone.
 	if sections.Interfaces && (payload.IP != "" || len(networkInterfaces) > 0) {
 		derivedIP := ""
-		host, err := d.Queries.GetHostByID(ctx, hostID)
-		if err == nil && host.PrimaryInterface != nil && *host.PrimaryInterface != "" && len(networkInterfaces) > 0 {
-			derivedIP = ExtractIPFromInterface(networkInterfaces, *host.PrimaryInterface)
+		primary, err := d.Queries.GetHostPrimaryInterface(ctx, hostID)
+		if err == nil && primary != nil && *primary != "" && len(networkInterfaces) > 0 {
+			derivedIP = ExtractIPFromInterface(networkInterfaces, *primary)
 		}
 		if derivedIP == "" {
 			derivedIP = payload.IP
@@ -546,6 +561,7 @@ func (s *ReportStore) ProcessReport(ctx context.Context, hostID string, payload 
 	if sections.Packages || sections.Repos || sections.Interfaces || sections.Hostname {
 		params.LastFullReportAt = pgtime.Now()
 	}
+	params.ClearReportRejection = sections.Packages
 
 	tx, err := d.BeginLong(ctx)
 	if err != nil {
@@ -562,6 +578,11 @@ func (s *ReportStore) ProcessReport(ctx context.Context, hostID string, payload 
 
 	if err := q.UpdateHostFromReport(ctx, params); err != nil {
 		return nil, fmt.Errorf("UpdateHostFromReport: %w", err)
+	}
+	if payload.InstallWarning != nil {
+		if err := q.SetHostInstallWarning(ctx, db.SetHostInstallWarningParams{ID: hostID, InstallWarning: *payload.InstallWarning}); err != nil {
+			return nil, fmt.Errorf("SetHostInstallWarning: %w", err)
+		}
 	}
 
 	// Packages section: replace host_packages only when the agent claimed the
@@ -583,10 +604,7 @@ func (s *ReportStore) ProcessReport(ctx context.Context, hostID string, payload 
 		}
 	}
 
-	payloadSizeKb := 0.0
-	if raw, err := json.Marshal(payload); err == nil {
-		payloadSizeKb = float64(len(raw)) / 1024
-	}
+	payloadSizeKb := float64(payload.SizeBytes) / 1024
 
 	// Process repositories BEFORE packages so we can build lookup maps for source repo attribution.
 	reposByName := make(map[string]string)        // repo.Name -> repo ID
@@ -699,7 +717,12 @@ func (s *ReportStore) ProcessReport(ctx context.Context, hostID string, payload 
 	//      DeleteHostPackagesByHostID has already cleared this host's rows,
 	//      so no ON CONFLICT path is needed.
 	if sections.Packages && len(payload.Packages) > 0 {
-		pkgPayload, err := buildPackageUpsertPayload(payload.Packages)
+		macOS := IsMacOSHost(&payload.PackageManager, payload.OSType)
+		upsertInput := payload.Packages
+		if macOS {
+			upsertInput = withoutCategories(payload.Packages)
+		}
+		pkgPayload, err := buildPackageUpsertPayload(upsertInput)
 		if err != nil {
 			return nil, fmt.Errorf("build package upsert payload: %w", err)
 		}
@@ -734,7 +757,7 @@ func (s *ReportStore) ProcessReport(ctx context.Context, hostID string, payload 
 		// errors if any payload.Packages name is still missing from nameToID.
 
 		hpPayload, err := buildHostPackagesPayload(hostID, payload.Packages, nameToID,
-			reposByName, reposByURLDistComp, reposByComponent)
+			reposByName, reposByURLDistComp, reposByComponent, macOS)
 		if err != nil {
 			return nil, fmt.Errorf("build host_packages payload: %w", err)
 		}
@@ -946,11 +969,42 @@ type packageUpsertRow struct {
 	LatestVersion *string `json:"latest_version,omitempty"`
 }
 
+// jsonRows is a jsonb parameter written row by row. It leaves <, > and & as they are: escaped, each takes six bytes.
+type jsonRows struct {
+	buf bytes.Buffer
+	enc *json.Encoder
+}
+
+func newJSONRows(size int) *jsonRows {
+	r := &jsonRows{}
+	r.buf.Grow(size)
+	r.buf.WriteByte('[')
+	r.enc = json.NewEncoder(&r.buf)
+	r.enc.SetEscapeHTML(false)
+	return r
+}
+
+func (r *jsonRows) add(row any) error {
+	if r.buf.Len() > 1 {
+		r.buf.WriteByte(',')
+	}
+	return r.enc.Encode(row)
+}
+
+func (r *jsonRows) bytes() []byte {
+	r.buf.WriteByte(']')
+	return r.buf.Bytes()
+}
+
 // buildPackageUpsertPayload encodes the package list as a jsonb array suitable
 // for the BulkUpsertPackages query. Caller must have already sorted Packages
 // by Name; this function only assembles the JSON.
 func buildPackageUpsertPayload(packages []ReportPackage) ([]byte, error) {
-	rows := make([]packageUpsertRow, 0, len(packages))
+	size := 0
+	for i := range packages {
+		size += 256 + len(packages[i].Description)
+	}
+	rows := newJSONRows(size)
 	// Duplicate names abort the whole upsert with Postgres 21000. The agent
 	// should not send them, but the ingest must not be crashable by agent data.
 	seen := make(map[string]struct{}, len(packages))
@@ -975,9 +1029,11 @@ func buildPackageUpsertPayload(packages []ReportPackage) ([]byte, error) {
 		if p.AvailableVersion != nil && *p.AvailableVersion != "" {
 			row.LatestVersion = p.AvailableVersion
 		}
-		rows = append(rows, row)
+		if err := rows.add(row); err != nil {
+			return nil, err
+		}
 	}
-	return json.Marshal(rows)
+	return rows.bytes(), nil
 }
 
 // hostPackageRow is the shape consumed by BulkInsertHostPackages.
@@ -1012,6 +1068,13 @@ type hostPackageRow struct {
 	WingetStoreApp     *bool    `json:"winget_store_app"`
 	WUABrowseOnly      *bool    `json:"wua_browse_only"`
 	WUAUpdateType      string   `json:"wua_update_type"`
+	InstalledOnRequest *bool    `json:"installed_on_request"`
+	Homepage           string   `json:"homepage"`
+	Deprecated         bool     `json:"deprecated"`
+	Disabled           bool     `json:"disabled"`
+	DeprecationReason  string   `json:"deprecation_reason"`
+	AutoUpdates        bool     `json:"auto_updates"`
+	Category           string   `json:"category"`
 }
 
 // buildHostPackagesPayload encodes host_packages rows as a jsonb array suitable
@@ -1024,8 +1087,9 @@ func buildHostPackagesPayload(
 	packages []ReportPackage,
 	nameToID map[string]string,
 	reposByName, reposByURLDistComp, reposByComponent map[string]string,
+	macOS bool,
 ) ([]byte, error) {
-	rows := make([]hostPackageRow, 0, len(packages))
+	rows := newJSONRows(768 * len(packages))
 	// As above: no ON CONFLICT here, so duplicates violate
 	// UNIQUE(host_id, package_id). Kept in step with the upsert payload.
 	seen := make(map[string]struct{}, len(packages))
@@ -1070,6 +1134,21 @@ func buildHostPackagesPayload(
 			storeApp := true
 			row.WingetStoreApp = &storeApp
 		}
+		if macOS && isMacOSCategory(p.Category) {
+			row.Category = p.Category
+		}
+		if macOS && (isHomebrewCategory(p.Category) || p.Category == macOSAppStoreCategory) {
+			row.Homepage = validPackageHomepage(p.Homepage)
+		}
+		if macOS && isHomebrewCategory(p.Category) {
+			row.InstalledOnRequest = p.InstalledOnRequest
+			row.Deprecated = p.Deprecated
+			row.Disabled = p.Disabled
+			row.AutoUpdates = p.AutoUpdates
+			if p.Deprecated || p.Disabled {
+				row.DeprecationReason = truncateRunes(strings.TrimSpace(p.DeprecationReason), maxPackageDeprecationReasonLen)
+			}
+		}
 
 		// Windows Update entries carry WUA metadata. The agent flags them by
 		// setting WUAGuid; we keep the same Go-side detection rule the
@@ -1090,9 +1169,47 @@ func buildHostPackagesPayload(
 				row.WUAUpdateType = p.WUAType
 			}
 		}
-		rows = append(rows, row)
+		if err := rows.add(row); err != nil {
+			return nil, err
+		}
 	}
-	return json.Marshal(rows)
+	return rows.bytes(), nil
+}
+
+const (
+	maxPackageHomepageLen          = 2048
+	maxPackageDeprecationReasonLen = 512
+)
+
+const macOSAppStoreCategory = "app-store"
+
+func isHomebrewCategory(category string) bool {
+	return category == "formula" || category == "cask"
+}
+
+func isMacOSCategory(category string) bool {
+	return isHomebrewCategory(category) || category == macOSAppStoreCategory || category == "macos-update"
+}
+
+func withoutCategories(packages []ReportPackage) []ReportPackage {
+	out := make([]ReportPackage, len(packages))
+	copy(out, packages)
+	for i := range out {
+		out[i].Category = ""
+	}
+	return out
+}
+
+func validPackageHomepage(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || len(raw) > maxPackageHomepageLen || strings.IndexFunc(raw, unicode.IsControl) >= 0 {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+		return ""
+	}
+	return u.String()
 }
 
 // windowsUpdateCategory is the package category the Windows agent gives every Windows Update row.

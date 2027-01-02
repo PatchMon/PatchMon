@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+
 import {
 	AlertTriangle,
 	Check,
@@ -11,18 +12,18 @@ import {
 	X,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import LoadError from "../../components/LoadError";
+import TableShell from "../../components/ui/TableShell";
+import Toggle from "../../components/ui/Toggle";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useToast } from "../../contexts/ToastContext";
+import { alertAssigneesQuery } from "../../queries/pageQueries";
 import { formatAlertType } from "../../utils/alertLabels";
-import {
-	adminUsersAPI,
-	alertsAPI,
-	formatDateOnly,
-	settingsAPI,
-} from "../../utils/api";
+import { alertsAPI, formatDateOnly, settingsAPI } from "../../utils/api";
+import { failedToLoad } from "../../utils/loadErrors";
 
 const TH =
-	"px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider";
+	"px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white";
 const TD =
 	"px-4 py-2 text-sm text-secondary-900 dark:text-white whitespace-nowrap";
 
@@ -157,40 +158,19 @@ const groupConfigsByCategory = (configs) => {
 	return ordered;
 };
 
-const Toggle = ({ checked, onChange, disabled }) => (
-	<button
-		type="button"
-		onClick={() => onChange(!checked)}
-		disabled={disabled}
-		className={`relative inline-flex h-5 w-9 items-center rounded-md transition-colors focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 ${
-			checked
-				? "bg-primary-600 dark:bg-primary-500"
-				: "bg-secondary-200 dark:bg-secondary-600"
-		} disabled:opacity-50 disabled:cursor-not-allowed`}
-	>
-		<span
-			className={`inline-block h-3 w-3 transform rounded-md bg-white transition-transform ${checked ? "translate-x-5" : "translate-x-1"}`}
-		/>
-	</button>
-);
-
 const AlertSettings = () => {
 	const queryClient = useQueryClient();
 	const toast = useToast();
 	const [localConfigs, setLocalConfigs] = useState(null);
 	const [collapsedCategories, setCollapsedCategories] = useState({});
 
-	const { data: settings } = useQuery({
+	const settingsQuery = useQuery({
 		queryKey: ["settings"],
 		queryFn: async () => (await settingsAPI.get()).data,
 	});
+	const { data: settings } = settingsQuery;
 
-	const {
-		data: alertConfigs,
-		isLoading,
-		error,
-		refetch,
-	} = useQuery({
+	const configQuery = useQuery({
 		queryKey: ["alert-config"],
 		queryFn: async () => {
 			const response = await alertsAPI.getAlertConfig();
@@ -198,30 +178,11 @@ const AlertSettings = () => {
 		},
 	});
 
-	const { data: usersData, isLoading: usersLoading } = useQuery({
-		queryKey: ["users", "for-assignment"],
-		queryFn: async () => {
-			const extractUsers = (response) => {
-				const d = response.data;
-				if (Array.isArray(d)) return d;
-				if (Array.isArray(d?.data)) return d.data;
-				if (Array.isArray(d?.users)) return d.users;
-				return [];
-			};
-			try {
-				const users = extractUsers(await adminUsersAPI.listForAssignment());
-				if (users.length > 0) return users;
-			} catch (_e) {
-				// listForAssignment unavailable, try admin list
-			}
-			try {
-				return extractUsers(await adminUsersAPI.list());
-			} catch (_e) {
-				return [];
-			}
-		},
-		staleTime: 5 * 60 * 1000,
-	});
+	const { data: alertConfigs, isLoading } = configQuery;
+
+	const usersQuery = useQuery(alertAssigneesQuery);
+	const { data: usersData, isLoading: usersLoading } = usersQuery;
+	const usersFailed = failedToLoad(usersQuery);
 
 	const updateSettingsMutation = useMutation({
 		mutationFn: (data) => settingsAPI.update(data),
@@ -337,7 +298,7 @@ const AlertSettings = () => {
 		setCollapsedCategories((prev) => ({ ...prev, [cat]: !prev[cat] }));
 	};
 
-	if (isLoading) {
+	if (isLoading || settingsQuery.isLoading) {
 		return (
 			<div className="flex justify-center py-12">
 				<Loader2 className="h-6 w-6 animate-spin text-secondary-400" />
@@ -345,25 +306,12 @@ const AlertSettings = () => {
 		);
 	}
 
-	if (error) {
+	if (failedToLoad(settingsQuery, configQuery)) {
 		return (
-			<div className="card p-6">
-				<div className="flex items-start gap-3">
-					<AlertTriangle className="h-5 w-5 text-danger-500 mt-0.5" />
-					<div>
-						<p className="text-sm font-medium text-danger-800 dark:text-danger-200">
-							Failed to load alert settings
-						</p>
-						<button
-							type="button"
-							onClick={() => refetch()}
-							className="mt-2 btn-outline text-xs"
-						>
-							Try again
-						</button>
-					</div>
-				</div>
-			</div>
+			<LoadError
+				query={[settingsQuery, configQuery]}
+				what="the alert settings"
+			/>
 		);
 	}
 
@@ -404,20 +352,11 @@ const AlertSettings = () => {
 			{/* Alert Type Table — grouped by category */}
 			{alertsEnabled && configs.length > 0 && (
 				<div className="card p-4 md:p-6 space-y-4">
-					<div className="flex items-center justify-between">
-						<h2 className="text-lg font-semibold text-secondary-900 dark:text-white">
-							Alert type configurations
-						</h2>
-						<button
-							type="button"
-							onClick={() => refetch()}
-							className="btn-outline flex items-center gap-1 text-sm"
-						>
-							<RefreshCw className="h-3.5 w-3.5" /> Refresh
-						</button>
-					</div>
+					<h2 className="text-lg font-semibold text-secondary-900 dark:text-white">
+						Alert type configurations
+					</h2>
 
-					<div className="overflow-x-auto">
+					<TableShell>
 						<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 							<thead className="bg-secondary-50 dark:bg-secondary-700">
 								<tr>
@@ -483,6 +422,8 @@ const AlertSettings = () => {
 																		)
 																	}
 																	disabled={dis}
+																	size="sm"
+																	ariaLabel={`Enable ${formatAlertType(c.alert_type)} alerts`}
 																/>
 															</td>
 															<td className={TD}>
@@ -677,6 +618,8 @@ const AlertSettings = () => {
 																				)
 																			}
 																			disabled={dis}
+																			size="sm"
+																			ariaLabel={`Auto-assign ${formatAlertType(c.alert_type)} alerts`}
 																		/>
 																		{c.auto_assign_enabled && (
 																			<select
@@ -699,7 +642,9 @@ const AlertSettings = () => {
 																					{usersLoading
 																						? "Loading..."
 																						: !usersData?.length
-																							? "No users found"
+																							? usersFailed
+																								? "Could not load users"
+																								: "No users found"
 																							: "Select user..."}
 																				</option>
 																				{usersData?.map((u) => (
@@ -782,7 +727,7 @@ const AlertSettings = () => {
 								})}
 							</tbody>
 						</table>
-					</div>
+					</TableShell>
 				</div>
 			)}
 
@@ -834,7 +779,8 @@ const AlertSettings = () => {
 										alerts_enabled: !alertsEnabled,
 									})
 								}
-								disabled={updateSettingsMutation.isPending}
+								loading={updateSettingsMutation.isPending}
+								ariaLabel="Alerts system"
 							/>
 							<span className="text-sm font-medium text-secondary-700 dark:text-white">
 								{alertsEnabled ? "Enabled" : "Disabled"}

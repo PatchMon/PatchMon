@@ -4,7 +4,6 @@ import {
 	useQueryClient,
 } from "@tanstack/react-query";
 import {
-	AlertTriangle,
 	ArrowLeft,
 	Calendar,
 	CheckSquare,
@@ -23,16 +22,43 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
+import ErrorPanel from "../components/ErrorPanel";
+import CountUp from "../components/glass/CountUp";
+import LoadError from "../components/LoadError";
+import PageHeader, {
+	HeaderIconButton,
+	HeaderTabs,
+} from "../components/layout/PageHeader";
 import PatchWizard from "../components/PatchWizard";
+import MobileSelectAll from "../components/ui/MobileSelectAll";
+import TableShell from "../components/ui/TableShell";
+import Toggle from "../components/ui/Toggle";
 import Tooltip from "../components/ui/Tooltip";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
+import {
+	BrewStatusBadges,
+	HomepageLink,
+	MacPackageSourceBadge,
+	MacPackageSourceIcon,
+	PossibleAppStoreUpdate,
+} from "../ee/macos/MacPackageSourceBadge";
+import {
+	APP_STORE_PATCH_NOTE,
+	firstMacHostRow,
+	macRowSource,
+} from "../ee/macos/macosAgent";
+import { useClientMode } from "../ee/msp/useClientMode";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import { formatRelativeTime, packagesAPI } from "../utils/api";
+import { shouldRetryQuery } from "../utils/license";
+import { failedToLoad } from "../utils/loadErrors";
+import { patchRunsToast } from "../utils/patchingApi";
 import {
 	isPacmanHost,
 	PACMAN_SELECTED_PATCH_UNSUPPORTED,
 } from "../utils/patchSupport";
+
 import {
 	hostOsType,
 	isBlockedUpdateReason,
@@ -45,7 +71,7 @@ import {
 } from "../utils/windowsPatching";
 
 function formatRepoName(name) {
-	if (!name) return "\u2014";
+	if (!name) return "-";
 	if (name.startsWith("deb-src-")) return name.slice(8);
 	if (name.startsWith("deb-")) return name.slice(4);
 	return name;
@@ -103,7 +129,7 @@ const UpToDateBadge = ({ host, className = "" }) =>
 			{RESTART_REQUIRED_BADGE.label}
 		</span>
 	) : (
-		<span className={`badge-success ${className}`}>Up to Date</span>
+		<span className={`badge-success ${className}`}>Up to date</span>
 	);
 
 const NotPatchableTag = ({ host }) => {
@@ -150,13 +176,19 @@ const PackageNotFound = () => (
 	</div>
 );
 
+const PACKAGE_TABS = [
+	{ id: "hosts", label: "Hosts", icon: Server },
+	{ id: "activity", label: "Activity", icon: History },
+];
+
 const PackageDetail = () => {
 	const { packageId } = useParams();
 	const decodedPackageId = packageId ?? "";
 	const navigate = useNavigate();
 	const queryClient = useQueryClient();
 	const toast = useToast();
-	const { canManageHosts } = useAuth();
+	const { canManagePatching, canViewHosts } = useAuth();
+	const clientMode = useClientMode();
 	const [activeTab, setActiveTab] = useState("hosts");
 	const [searchTerm, setSearchTerm] = useState("");
 	const [currentPage, setCurrentPage] = useState(1);
@@ -213,7 +245,8 @@ const PackageDetail = () => {
 			return;
 		}
 		if (runs.length > 0) {
-			toast.success("Patch queued. View progress in Patching.");
+			const t = patchRunsToast(runs);
+			toast[t.type](t.message);
 		}
 	};
 
@@ -228,15 +261,12 @@ const PackageDetail = () => {
 		queryFn: () =>
 			packagesAPI.getById(decodedPackageId).then((res) => res.data),
 		enabled: !!decodedPackageId,
-		retry: (count, err) => err?.response?.status !== 404 && count < 1,
+		retry: (count, err) =>
+			err?.response?.status !== 404 && shouldRetryQuery(count, err),
 	});
 
 	// Fetch hosts that have this package (backend filters by search, paginates)
-	const {
-		data: hostsData,
-		isLoading: isLoadingHosts,
-		error: hostsError,
-	} = useQuery({
+	const hostsQuery = useQuery({
 		queryKey: [
 			"package-hosts",
 			decodedPackageId,
@@ -258,15 +288,19 @@ const PackageDetail = () => {
 		enabled: !!decodedPackageId,
 	});
 
+	const { data: hostsData, isLoading: isLoadingHosts } = hostsQuery;
+
 	// Fetch package activity (completed patch runs where this package was upgraded)
-	const { data: activityData } = useQuery({
+	const activityQuery = useQuery({
 		queryKey: ["package-activity", decodedPackageId],
 		queryFn: () => packagesAPI.getActivity(decodedPackageId, { limit: 50 }),
 		staleTime: 60 * 1000,
 		enabled: !!decodedPackageId && activeTab === "activity",
 	});
 
+	const activityData = activityQuery.data;
 	const hosts = hostsData?.hosts || [];
+	const showSource = !clientMode || hosts.some(isWindowsHost);
 	const activities = activityData?.activities || [];
 	const pagination = hostsData?.pagination || {};
 	const totalPages = pagination.pages ?? 1;
@@ -314,6 +348,7 @@ const PackageDetail = () => {
 	};
 
 	const handleHostClick = (hostId) => {
+		if (clientMode && !canViewHosts()) return;
 		navigate(`/hosts/${hostId}`);
 	};
 
@@ -340,30 +375,13 @@ const PackageDetail = () => {
 		return <PackageNotFound />;
 	}
 
-	if (packageError) {
+	if (packageError && !packageData) {
 		return (
-			<div className="space-y-6">
-				<div className="bg-danger-50 border border-danger-200 rounded-md p-4">
-					<div className="flex">
-						<AlertTriangle className="h-5 w-5 text-danger-400" />
-						<div className="ml-3">
-							<h3 className="text-sm font-medium text-danger-800">
-								Error loading package
-							</h3>
-							<p className="text-sm text-danger-700 mt-1">
-								{packageError.message || "Failed to load package details"}
-							</p>
-							<button
-								type="button"
-								onClick={() => refetchPackage()}
-								className="mt-2 btn-danger text-xs"
-							>
-								Try again
-							</button>
-						</div>
-					</div>
-				</div>
-			</div>
+			<ErrorPanel
+				title="Could not load the package"
+				error={packageError}
+				onRetry={refetchPackage}
+			/>
 		);
 	}
 
@@ -376,57 +394,78 @@ const PackageDetail = () => {
 
 	return (
 		<div className="space-y-4 sm:space-y-6">
-			{/* Header */}
-			<div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 sm:gap-4">
-				<div className="flex items-center gap-2 sm:gap-4 flex-wrap">
-					<button
-						type="button"
-						onClick={() => navigate("/packages")}
-						className="flex items-center gap-2 text-secondary-600 hover:text-secondary-900 dark:text-white dark:hover:text-white transition-colors text-sm sm:text-base"
-					>
-						<ArrowLeft className="h-4 w-4" />
-						<span className="hidden sm:inline">Back to Packages</span>
-						<span className="sm:hidden">Back</span>
-					</button>
-					<ChevronRight className="h-4 w-4 text-secondary-400 hidden sm:block" />
-					<h1 className="text-xl sm:text-2xl font-semibold text-secondary-900 dark:text-white truncate">
-						{pkg.name}
-					</h1>
-					{stats.updatesNeeded > 0 ? (
-						stats.securityUpdates > 0 ? (
-							<span className="badge-danger flex items-center gap-1">
-								<Shield className="h-3 w-3" />
-								Security Update Available
-							</span>
-						) : (
-							<span className="badge-warning">Update Available</span>
-						)
-					) : (packageData.host_packages || []).some(isPendingRestart) ? (
-						<span
-							className={RESTART_REQUIRED_BADGE.className}
-							title={RESTART_REQUIRED_BADGE.title}
-						>
-							{RESTART_REQUIRED_BADGE.label}
-						</span>
-					) : (
-						<span className="badge-success">Up to Date</span>
-					)}
-				</div>
+			<PageHeader
+				title={pkg.name}
+				tabs={
+					<HeaderTabs
+						tabs={PACKAGE_TABS}
+						active={activeTab}
+						onChange={setActiveTab}
+						label="Package sections"
+					/>
+				}
+				actions={
+					<HeaderIconButton
+						icon={RefreshCw}
+						label="Refresh package data"
+						onClick={() => handleRefresh()}
+						disabled={isRefreshing}
+						spinning={isRefreshing}
+					/>
+				}
+			/>
+
+			<div className="flex items-center gap-2 sm:gap-3 flex-wrap">
 				<button
 					type="button"
-					onClick={() => handleRefresh()}
-					disabled={isRefreshing}
-					className="btn-outline flex items-center gap-2 text-sm sm:text-base self-start sm:self-auto"
+					onClick={() => navigate("/packages")}
+					className="flex items-center gap-2 text-secondary-600 hover:text-secondary-900 dark:text-white dark:hover:text-white transition-colors text-sm sm:text-base"
 				>
-					<RefreshCw
-						className={`h-4 w-4 ${isRefreshing ? "animate-spin" : ""}`}
-					/>
-					Refresh
+					<ArrowLeft className="h-4 w-4" />
+					<span className="hidden sm:inline">Back to Packages</span>
+					<span className="sm:hidden">Back</span>
 				</button>
+				<ChevronRight className="h-4 w-4 text-secondary-400 hidden sm:block" />
+				<MacPackageSourceIcon
+					pkg={pkg}
+					hostRow={firstMacHostRow(packageData.host_packages)}
+					className="h-6 w-6"
+				/>
+				<h1 className="text-lg sm:text-xl font-semibold text-secondary-900 dark:text-white truncate">
+					{pkg.name}
+				</h1>
+				<MacPackageSourceBadge
+					pkg={pkg}
+					hostRow={firstMacHostRow(packageData.host_packages)}
+				/>
+				<BrewStatusBadges
+					pkg={pkg}
+					hostRow={firstMacHostRow(packageData.host_packages)}
+					interactive
+				/>
+				{stats.updatesNeeded > 0 ? (
+					stats.securityUpdates > 0 ? (
+						<span className="badge-danger flex items-center gap-1">
+							<Shield className="h-3 w-3" />
+							Security Update Available
+						</span>
+					) : (
+						<span className="badge-warning">Update Available</span>
+					)
+				) : (packageData.host_packages || []).some(isPendingRestart) ? (
+					<span
+						className={RESTART_REQUIRED_BADGE.className}
+						title={RESTART_REQUIRED_BADGE.title}
+					>
+						{RESTART_REQUIRED_BADGE.label}
+					</span>
+				) : (
+					<span className="badge-success">Up to date</span>
+				)}
 			</div>
 
 			{/* Package Stats Cards */}
-			<div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+			<div className="motion-stagger grid grid-cols-2 lg:grid-cols-4 gap-4">
 				{/* Latest Version */}
 				<div className="card p-4">
 					<div className="flex items-center">
@@ -466,7 +505,7 @@ const PackageDetail = () => {
 								Hosts with Package
 							</p>
 							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{stats.totalInstalls || 0}
+								<CountUp value={stats.totalInstalls || 0} />
 							</p>
 						</div>
 					</div>
@@ -478,10 +517,14 @@ const PackageDetail = () => {
 						<Shield className="h-5 w-5 text-success-600 mr-2 flex-shrink-0" />
 						<div className="min-w-0 flex-1">
 							<p className="text-sm text-secondary-500 dark:text-white">
-								Up to Date
+								Up to date
 							</p>
 							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{(stats.totalInstalls || 0) - (stats.updatesNeeded || 0)}
+								<CountUp
+									value={
+										(stats.totalInstalls || 0) - (stats.updatesNeeded || 0)
+									}
+								/>
 							</p>
 						</div>
 					</div>
@@ -489,7 +532,7 @@ const PackageDetail = () => {
 			</div>
 
 			{/* Source Repositories */}
-			{pkg.sourceRepos?.length > 0 && (
+			{!clientMode && pkg.sourceRepos?.length > 0 && (
 				<div className="card p-4">
 					<h3 className="text-sm font-medium text-secondary-500 dark:text-secondary-400 mb-2">
 						Source Repositories
@@ -511,52 +554,40 @@ const PackageDetail = () => {
 			)}
 
 			{/* Description */}
-			<div className="card p-4">
-				<h4 className="text-sm font-medium text-secondary-600 dark:text-white mb-3 flex items-center gap-2">
-					Description
-					<div className="relative group">
-						<Info className="dark:text-white" />
-						<div className="absolute left-full top-1/2 -translate-y-1/2 ml-2 hidden group-hover:block w-max max-w-xs px-2 py-1 bg-secondary-900 text-white text-xs rounded shadow-lg z-[100]">
-							The description was pulled directly from the host package manager.
-						</div>
-					</div>
-				</h4>
-				<p className="text-sm text-secondary-600 dark:text-white">
-					{pkg.description || "No description available."}
-				</p>
-			</div>
-
-			{/* Hosts / Activity Tabs */}
-			<div className="card">
-				<div className="border-b border-secondary-200 dark:border-secondary-600">
-					<nav className="-mb-px flex" aria-label="Tabs">
-						<button
-							type="button"
-							onClick={() => setActiveTab("hosts")}
-							className={`flex items-center gap-2 py-4 px-6 border-b-2 font-medium text-sm transition-colors ${
-								activeTab === "hosts"
-									? "border-primary-500 text-primary-600 dark:text-primary-400"
-									: "border-transparent text-secondary-500 hover:text-secondary-700 dark:text-white dark:hover:text-primary-400"
-							}`}
-						>
-							<Server className="h-4 w-4" />
-							Hosts
-						</button>
-						<button
-							type="button"
-							onClick={() => setActiveTab("activity")}
-							className={`flex items-center gap-2 py-4 px-6 border-b-2 font-medium text-sm transition-colors ${
-								activeTab === "activity"
-									? "border-primary-500 text-primary-600 dark:text-primary-400"
-									: "border-transparent text-secondary-500 hover:text-secondary-700 dark:text-white dark:hover:text-primary-400"
-							}`}
-						>
-							<History className="h-4 w-4" />
-							Activity
-						</button>
-					</nav>
+			{clientMode ? (
+				<div className="empty:hidden">
+					<HomepageLink
+						pkg={pkg}
+						hostRow={firstMacHostRow(packageData.host_packages)}
+						variant="button"
+					/>
 				</div>
+			) : (
+				<div className="card p-4">
+					<h4 className="text-sm font-medium text-secondary-600 dark:text-white mb-3 flex items-center gap-2">
+						Description
+						<div className="relative group">
+							<Info className="dark:text-white" />
+							<div className="absolute left-full top-1/2 -translate-y-1/2 ml-2 hidden group-hover:block w-max max-w-xs px-2 py-1 bg-secondary-900 text-white text-xs rounded shadow-lg z-[100]">
+								The description was pulled directly from the host package
+								manager.
+							</div>
+						</div>
+					</h4>
+					<p className="text-sm text-secondary-600 dark:text-white">
+						{pkg.description || "No description available."}
+					</p>
+					<div className="mt-2 empty:hidden">
+						<HomepageLink
+							pkg={pkg}
+							hostRow={firstMacHostRow(packageData.host_packages)}
+							variant="button"
+						/>
+					</div>
+				</div>
+			)}
 
+			<div className="card">
 				{activeTab === "hosts" && (
 					<>
 						<div className="px-4 sm:px-6 py-4 border-b border-secondary-200 dark:border-secondary-600 flex flex-col sm:flex-row sm:items-center gap-3">
@@ -572,20 +603,18 @@ const PackageDetail = () => {
 								/>
 							</div>
 							{/* Only pending update filter */}
-							<label className="inline-flex items-center gap-2 text-sm text-secondary-700 dark:text-white select-none whitespace-nowrap cursor-pointer">
-								<input
-									type="checkbox"
-									checked={onlyPending}
-									onChange={(e) => {
-										setOnlyPending(e.target.checked);
-										setCurrentPage(1);
-									}}
-									className="h-4 w-4 rounded border-secondary-300 dark:border-secondary-600 text-primary-600 focus:ring-primary-500"
-								/>
-								Only pending update
-							</label>
+							<Toggle
+								checked={onlyPending}
+								onChange={(value) => {
+									setOnlyPending(value);
+									setCurrentPage(1);
+								}}
+								label="Only pending update"
+								size="sm"
+								className="whitespace-nowrap"
+							/>
 							{/* Patch selected button */}
-							{canManageHosts() && selectedHostIds.size > 0 && (
+							{canManagePatching() && selectedHostIds.size > 0 && (
 								<button
 									type="button"
 									onClick={() => setShowMultiHostModal(true)}
@@ -603,21 +632,12 @@ const PackageDetail = () => {
 								<div className="flex items-center justify-center h-32">
 									<RefreshCw className="h-6 w-6 animate-spin text-primary-600" />
 								</div>
-							) : hostsError ? (
+							) : failedToLoad(hostsQuery) ? (
 								<div className="p-6">
-									<div className="bg-danger-50 border border-danger-200 rounded-md p-4">
-										<div className="flex">
-											<AlertTriangle className="h-5 w-5 text-danger-400" />
-											<div className="ml-3">
-												<h3 className="text-sm font-medium text-danger-800">
-													Error loading hosts
-												</h3>
-												<p className="text-sm text-danger-700 mt-1">
-													{hostsError.message || "Failed to load hosts"}
-												</p>
-											</div>
-										</div>
-									</div>
+									<LoadError
+										query={hostsQuery}
+										what="the hosts with this package"
+									/>
 								</div>
 							) : hosts.length === 0 ? (
 								<div className="text-center py-8">
@@ -634,6 +654,14 @@ const PackageDetail = () => {
 								<>
 									{/* Mobile Card Layout */}
 									<div className="md:hidden space-y-3 p-4">
+										{canManagePatching() && patchableOnPage.length > 0 && (
+											<MobileSelectAll
+												checked={allOnPageSelected}
+												onToggle={toggleAllOnPage}
+												label="Select all on page"
+												checkedLabel="Deselect all on page"
+											/>
+										)}
 										{hosts.map((host) => (
 											// biome-ignore lint/a11y/useSemanticElements: Complex card layout requires div
 											<div
@@ -651,7 +679,7 @@ const PackageDetail = () => {
 											>
 												{/* Host Name */}
 												<div className="flex items-center gap-3">
-													{canManageHosts() && isHostPatchable(host) && (
+													{canManagePatching() && isHostPatchable(host) && (
 														<button
 															type="button"
 															onClick={(e) => {
@@ -720,14 +748,18 @@ const PackageDetail = () => {
 																	className="text-xs"
 																/>
 															)}
+															<PossibleAppStoreUpdate
+																pkg={pkg}
+																hostRow={host}
+															/>
 															<WindowsBadges host={host} />
 														</div>
 													</div>
 													<div className="flex flex-col gap-2 items-end">
-														{canManageHosts() && (
+														{canManagePatching() && (
 															<NotPatchableTag host={host} />
 														)}
-														{canManageHosts() && isHostPatchable(host) && (
+														{canManagePatching() && isHostPatchable(host) && (
 															<button
 																type="button"
 																onClick={(e) => {
@@ -770,11 +802,11 @@ const PackageDetail = () => {
 									</div>
 
 									{/* Desktop Table Layout */}
-									<div className="hidden md:block">
+									<TableShell className="hidden md:block">
 										<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 											<thead className="bg-secondary-50 dark:bg-secondary-700">
 												<tr>
-													{canManageHosts() && (
+													{canManagePatching() && (
 														<th className="w-10 px-3 py-3 text-left">
 															<button
 																type="button"
@@ -804,26 +836,29 @@ const PackageDetail = () => {
 															</button>
 														</th>
 													)}
-													<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+													<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
 														Host
 													</th>
-													<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+													<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
 														Current Version
 													</th>
-													<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+													<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
 														Status
 													</th>
-													<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
-														Source Repo
+													<th
+														hidden={!showSource}
+														className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white"
+													>
+														{clientMode ? "Source" : "Source Repo"}
 													</th>
-													<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+													<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
 														Last Updated
 													</th>
-													<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+													<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
 														Reboot Required
 													</th>
-													{canManageHosts() && (
-														<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+													{canManagePatching() && (
+														<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
 															Actions
 														</th>
 													)}
@@ -836,7 +871,7 @@ const PackageDetail = () => {
 														className="hover:bg-secondary-50 dark:hover:bg-secondary-700 cursor-pointer transition-colors"
 														onClick={() => handleHostClick(host.hostId)}
 													>
-														{canManageHosts() && (
+														{canManagePatching() && (
 															<td
 																className="w-10 px-3 py-4"
 																onClick={(e) => e.stopPropagation()}
@@ -889,16 +924,23 @@ const PackageDetail = () => {
 															) : (
 																<UpToDateBadge host={host} className="w-fit" />
 															)}
+															<PossibleAppStoreUpdate
+																pkg={pkg}
+																hostRow={host}
+															/>
 															<div className="flex flex-wrap gap-1 mt-1 empty:hidden">
 																<WindowsBadges host={host} />
 															</div>
 														</td>
-														<td className="px-6 py-4 whitespace-nowrap">
+														<td
+															hidden={!showSource}
+															className="px-6 py-4 whitespace-nowrap"
+														>
 															{host.sourceRepoName || isWindowsHost(host) ? (
 																<SourceCell host={host} />
 															) : (
 																<span className="text-xs text-secondary-400 dark:text-secondary-400">
-																	&mdash;
+																	-
 																</span>
 															)}
 														</td>
@@ -922,7 +964,7 @@ const PackageDetail = () => {
 																</span>
 															)}
 														</td>
-														{canManageHosts() && (
+														{canManagePatching() && (
 															<td
 																className="px-6 py-4 whitespace-nowrap"
 																onClick={(e) => e.stopPropagation()}
@@ -962,7 +1004,7 @@ const PackageDetail = () => {
 												))}
 											</tbody>
 										</table>
-									</div>
+									</TableShell>
 
 									{/* Pagination */}
 									{totalPages > 1 && (
@@ -989,7 +1031,7 @@ const PackageDetail = () => {
 													type="button"
 													onClick={() => setCurrentPage(currentPage - 1)}
 													disabled={currentPage === 1}
-													className="px-3 py-1 text-xs sm:text-sm border border-secondary-300 dark:border-secondary-600 rounded disabled:opacity-50 disabled:cursor-not-allowed hover:bg-secondary-50 dark:hover:bg-secondary-700"
+													className="btn-outline px-3 py-1 text-xs sm:text-sm disabled:opacity-50 disabled:cursor-not-allowed"
 												>
 													Previous
 												</button>
@@ -1000,7 +1042,7 @@ const PackageDetail = () => {
 													type="button"
 													onClick={() => setCurrentPage(currentPage + 1)}
 													disabled={currentPage === totalPages}
-													className="px-3 py-1 text-xs sm:text-sm border border-secondary-300 dark:border-secondary-600 rounded disabled:opacity-50 disabled:cursor-not-allowed hover:bg-secondary-50 dark:hover:bg-secondary-700"
+													className="btn-outline px-3 py-1 text-xs sm:text-sm disabled:opacity-50 disabled:cursor-not-allowed"
 												>
 													Next
 												</button>
@@ -1015,7 +1057,9 @@ const PackageDetail = () => {
 
 				{activeTab === "activity" && (
 					<div className="p-4 sm:p-6">
-						{activityData === undefined ? (
+						{failedToLoad(activityQuery) ? (
+							<LoadError query={activityQuery} what="the upgrade activity" />
+						) : activityData === undefined ? (
 							<div className="flex justify-center py-12">
 								<RefreshCw className="h-6 w-6 animate-spin text-primary-600" />
 							</div>
@@ -1075,6 +1119,11 @@ const PackageDetail = () => {
 					mode="trigger"
 					patchType="patch_package"
 					packageNames={[patchConfirmTarget.packageName]}
+					notice={
+						macRowSource(pkg, patchConfirmTarget.host) === "app-store"
+							? APP_STORE_PATCH_NOTE
+							: undefined
+					}
 					lockHosts
 					lockPackages
 					presetHosts={[
@@ -1107,6 +1156,12 @@ const PackageDetail = () => {
 					mode="trigger"
 					patchType="patch_package"
 					packageNames={[pkg.name]}
+					notice={
+						macRowSource(pkg, firstMacHostRow(packageData.host_packages)) ===
+						"app-store"
+							? APP_STORE_PATCH_NOTE
+							: undefined
+					}
 					restrictHostIds={selectedHostIds}
 					onSuccess={(mode, info) => {
 						handlePatchWizardSuccess(mode, info);

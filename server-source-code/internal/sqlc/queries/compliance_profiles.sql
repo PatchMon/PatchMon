@@ -30,6 +30,9 @@ ON CONFLICT (name) DO UPDATE SET
     updated_at = NOW()
 RETURNING id, name, type, os_family, version, description, created_at, updated_at;
 
+-- name: SetComplianceProfileType :exec
+UPDATE compliance_profiles SET type = $2, updated_at = NOW() WHERE id = $1;
+
 -- name: CreateComplianceProfile :one
 INSERT INTO compliance_profiles (id, name, type, os_family, version, description, created_at, updated_at)
 VALUES ($1, $2, $3, $4, $5, $6, NOW(), NOW())

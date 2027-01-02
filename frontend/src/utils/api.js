@@ -1,8 +1,21 @@
 import axios from "axios";
+import { noteClientRefusal } from "../ee/msp/clientAccess";
+import { repeatWhenFree } from "../ee/msp/clientBusy";
+import {
+	isLicenseEventResponse,
+	LICENSE_MODULE_REQUIRED_EVENT,
+} from "./license";
 import { requestTokenRefresh } from "./sessionRefresh";
 import { consumeInteraction } from "./userActivity";
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || "/api/v1";
+
+export const LARGE_DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000;
+
+const ACCOUNT_LINK_TIMEOUT_MS = 30 * 1000;
+
+// Longer than the server's own limit of 55 seconds, so its message arrives.
+const AI_TIMEOUT_MS = 60 * 1000;
 
 // Create axios instance with default config
 // Uses httpOnly cookies for authentication (credentials: include)
@@ -68,18 +81,36 @@ const isSessionEndpoint = (url) =>
 api.interceptors.response.use(
 	(response) => response,
 	async (error) => {
-		if (error.response?.status !== 401) return Promise.reject(error);
+		const status = error.response?.status;
+		noteClientRefusal(status, error.response?.data);
+		const repeated = await repeatWhenFree(error, api);
+		if (repeated) return repeated;
+		if (isLicenseEventResponse(status, error.response?.data)) {
+			window.dispatchEvent(
+				new CustomEvent(LICENSE_MODULE_REQUIRED_EVENT, {
+					detail: error.response.data,
+				}),
+			);
+			return Promise.reject(error);
+		}
+		if (status !== 401) return Promise.reject(error);
 
 		// Don't redirect if we're on the login page or if it's a TFA-related error
 		const currentPath = window.location.pathname;
 		const config = error.config;
 		const requestUrl = config?.url || "";
 		const isTfaError =
-			requestUrl.includes("/verify-tfa") || requestUrl.includes("/tfa/");
+			requestUrl.includes("/verify-tfa") ||
+			requestUrl.includes("/tfa/") ||
+			requestUrl.includes("/auth/oidc/link") ||
+			requestUrl.includes("/auth/portal/callback");
 
 		if (currentPath === "/login" || isTfaError) {
 			return Promise.reject(error);
 		}
+
+		// A replay would run with whatever cookie the browser holds by then, so a ticket could go out as somebody else.
+		if (config?.noSessionReplay) return Promise.reject(error);
 
 		// Access tokens expire on a fixed schedule regardless of use, so most 401s
 		// here are an aged-out token rather than a dead session. Trade it for a
@@ -87,7 +118,8 @@ api.interceptors.response.use(
 		if (
 			config &&
 			!config._sessionRefreshAttempted &&
-			!isSessionEndpoint(requestUrl)
+			!isSessionEndpoint(requestUrl) &&
+			error.response.data?.code !== "session_ended"
 		) {
 			config._sessionRefreshAttempted = true;
 			try {
@@ -110,14 +142,33 @@ api.interceptors.response.use(
 	},
 );
 
+export const toQueryString = (params = {}) => {
+	const search = new URLSearchParams();
+	for (const [key, value] of Object.entries(params)) {
+		if (value === undefined || value === null) continue;
+		if (Array.isArray(value)) {
+			for (const item of value) search.append(key, String(item));
+		} else {
+			search.append(key, String(value));
+		}
+	}
+	return search.toString();
+};
+
 // Dashboard API
 export const dashboardAPI = {
 	getStats: () => api.get("/dashboard/stats"),
 	getNavigationStats: () => api.get("/dashboard/navigation-stats"),
-	getHosts: (params = {}) => {
-		const queryString = new URLSearchParams(params).toString();
-		return api.get(`/dashboard/hosts${queryString ? `?${queryString}` : ""}`);
+	getAttention: () => api.get("/dashboard/attention"),
+	getHosts: (params = {}, config) => {
+		const queryString = toQueryString(params);
+		return api.get(
+			`/dashboard/hosts${queryString ? `?${queryString}` : ""}`,
+			config,
+		);
 	},
+	getHostFacets: (params = {}, config) =>
+		api.get(`/dashboard/hosts/facets?${toQueryString(params)}`, config),
 	getHostOptions: (params = {}) => api.get("/hosts/options", { params }),
 	// Cheap host counts for the sidebar / navbar widgets — runs as a single
 	// COUNT query against `hosts`, returns sub-millisecond. Lets the
@@ -178,6 +229,11 @@ export const adminHostsAPI = {
 	deleteBulk: (hostIds) => api.delete("/hosts/bulk", { data: { hostIds } }),
 	regenerateCredentials: (hostId) =>
 		api.post(`/hosts/${hostId}/regenerate-credentials`),
+	getEnrollmentCode: (hostId, apiKey, macTools = false) =>
+		api.post(`/hosts/${hostId}/enrollment-code`, {
+			api_key: apiKey,
+			mac_tools: macTools,
+		}),
 	dismissIdentityConflict: (hostId) =>
 		api.post(`/hosts/${hostId}/identity-conflict/dismiss`),
 	updateGroup: (hostId, hostGroupId) =>
@@ -186,14 +242,10 @@ export const adminHostsAPI = {
 		api.put(`/hosts/${hostId}/groups`, { groupIds }),
 	bulkUpdateGroup: (hostIds, hostGroupId) =>
 		api.put("/hosts/bulk/group", { hostIds, hostGroupId }),
-	bulkUpdateGroups: (hostIds, groupIds) =>
-		api.put("/hosts/bulk/groups", { hostIds, groupIds }),
+	bulkAddGroups: (hostIds, groupIds) =>
+		api.post("/hosts/bulk/groups/add", { hostIds, groupIds }),
 	toggleAutoUpdate: (hostId, autoUpdate) =>
 		api.patch(`/hosts/${hostId}/auto-update`, { auto_update: autoUpdate }),
-	toggleHostDownAlerts: (hostId, enabled) =>
-		api.patch(`/hosts/${hostId}/host-down-alerts`, {
-			host_down_alerts_enabled: enabled,
-		}),
 	forceAgentUpdate: (hostId) => api.post(`/hosts/${hostId}/force-agent-update`),
 	refreshIntegrationStatus: (hostId) =>
 		api.post(`/hosts/${hostId}/refresh-integration-status`),
@@ -241,6 +293,7 @@ export const adminHostsAPI = {
 };
 
 export const dockerAPI = {
+	getHosts: (params) => api.get("/docker/hosts", { params }),
 	runImageChecks: () => api.post("/docker/image-checks/run"),
 };
 
@@ -265,6 +318,17 @@ export const adminUsersAPI = {
 	resetPassword: (userId, newPassword) =>
 		api.post(`/auth/admin/users/${userId}/reset-password`, { newPassword }),
 	unlinkOidc: (userId) => api.post(`/auth/admin/users/${userId}/unlink-oidc`),
+	unlinkDiscord: (userId) =>
+		api.post(`/auth/admin/users/${userId}/unlink-discord`),
+	unlinkPortal: (userId) =>
+		api.post(`/auth/admin/users/${userId}/unlink-portal`),
+	createdTokens: (userId) => api.get(`/auth/admin/users/${userId}/api-tokens`),
+	confirmEmail: (userId, email) =>
+		api.post(
+			`/auth/admin/users/${userId}/confirm-email`,
+			{ email },
+			{ noSessionReplay: true },
+		),
 	resetTfa: (userId, { password, tfaToken, newPassword }) =>
 		api.post(`/auth/admin/users/${userId}/reset-tfa`, {
 			password,
@@ -329,7 +393,29 @@ export const userPreferencesAPI = {
 // Agent File Management API
 export const agentFileAPI = {
 	getInfo: () => api.get("/hosts/agent/info"),
-	download: () => api.get("/hosts/agent/download", { responseType: "blob" }),
+	download: () =>
+		api.get("/hosts/agent/download", {
+			responseType: "blob",
+			timeout: LARGE_DOWNLOAD_TIMEOUT_MS,
+		}),
+	downloadMacOSPackage: () =>
+		api.get("/agent/macos-pkg", {
+			responseType: "blob",
+			timeout: LARGE_DOWNLOAD_TIMEOUT_MS,
+		}),
+};
+
+export const autoEnrollmentAPI = {
+	downloadMacOSProfile: (tokenId, secret, lockEnrolment, installMacTools) =>
+		api.post(
+			`/auto-enrollment/tokens/${tokenId}/macos-profile`,
+			{
+				secret,
+				lock_enrolment: lockEnrolment,
+				install_mac_tools: installMacTools,
+			},
+			{ responseType: "blob" },
+		),
 };
 
 // Repository API
@@ -357,39 +443,40 @@ export const dashboardPreferencesAPI = {
 	updateLayout: (layout) => api.put("/dashboard-preferences/layout", layout),
 };
 
-// Billing API (customer-facing; requires can_manage_billing + ADMIN_MODE on)
+export const readOnlyHostsAPI = {
+	getSummary: () => api.get("/hosts/read-only-summary"),
+};
+
+export const licenseAPI = {
+	getEntitlements: () => api.get("/license/entitlements"),
+	getStatus: () => api.get("/license/status"),
+	getSupport: () => api.get("/license/support"),
+	getReach: () => api.get("/license/reach", { timeout: 10000 }),
+	activate: (licenceKey) =>
+		api.post(
+			"/license/activate",
+			{ licence_key: licenceKey },
+			{ timeout: 30000 },
+		),
+	upload: (licence) => api.post("/license/upload", { licence }),
+	refresh: () => api.post("/license/refresh", {}, { timeout: 30000 }),
+	release: (localOnly = false) =>
+		api.post("/license/release", { local_only: localOnly }, { timeout: 30000 }),
+	startTrial: (email) =>
+		api.post("/license/trial", { email }, { timeout: 30000 }),
+	verifyTrial: (code) =>
+		api.post("/license/trial/verify", { code }, { timeout: 30000 }),
+	cancelTrial: () => api.post("/license/trial/cancel"),
+	redeemClaim: (code, entered = false) =>
+		api.post("/license/claim", { code, entered }, { timeout: 30000 }),
+	inspectClaim: (code, entered = false) =>
+		api.post("/license/claim/inspect", { code, entered }, { timeout: 30000 }),
+	downloadRequestFile: () =>
+		api.get("/license/request-file", { responseType: "blob" }),
+};
+
 export const billingAPI = {
-	getCurrent: () => api.get("/me/billing"),
-	createPortalSession: (returnUrl) =>
-		api.post("/me/billing/portal", { return_url: returnUrl }),
-	// Tier-change preview returns what {new_tier, interval, commit_hosts?}
-	// would cost today (prorated) and at next renewal without calling any
-	// mutating Stripe API. commit_hosts is annual-only (Phase 5e) and
-	// represents pre-committed capacity.
-	previewTierChange: ({ new_tier, interval, commit_hosts }) => {
-		const body = { new_tier, interval };
-		if (typeof commit_hosts === "number" && commit_hosts > 0) {
-			body.commit_hosts = commit_hosts;
-		}
-		return api.post("/me/billing/tier-change/preview", body);
-	},
-	// Apply the tier change. Upgrades charge immediately (always_invoice);
-	// downgrades are scheduled for current_period_end. commit_hosts is only
-	// honoured on annual intervals.
-	applyTierChange: ({ new_tier, interval, commit_hosts }) => {
-		const body = { new_tier, interval };
-		if (typeof commit_hosts === "number" && commit_hosts > 0) {
-			body.commit_hosts = commit_hosts;
-		}
-		return api.post("/me/billing/tier-change", body);
-	},
-	// Trigger an on-demand host-count sync. The server proxies to the
-	// regional provisioner which does a live count on the tenant DB and
-	// pushes the result through to the manager + Stripe. The response
-	// echoes the freshly-projected billing_state so the UI can render the
-	// new next-invoice estimate without waiting for the next poll.
-	// Timeout is bumped to 35s because the upstream chain can take 5-10s.
-	sync: () => api.post("/me/billing/sync", null, { timeout: 35000 }),
+	createPortalSession: () => api.post("/me/billing/portal"),
 };
 
 // Hosts API (for agent communication - kept for compatibility)
@@ -531,7 +618,7 @@ export const formatError = (error) => {
 
 /**
  * Module-level timezone used by all date formatting helpers.
- * Set once via setGlobalTimezone() when settings load.
+ * Set by publicSettingsQuery, the only query that may load the public settings.
  */
 let _globalTimezone = null;
 
@@ -598,20 +685,21 @@ export const versionAPI = {
 	testSshKey: (data) => api.post("/version/test-ssh-key", data),
 };
 
+export const serverStatusAPI = {
+	get: () => api.get("/server/status"),
+};
+
 // Agent Version API (Settings > Agent Version)
 export const agentVersionAPI = {
 	getInfo: () => api.get("/agent/version"),
 	checkUpdates: () => api.post("/agent/version/check"),
 	refresh: () => api.post("/agent/version/refresh"),
 	download: (arch, os) =>
-		api.get("/agent/download", { params: { arch, os }, responseType: "blob" }),
-};
-
-// RDP API (in-browser RDP for Windows hosts via guacd)
-// Must exceed the server's 12s agent handshake so its agent_timeout reply reaches the UI.
-export const rdpAPI = {
-	createTicket: (data) =>
-		api.post("/auth/rdp-ticket", data, { timeout: 20000 }),
+		api.get("/agent/download", {
+			params: { arch, os },
+			responseType: "blob",
+			timeout: LARGE_DOWNLOAD_TIMEOUT_MS,
+		}),
 };
 
 // Auth API
@@ -645,7 +733,8 @@ export const tfaAPI = {
 	verifySetup: (data) => api.post("/tfa/verify-setup", data),
 	disable: (data) => api.post("/tfa/disable", data),
 	status: () => api.get("/tfa/status"),
-	regenerateBackupCodes: () => api.post("/tfa/regenerate-backup-codes"),
+	regenerateBackupCodes: (data) =>
+		api.post("/tfa/regenerate-backup-codes", data),
 	verify: (data) => api.post("/tfa/verify", data),
 };
 
@@ -726,6 +815,11 @@ export const formatLiveUptime = (bootTimeIso, nowMs = Date.now()) => {
 export const searchAPI = {
 	global: (query, config = {}) =>
 		api.get("/search", { params: { q: query }, ...config }),
+	withTotals: (query, { limit = 10, signal } = {}) =>
+		api.get("/search", {
+			params: { q: query, limit, include_totals: true },
+			signal,
+		}),
 };
 
 // AI Terminal Assistant API
@@ -734,8 +828,9 @@ export const aiAPI = {
 	getProviders: () => api.get("/ai/providers"),
 	getSettings: () => api.get("/ai/settings"), // Admin only
 	updateSettings: (data) => api.put("/ai/settings", data),
-	testConnection: () => api.post("/ai/test"),
-	assist: (data) => api.post("/ai/assist", data),
+	testConnection: () =>
+		api.post("/ai/test", undefined, { timeout: AI_TIMEOUT_MS }),
+	assist: (data) => api.post("/ai/assist", data, { timeout: AI_TIMEOUT_MS }),
 	complete: (data) => api.post("/ai/complete", data),
 };
 
@@ -744,15 +839,132 @@ export const discordAPI = {
 	getConfig: () => api.get("/auth/discord/config"),
 	getSettings: () => api.get("/auth/discord/settings"),
 	updateSettings: (data) => api.put("/auth/discord/settings", data),
-	link: () => api.post("/auth/discord/link"),
+	link: (data) => api.post("/auth/discord/link", data),
 	unlink: () => api.post("/auth/discord/unlink"),
 };
 
 // OIDC / SSO API
 export const oidcAPI = {
+	pendingLink: () => api.get("/auth/oidc/link"),
+	confirmLink: (password, token) =>
+		api.post("/auth/oidc/link", { password, token }),
 	getSettings: () => api.get("/auth/oidc/settings"),
 	updateSettings: (data) => api.put("/auth/oidc/settings", data),
 	importFromEnv: () => api.post("/auth/oidc/settings/import-from-env"),
+};
+
+export const accountLinkAPI = {
+	getStatus: () => api.get("/account-link/status"),
+	getBilling: (page) =>
+		api.get("/account-link/billing", {
+			params: { page },
+			timeout: ACCOUNT_LINK_TIMEOUT_MS,
+		}),
+	portalLink: (screen, reference, { expectedUser, signal }) =>
+		api.post(
+			"/account-link/portal-link",
+			{ screen, ...(reference && { ref: reference }) },
+			{
+				headers: { "X-Expected-User": expectedUser },
+				noSessionReplay: true,
+				timeout: ACCOUNT_LINK_TIMEOUT_MS,
+				signal,
+			},
+		),
+	cloudStart: (returnPath, confirmEmail = null) =>
+		api.post("/account-link/cloud/start", {
+			return_path: returnPath,
+			confirm_email: confirmEmail,
+		}),
+	cloudComplete: (assertion) =>
+		api.post(
+			"/account-link/cloud/complete",
+			{ assertion },
+			{ timeout: ACCOUNT_LINK_TIMEOUT_MS },
+		),
+};
+
+const TICKET_SEND_TIMEOUT_MS = 130 * 1000;
+
+const ticketPath = (reference) =>
+	`/support/tickets/${encodeURIComponent(reference)}`;
+
+const sendTicketForm = (
+	url,
+	form,
+	{ idempotencyKey, expectedUser, onProgress, signal },
+) =>
+	api.post(url, form, {
+		headers: {
+			"Content-Type": "multipart/form-data",
+			"Idempotency-Key": idempotencyKey,
+			"X-Expected-User": expectedUser,
+		},
+		noSessionReplay: true,
+		timeout: TICKET_SEND_TIMEOUT_MS,
+		signal,
+		onUploadProgress: ({ loaded, total }) =>
+			onProgress?.(total > 0 ? Math.min(loaded / total, 1) : null),
+	});
+
+// A refused download carries its JSON answer as a blob.
+const withReadableAnswer = async (error) => {
+	const answer = error?.response?.data;
+	if (!(answer instanceof Blob) || answer.size > 10000) return error;
+	try {
+		error.response.data = JSON.parse(await answer.text());
+	} catch {}
+	return error;
+};
+
+export const fetchProfile = () =>
+	api.get("/auth/profile").then((res) => res.data?.user ?? null);
+
+export const supportTicketsAPI = {
+	getCover: () =>
+		api.get("/support/cover", { timeout: ACCOUNT_LINK_TIMEOUT_MS }),
+	list: ({ state, page }) =>
+		api.get("/support/tickets", {
+			params: { state, page },
+			timeout: ACCOUNT_LINK_TIMEOUT_MS,
+		}),
+	get: (reference) =>
+		api.get(ticketPath(reference), { timeout: ACCOUNT_LINK_TIMEOUT_MS }),
+	create: (form, options) => sendTicketForm("/support/tickets", form, options),
+	reply: (reference, form, options) =>
+		sendTicketForm(`${ticketPath(reference)}/replies`, form, options),
+	download: async (reference, id) => {
+		if (!/^\d{1,18}$/.test(id)) throw new Error("Invalid attachment");
+		try {
+			return await api.get(`${ticketPath(reference)}/attachments/${id}`, {
+				responseType: "blob",
+				timeout: TICKET_SEND_TIMEOUT_MS,
+			});
+		} catch (error) {
+			throw await withReadableAnswer(error);
+		}
+	},
+};
+
+const postEnrolment = (step, body, expectedUser) =>
+	api.post(`/support/enrolment${step}`, body, {
+		headers: { "X-Expected-User": expectedUser },
+		noSessionReplay: true,
+		timeout: ACCOUNT_LINK_TIMEOUT_MS,
+	});
+
+export const supportEnrolmentAPI = {
+	start: (expectedUser) => postEnrolment("", undefined, expectedUser),
+	resend: (expectedUser) => postEnrolment("/resend", undefined, expectedUser),
+	confirm: (code, expectedUser) =>
+		postEnrolment("/confirm", { code }, expectedUser),
+};
+
+export const portalAPI = {
+	callback: (assertion) => api.post("/auth/portal/callback", { assertion }),
+	getSettings: () => api.get("/auth/portal/settings"),
+	updateSettings: (enabled) =>
+		api.put("/auth/portal/settings", { portal_signin_enabled: enabled }),
 };
 
 // Alerts API
@@ -762,7 +974,11 @@ export const alertsAPI = {
 		const url = `/alerts${queryString ? `?${queryString}` : ""}`;
 		return api.get(url);
 	},
-	getAlertStats: () => api.get("/alerts/stats"),
+	getAlertStats: (params) => api.get("/alerts/stats", { params }),
+	getAlertOverview: () =>
+		api.get("/alerts/overview", {
+			params: { tz: Intl.DateTimeFormat().resolvedOptions().timeZone },
+		}),
 	getAlertTypes: () => api.get("/alerts/types"),
 	getAlert: (id) => api.get(`/alerts/${id}`),
 	getAlertHistory: (id) => api.get(`/alerts/${id}/history`),
@@ -774,6 +990,7 @@ export const alertsAPI = {
 	resolveAlert: (id) => api.put(`/alerts/${id}/resolve`),
 	getAlertConfig: () => api.get("/alerts/config"),
 	getAlertConfigByType: (alertType) => api.get(`/alerts/config/${alertType}`),
+	getHostDownEnabled: () => api.get("/alerts/config/host_down/enabled"),
 	updateAlertConfig: (alertType, config) =>
 		api.put(`/alerts/config/${alertType}`, config),
 	bulkUpdateAlertConfig: (configs) =>

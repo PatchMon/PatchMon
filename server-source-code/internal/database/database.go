@@ -18,7 +18,7 @@ type Pool struct {
 
 // NewPool creates a connection pool with retry logic.
 func NewPool(ctx context.Context, cfg *config.Config) (*Pool, error) {
-	poolCfg, err := pgxpool.ParseConfig(cfg.DatabaseURL)
+	poolCfg, err := pgxpool.ParseConfig(NormalizeURL(cfg.DatabaseURL))
 	if err != nil {
 		return nil, fmt.Errorf("parse database url: %w", err)
 	}
@@ -26,6 +26,7 @@ func NewPool(ctx context.Context, cfg *config.Config) (*Pool, error) {
 	poolCfg.MaxConns = safeconv.ClampToInt32(cfg.DBConnectionLimit)
 	poolCfg.ConnConfig.ConnectTimeout = time.Duration(cfg.DBConnectTimeout) * time.Second
 	setUTCTimeZone(poolCfg)
+	WithoutJIT(poolCfg)
 
 	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
 	if err != nil {

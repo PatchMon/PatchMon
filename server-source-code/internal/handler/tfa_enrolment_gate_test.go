@@ -12,6 +12,8 @@ import (
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store/storetest"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -175,7 +177,7 @@ func TestTfaEnrolmentGate(t *testing.T) {
 			}
 		}
 		hash := *x.reload(ctx, u.ID).PasswordHash
-		if err := x.users.UpdatePassword(ctx, u.ID, hash); err != nil {
+		if err := x.users.UpdatePasswordRevoking(ctx, u.ID, hash, store.AccessRevocation{}); err != nil {
 			t.Fatal(err)
 		}
 		for _, c := range [][3]string{
@@ -190,7 +192,7 @@ func TestTfaEnrolmentGate(t *testing.T) {
 	})
 
 	js := `[]`
-	if err := x.users.UpdateTfaEnabled(ctx, target.ID, &js); err != nil {
+	if err := x.users.UpdateTfaEnabledRevoking(ctx, target.ID, &js, store.AccessRevocation{}); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range refused[:4] {
@@ -210,9 +212,13 @@ func TestChangePasswordClearsForcedChange(t *testing.T) {
 		t.Fatalf("reset: %d %s", rec.Code, rec.Body.String())
 	}
 	h := &AuthHandler{cfg: &config.Config{}, users: x.users}
+	sess, err := storetest.Session(ctx, d, u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	change := func(cur, next string) int {
 		req := httptest.NewRequest(http.MethodPut, "/api/v1/auth/change-password", strings.NewReader(`{"currentPassword":"`+cur+`","newPassword":"`+next+`"}`))
-		req = req.WithContext(context.WithValue(req.Context(), middleware.UserIDKey, u.ID))
+		req = req.WithContext(context.WithValue(context.WithValue(req.Context(), middleware.UserIDKey, u.ID), middleware.SessionIDKey, sess.ID))
 		rec := httptest.NewRecorder()
 		h.ChangePassword(rec, req)
 		return rec.Code

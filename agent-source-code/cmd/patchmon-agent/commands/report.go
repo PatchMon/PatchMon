@@ -19,6 +19,7 @@ import (
 	"patchmon-agent/internal/network"
 	"patchmon-agent/internal/packages"
 	"patchmon-agent/internal/pkgversion"
+	"patchmon-agent/internal/procgroup"
 	"patchmon-agent/internal/repositories"
 	"patchmon-agent/internal/system"
 	"patchmon-agent/pkg/models"
@@ -35,7 +36,7 @@ var reportCmd = &cobra.Command{
 	Short: "Report system and package information to server",
 	Long:  "Collect and report system, package, and repository information to the PatchMon server.",
 	RunE: func(_ *cobra.Command, _ []string) error {
-		if err := checkRoot(); err != nil {
+		if err := checkPrivilege(); err != nil {
 			return err
 		}
 
@@ -71,11 +72,9 @@ func collectReportData() (*collectedReport, error) {
 	runtime.GC()
 
 	systemDetector := system.New(logger)
-	packageMgr := packages.New(logger, packages.CacheRefreshConfig{
-		Mode:   cfgManager.GetPackageCacheRefreshMode(),
-		MaxAge: cfgManager.GetPackageCacheRefreshMaxAge(),
-	})
+	packageMgr := packages.New(logger, cacheRefreshConfig())
 	packageMgr.SetAPKSecDBEnabled(cfgManager.GetAPKSecDBEnabled())
+	packageMgr.SetAppStoreLookupEnabled(cfgManager.GetAppStoreLookupEnabled())
 	repoMgr := repositories.New(logger)
 	hardwareMgr := hardware.New(logger)
 	networkMgr := network.New(logger)
@@ -142,6 +141,9 @@ func collectReportData() (*collectedReport, error) {
 	runTask("repos", func() { repoList, repoErr = repoMgr.GetRepositories() })
 
 	wg.Wait()
+	if procgroup.Stopping() {
+		return nil, procgroup.ErrStopping
+	}
 
 	for _, name := range []string{"os", "hostname", "packages"} {
 		if p, ok := taskPanics[name]; ok {
@@ -206,8 +208,10 @@ func collectReportData() (*collectedReport, error) {
 		ExecutionTime:          executionTime,
 		NeedsReboot:            needsReboot,
 		RebootReason:           rebootReason,
+		InstallWarning:         installWarning(),
 		PackageManager:         detectedPackageMgr,
 		AgentExecutionMs:       &executionMs,
+		HostPermissions:        hostPermissions(),
 	}
 	return &collectedReport{Payload: payload, StartAt: startTime}, nil
 }
@@ -252,9 +256,15 @@ func sendReport(outputJSON bool) error {
 
 	collected, err := collectReportData()
 	if err != nil {
+		if !outputJSON {
+			statusRecordReport(err)
+		}
 		return err
 	}
 	payload := collected.Payload
+	if !outputJSON {
+		statusRecordCollection(payload)
+	}
 
 	// Stamp the canonical hashes on every full report so the server's host
 	// row gets the up-to-date values. Failure here is logged but not fatal —
@@ -290,7 +300,9 @@ func sendReport(outputJSON bool) error {
 		return nil
 	}
 
-	return deliverReport(context.Background(), payload)
+	err = deliverReport(context.Background(), payload)
+	statusRecordReport(err)
+	return err
 }
 
 // deliverReport ships a full /hosts/update payload and runs the post-report
@@ -305,6 +317,7 @@ func deliverReport(ctx context.Context, payload *models.ReportPayload) error {
 	logger.Info("Sending report to PatchMon server...")
 	httpClient := client.New(cfgManager, logger)
 	response, err := httpClient.SendUpdate(ctx, payload)
+	reportBackoff.observe(err)
 	if err != nil {
 		return fmt.Errorf("failed to send report: %w", err)
 	}
@@ -322,8 +335,10 @@ func deliverReport(ctx context.Context, payload *models.ReportPayload) error {
 		}).Info("PatchMon agent update detected")
 
 		logger.Info("Automatically updating PatchMon agent to latest version...")
-		if deferred, err := updateAgentUnlessPatching(); err != nil {
-			logger.WithError(err).Warn("PatchMon agent update failed, but data was sent successfully")
+		if deferred, err := updateAgentUnlessPatching(); errors.Is(err, errUpdateSkipped) {
+			logger.WithField("reason", err.Error()).Info("PatchMon agent update not applied")
+		} else if err != nil {
+			logger.WithError(err).Warn("PatchMon agent update failed; the agent keeps running its current version, and data was sent successfully")
 		} else if !deferred {
 			logger.Info("PatchMon agent update completed successfully")
 			// updateAgent() will exit the process after restart, so we won't reach here
@@ -364,8 +379,10 @@ func deliverReport(ctx context.Context, payload *models.ReportPayload) error {
 					"latest":  versionInfo.LatestVersion,
 				}).Info("Update available, automatically updating...")
 
-				if deferred, err := updateAgentUnlessPatching(); err != nil {
-					logger.WithError(err).Warn("PatchMon agent update failed, but data was sent successfully")
+				if deferred, err := updateAgentUnlessPatching(); errors.Is(err, errUpdateSkipped) {
+					logger.WithField("reason", err.Error()).Info("PatchMon agent update not applied")
+				} else if err != nil {
+					logger.WithError(err).Warn("PatchMon agent update failed; the agent keeps running its current version, and data was sent successfully")
 				} else if !deferred {
 					logger.Info("PatchMon agent update completed successfully")
 					// updateAgent() will exit after restart, so this won't be reached
@@ -410,7 +427,8 @@ func sendIntegrationData() {
 	})
 
 	// Register available integrations
-	integrationMgr.Register(docker.New(logger))
+	dockerInteg := docker.New(logger)
+	integrationMgr.Register(dockerInteg)
 
 	// Future: integrationMgr.Register(proxmox.New(logger))
 	// Future: integrationMgr.Register(kubernetes.New(logger))
@@ -421,6 +439,7 @@ func sendIntegrationData() {
 	integrationData := integrationMgr.CollectAll(ctx)
 
 	if len(integrationData) == 0 {
+		statusRecordDocker(false, docker.Endpoint{}, nil)
 		logger.Debug("No integration data to send")
 		return
 	}
@@ -435,7 +454,12 @@ func sendIntegrationData() {
 
 	// Send Docker data if available
 	if dockerData, exists := integrationData["docker"]; exists && dockerData.Error == "" {
+		if dd, ok := dockerDataOf(dockerData); ok {
+			statusRecordDocker(true, dockerInteg.Endpoint(), dd)
+		}
 		sendDockerData(httpClient, dockerData, hostname, machineID)
+	} else {
+		statusRecordDocker(false, docker.Endpoint{}, nil)
 	}
 
 	// Future: Send other integration data here
@@ -445,6 +469,7 @@ func collectDockerInventory(ctx context.Context) *models.IntegrationData {
 	d := docker.New(logger)
 	defer func() { _ = d.Close() }()
 	if !d.IsAvailable() {
+		statusRecordDocker(false, docker.Endpoint{}, nil)
 		return nil
 	}
 	cctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
@@ -452,7 +477,11 @@ func collectDockerInventory(ctx context.Context) *models.IntegrationData {
 	data, err := d.Collect(cctx)
 	if err != nil {
 		logger.WithError(err).Warn("Failed to collect Docker data")
+		statusRecordDocker(true, d.Endpoint(), nil)
 		return nil
+	}
+	if dd, ok := dockerDataOf(data); ok {
+		statusRecordDocker(true, d.Endpoint(), dd)
 	}
 	return data
 }
@@ -574,7 +603,7 @@ func sendComplianceData(httpClient *client.Client, integrationData *models.Integ
 
 	response, err := httpClient.SendComplianceData(ctx, payload)
 	if err != nil {
-		logger.WithError(err).Warn("Failed to send compliance data (will retry on next report)")
+		warnUnlessStopping(err, "Failed to send compliance data (will retry on next report)")
 		return
 	}
 
@@ -629,12 +658,19 @@ func serverSupportsHashGate(resp *models.PingResponse) bool {
 //
 // On any failure runCheckIn falls back to legacy full-report behaviour so a
 // hashing bug, an old server, or a rejected partial cannot dark out the agent.
-func runCheckIn(ctx context.Context, forceFull bool) error {
+func runCheckIn(ctx context.Context, forceFull bool) (err error) {
 	logger.Debug("Starting hash-gated check-in")
+	defer func() { statusRecordReport(err) }()
+	if wait := client.LicenceHoldRemaining(); wait > 0 {
+		return fmt.Errorf("%w: next attempt in %s", client.ErrLicenceHeld, wait.Round(time.Minute))
+	}
 	if err := cfgManager.LoadCredentials(); err != nil {
 		return err
 	}
 	collected, err := collectReportData()
+	if err == nil {
+		statusRecordCollection(collected.Payload)
+	}
 	if err != nil {
 		// Hard collector failure (os/hostname/packages panic). Fall through
 		// to sendReport-style error propagation — the caller will log and
@@ -649,11 +685,13 @@ func runCheckIn(ctx context.Context, forceFull bool) error {
 		// updated. The next ping with empty hashes will force a full anyway,
 		// but doing it inline avoids an extra network round-trip.
 		logger.WithError(hashErr).Warn("hash computation failed; falling back to full report")
-		return deliverReport(ctx, payload)
+		if reportBackoff.heldError() == nil {
+			return deliverReport(ctx, payload)
+		}
 	}
 	payload.Hashes = hashes
 
-	if forceFull {
+	if forceFull && reportBackoff.heldError() == nil {
 		logger.WithField("every_n_ticks", forcedFullReportInterval).Info("Sending periodic forced full report")
 		return deliverReport(ctx, payload)
 	}
@@ -687,21 +725,23 @@ func runCheckIn(ctx context.Context, forceFull bool) error {
 			ComplianceHash: complianceHash,
 		},
 		Metrics: models.PingMetrics{
-			CPUCores:     intPtr(payload.CPUCores),
-			CPUModel:     strPtrIfNonEmpty(payload.CPUModel),
-			RAMInstalled: float64Ptr(payload.RAMInstalled),
-			SwapSize:     float64Ptr(payload.SwapSize),
-			DiskDetails:  payload.DiskDetails,
-			SystemUptime: strPtrIfNonEmpty(payload.SystemUptime),
-			BootTime:     payload.BootTime,
-			LoadAverage:  payload.LoadAverage,
-			NeedsReboot:  boolPtr(payload.NeedsReboot),
-			RebootReason: strPtrIfNonEmpty(payload.RebootReason),
+			CPUCores:       intPtr(payload.CPUCores),
+			CPUModel:       strPtrIfNonEmpty(payload.CPUModel),
+			RAMInstalled:   float64Ptr(payload.RAMInstalled),
+			SwapSize:       float64Ptr(payload.SwapSize),
+			DiskDetails:    payload.DiskDetails,
+			SystemUptime:   strPtrIfNonEmpty(payload.SystemUptime),
+			BootTime:       payload.BootTime,
+			LoadAverage:    payload.LoadAverage,
+			NeedsReboot:    boolPtr(payload.NeedsReboot),
+			RebootReason:   strPtrIfNonEmpty(payload.RebootReason),
+			InstallWarning: payload.InstallWarning,
 		},
 		AgentExecutionMs: payload.AgentExecutionMs,
 		HostID:           payload.HostID,
 		ConfigVersion:    payload.ConfigVersion,
 		MachineID:        payload.MachineID,
+		HostPermissions:  payload.HostPermissions,
 	}
 
 	httpClient := client.New(cfgManager, logger)
@@ -718,6 +758,9 @@ func runCheckIn(ctx context.Context, forceFull bool) error {
 		// not "nothing changed", so ship the full report we already
 		// collected — same content the pre-2.0.3 agent sent every tick.
 		logger.Info("Server does not advertise hash-gated check-in (pre-2.0.3), sending full report")
+		if held := reportBackoff.heldError(); held != nil {
+			return held
+		}
 		return deliverReport(ctx, payload)
 	}
 
@@ -746,19 +789,18 @@ func runCheckIn(ctx context.Context, forceFull bool) error {
 		}
 	}
 
+	var deferredErr error
 	if len(mainSections) > 0 {
-		if err := sendPartialReport(ctx, httpClient, payload, mainSections); err != nil {
-			// A rejected partial delivers nothing at all, and the server's
-			// stored hashes stay stale, so the next tick would build the
-			// same rejected payload — a permanent loop. Retry the tick as a
-			// full report instead: it uses the legacy (sections-free) shape,
-			// so a partial-specific rejection cannot repeat.
-			logger.WithError(err).Warn("partial report failed; falling back to a full report for this tick")
-			if fullErr := deliverReport(ctx, payload); fullErr != nil {
-				return fmt.Errorf("partial report failed (%v); full report fallback failed: %w", err, fullErr)
-			}
-			// deliverReport already uploaded docker inventory via
-			// sendIntegrationData; don't send it twice.
+		fullSent, err := sendMainSections(ctx, httpClient, payload, mainSections)
+		switch {
+		case errors.Is(err, errReportHeld) || isReportTooLarge(err) || errors.Is(err, client.ErrServerBusy):
+			deferredErr = err
+		case err != nil:
+			return err
+		}
+		// deliverReport already uploaded docker inventory via
+		// sendIntegrationData; don't send it twice.
+		if fullSent {
 			sendDockerNow = false
 		}
 	}
@@ -782,7 +824,26 @@ func runCheckIn(ctx context.Context, forceFull bool) error {
 		go runScheduledComplianceScan()
 	}
 
-	return nil
+	return deferredErr
+}
+
+// sendMainSections sends the stale main-report sections, at most one upload
+// per tick once the server has refused a report for its size.
+func sendMainSections(ctx context.Context, httpClient *client.Client, payload *models.ReportPayload, sections []string) (fullSent bool, err error) {
+	if held := reportBackoff.heldError(); held != nil {
+		return false, held
+	}
+	err = sendPartialReport(ctx, httpClient, payload, sections)
+	if err == nil || isReportTooLarge(err) || errors.Is(err, client.ErrServerBusy) {
+		return false, err
+	}
+	// A rejected partial would repeat every tick, so retry as a full report;
+	// not after a size refusal or from a busy server, which the full report can only make worse.
+	logger.WithError(err).Warn("partial report failed; falling back to a full report for this tick")
+	if fullErr := deliverReport(ctx, payload); fullErr != nil {
+		return false, fmt.Errorf("partial report failed (%v); full report fallback failed: %w", err, fullErr)
+	}
+	return true, nil
 }
 
 // sendPartialReport ships a /hosts/update payload constrained to the listed
@@ -853,7 +914,9 @@ func sendPartialReport(ctx context.Context, httpClient *client.Client, full *mod
 	logger.WithFields(logrus.Fields{
 		"sections": sections,
 	}).Info("Sending hash-gated partial report")
-	if _, err := httpClient.SendUpdate(ctx, partial); err != nil {
+	_, err := httpClient.SendUpdate(ctx, partial)
+	reportBackoff.observe(err)
+	if err != nil {
 		return fmt.Errorf("send partial report: %w", err)
 	}
 	return nil
@@ -936,6 +999,7 @@ func runScheduledComplianceScan() {
 	complianceScanCancelMu.Lock()
 	complianceScanSource = "scheduled"
 	complianceScanCancelMu.Unlock()
+	defer statusRecordCompliance()
 
 	defer func() {
 		complianceScanCancelMu.Lock()
@@ -982,7 +1046,7 @@ func runScheduledComplianceScan() {
 		if errors.Is(err, context.Canceled) {
 			logger.Info("Scheduled compliance scan was cancelled")
 		} else {
-			logger.WithError(err).Warn("Scheduled compliance scan failed")
+			warnUnlessStopping(err, "Scheduled compliance scan failed")
 		}
 		return
 	}
@@ -1006,4 +1070,13 @@ func runScheduledComplianceScan() {
 	sendComplianceData(httpClient, integrationData, hostname, machineID, "scheduled")
 
 	logger.WithField("elapsed_ms", time.Since(startTime).Milliseconds()).Info("Scheduled compliance scan completed")
+}
+
+// warnUnlessStopping logs err at Warn, or at Info when the work was abandoned because the agent is stopping.
+func warnUnlessStopping(err error, msg string) {
+	if errors.Is(err, procgroup.ErrStopping) {
+		logger.WithError(err).Info(msg)
+		return
+	}
+	logger.WithError(err).Warn(msg)
 }

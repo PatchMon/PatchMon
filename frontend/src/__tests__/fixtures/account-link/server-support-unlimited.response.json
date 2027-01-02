@@ -1,0 +1,19 @@
+{
+	"status": "active",
+	"deployment": "cloud",
+	"company": "Example Ltd",
+	"proof_due_at": "2026-12-28T23:30:00Z",
+	"support": {
+		"plan": "cloud_paid",
+		"included": true,
+		"best_effort": false,
+		"unlimited": true,
+		"allowed": null,
+		"used": 2,
+		"over": null,
+		"period_start": "2026-03-14",
+		"period_end": "2027-03-13",
+		"joins_open": false,
+		"as_of": "2026-12-21T23:30:00Z"
+	}
+}

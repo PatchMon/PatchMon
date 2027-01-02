@@ -20,7 +20,21 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { toastWarning } = vi.hoisted(() => ({ toastWarning: vi.fn() }));
+const { toastWarning, authState, getEffective } = vi.hoisted(() => ({
+	toastWarning: vi.fn(),
+	authState: { canReboot: true },
+	getEffective: vi.fn(),
+}));
+
+vi.mock("../../utils/hostPolicy", async (importOriginal) => ({
+	...(await importOriginal()),
+	hostPolicyAPI: { getEffective },
+}));
+
+vi.mock("../../contexts/AuthContext", async (importOriginal) => ({
+	...(await importOriginal()),
+	useAuthOptional: () => ({ canRebootHosts: () => authState.canReboot }),
+}));
 
 vi.mock("../../contexts/ToastContext", () => ({
 	useToast: () => ({
@@ -33,17 +47,22 @@ vi.mock("../../contexts/ToastContext", () => ({
 
 vi.mock("../../utils/api", () => ({
 	formatDate: (value) => String(value),
+	getGlobalTimezone: () => null,
 	packagesAPI: { getHosts: vi.fn() },
 }));
 
 vi.mock("../../utils/patchingApi", () => ({
 	patchingAPI: {
 		trigger: vi.fn(),
+		triggerBulk: vi.fn(),
 		approveRun: vi.fn(),
 		getPreviewRun: vi.fn(),
 	},
 	pollDryRunUntilDone: vi.fn(),
+	buildRunStreamURL: (id) => `ws://test/${id}`,
 	STILL_RUNNING_MESSAGE: "Validation is still running on the host.",
+	FOUR_EYES_WAITING_LABEL: "Waiting for approval by another user",
+	awaitsSecondApprover: (r) => r?.four_eyes === "approval_required",
 }));
 
 import PatchWizard from "../../components/PatchWizard";
@@ -55,6 +74,9 @@ import {
 	runMessageNotice,
 	skippedItemsSummary,
 } from "../../utils/patchRun";
+import { FakeSocket } from "../helpers/fakeSocket";
+
+vi.stubGlobal("WebSocket", FakeSocket);
 
 const HOSTS = [
 	{ id: "h1", friendly_name: "alpha", hostname: "alpha.local" },
@@ -75,6 +97,7 @@ const renderWizard = (presetHosts = HOSTS, extraProps = {}) => {
 		<QueryClientProvider client={queryClient}>
 			<PatchWizard
 				isOpen
+				stepped
 				onClose={onClose}
 				onSuccess={onSuccess}
 				mode="trigger"
@@ -117,7 +140,35 @@ const confirmButton = () =>
 		name: /Queue & patch|Approve & patch|Retry \d+ failed (host|run)/,
 	});
 
-const triggeredHosts = () => patchingAPI.trigger.mock.calls.map((c) => c[0]);
+const triggeredHosts = () =>
+	[
+		...patchingAPI.trigger.mock.calls.map((c, i) => [
+			patchingAPI.trigger.mock.invocationCallOrder[i],
+			[c[0]],
+		]),
+		...patchingAPI.triggerBulk.mock.calls.map((c, i) => [
+			patchingAPI.triggerBulk.mock.invocationCallOrder[i],
+			c[0],
+		]),
+	]
+		.sort((a, b) => a[0] - b[0])
+		.flatMap(([, ids]) => ids);
+
+const bulkFollowsTrigger = () =>
+	patchingAPI.triggerBulk.mockImplementation(async (hostIds, ...rest) => {
+		const perHost = patchingAPI.trigger.getMockImplementation();
+		const created = [];
+		const skipped = [];
+		for (const hostId of hostIds) {
+			try {
+				const res = await perHost(hostId, ...rest);
+				created.push({ host_id: hostId, patch_run_id: res.patch_run_id });
+			} catch (err) {
+				skipped.push({ host_id: hostId, reason: err.message });
+			}
+		}
+		return { batch_id: "b1", created, skipped };
+	});
 
 const approvedRunIds = () => patchingAPI.approveRun.mock.calls.map((c) => c[0]);
 
@@ -125,6 +176,7 @@ describe("PatchWizard partial-failure handling", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		patchingAPI.getPreviewRun.mockResolvedValue({});
+		bulkFollowsTrigger();
 	});
 
 	it("portals the overlay above the sidebar and removes it on unmount", () => {
@@ -193,6 +245,32 @@ describe("PatchWizard partial-failure handling", () => {
 
 		expect(onSuccess).toHaveBeenCalledWith("patch", {
 			runs: [{ hostId: "h1", runId: "run-h1", immediate: false }],
+			deferred: false,
+		});
+	});
+
+	it("reports a run held for a second approver as waiting, not queued", async () => {
+		patchingAPI.trigger.mockImplementation(async (hostId) => ({
+			patch_run_id: `run-${hostId}`,
+			run_at: new Date().toISOString(),
+			pending_approval: true,
+			four_eyes: "approval_required",
+		}));
+
+		const { onSuccess } = renderWizard(HOSTS.slice(0, 1));
+
+		await clickAndSettle(confirmButton());
+		await waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(1));
+
+		expect(onSuccess).toHaveBeenCalledWith("patch", {
+			runs: [
+				{
+					hostId: "h1",
+					runId: "run-h1",
+					immediate: false,
+					awaitingApproval: true,
+				},
+			],
 			deferred: false,
 		});
 	});
@@ -278,7 +356,7 @@ describe("PatchWizard partial-failure handling", () => {
 			const { onSuccess, onClose } = await submitWithOneFailure();
 
 			await act(async () => {
-				fireEvent.keyDown(window, { key: "Escape" });
+				fireEvent.keyDown(document.activeElement, { key: "Escape" });
 			});
 
 			expectReportedOnce(onSuccess);
@@ -560,6 +638,25 @@ describe("PatchWizard on Windows hosts", () => {
 		).toBeDisabled();
 	});
 
+	it("counts what Patch all takes in the chosen scope and names the rest", async () => {
+		patchingAPI.getPreviewRun.mockResolvedValue({
+			patch_all: { updates: 4, apps: 2, left_out: { driver: 1 } },
+		});
+		renderWizard(WIN, { initialStep: 0 });
+		expect(
+			await screen.findByText("6 updates are waiting for it on this host now."),
+		).toBeInTheDocument();
+		expect(screen.getByTestId("patch-all-left-out")).toHaveTextContent(
+			"1 driver update isn't included. Choose it with Patch selected.",
+		);
+		await clickAndSettle(
+			screen.getByRole("button", { name: "Applications (winget)" }),
+		);
+		expect(
+			screen.getByText("4 updates are waiting for it on this host now."),
+		).toBeInTheDocument();
+	});
+
 	it("sends the chosen scope with the Patch all trigger", async () => {
 		patchingAPI.trigger.mockResolvedValue({ patch_run_id: "r1" });
 		renderWizard(WIN, { initialStep: 0 });
@@ -792,6 +889,7 @@ describe("PatchWizard on Windows hosts", () => {
 			<QueryClientProvider client={queryClient}>
 				<PatchWizard
 					isOpen
+					stepped
 					onClose={vi.fn()}
 					mode="trigger"
 					patchType="patch_package"
@@ -992,7 +1090,7 @@ describe("PatchWizard validation lifecycle", () => {
 		});
 		const ui = (open) => (
 			<QueryClientProvider client={queryClient}>
-				<PatchWizard isOpen={open} {...p} />
+				<PatchWizard isOpen={open} stepped {...p} />
 			</QueryClientProvider>
 		);
 		const view = render(ui(true));
@@ -1053,6 +1151,127 @@ describe("PatchWizard validation lifecycle", () => {
 		).toBeInTheDocument();
 	});
 
+	describe("live output", () => {
+		const openSockets = () => FakeSocket.instances.filter((ws) => !ws.closed);
+		const say = (ws, msg) => act(async () => ws.emit(msg));
+
+		beforeEach(() => {
+			FakeSocket.instances = [];
+		});
+
+		it("streams the first host at once and shows its final output at the end", async () => {
+			let finish;
+			pollDryRunUntilDone.mockImplementation((runId, opts) =>
+				runId === "v-w1"
+					? new Promise((resolve) => {
+							finish = resolve;
+						})
+					: hangUntilAborted()(runId, opts),
+			);
+			renderOpen(props());
+			await startValidation();
+			expect(FakeSocket.instances.map((ws) => ws.url)).toEqual([
+				"ws://test/v-w1",
+			]);
+			const [ws] = FakeSocket.instances;
+			await act(async () => ws.open());
+			await say(ws, { type: "snapshot", shell_output: "Reading lists\n" });
+			await say(ws, { type: "chunk", chunk: "Inst KB1\rInst KB2" });
+			expect(screen.getByRole("log").textContent).toBe(
+				"Reading lists\nInst KB1\nInst KB2",
+			);
+			expect(screen.getByText("Live")).toBeInTheDocument();
+			const toggle = screen.getByRole("button", { name: "Hide live output" });
+			toggle.focus();
+			await act(async () =>
+				finish({ ...validated, shell_output: "The whole output" }),
+			);
+			expect(screen.getByRole("log")).toHaveTextContent("The whole output");
+			expect(screen.queryByText("Live")).toBeNull();
+			expect(document.activeElement).toHaveTextContent(
+				"Hide validation output",
+			);
+			expect(openSockets()).toHaveLength(0);
+		});
+
+		it("follows one host at a time and closes the socket on collapse", async () => {
+			pollDryRunUntilDone.mockImplementation(hangUntilAborted());
+			renderOpen(props());
+			await startValidation();
+			await clickAndSettle(
+				screen.getByRole("button", { name: "Show live output" }),
+			);
+			expect(openSockets().map((ws) => ws.url)).toEqual(["ws://test/v-w2"]);
+			await clickAndSettle(
+				screen.getByRole("button", { name: "Hide live output" }),
+			);
+			expect(openSockets()).toHaveLength(0);
+			expect(signals.some((sig) => sig.aborted)).toBe(false);
+		});
+
+		it.each(["Continue without waiting", "Cancel"])(
+			"closes the socket on %s",
+			async (name) => {
+				pollDryRunUntilDone.mockImplementation(hangUntilAborted());
+				renderOpen(props());
+				await startValidation();
+				expect(openSockets()).toHaveLength(1);
+				await clickAndSettle(screen.getByRole("button", { name }));
+				expect(openSockets()).toHaveLength(0);
+			},
+		);
+
+		it("shows the polled output when the socket fails", async () => {
+			let status;
+			pollDryRunUntilDone.mockImplementation(
+				hangUntilAborted((onStatus) => {
+					status = onStatus;
+				}),
+			);
+			renderOpen(props({ presetHosts: [WIN2[0]] }));
+			await startValidation();
+			await act(async () => FakeSocket.instances[0].close());
+			expect(
+				screen.getByText(/live connection is not available/),
+			).toBeInTheDocument();
+			await act(async () => status("running", { shell_output: "From a poll" }));
+			expect(screen.getByRole("log")).toHaveTextContent("From a poll");
+		});
+
+		it("prefers a newer poll over the text of a socket that failed", async () => {
+			let status;
+			pollDryRunUntilDone.mockImplementation(
+				hangUntilAborted((onStatus) => {
+					status = onStatus;
+				}),
+			);
+			renderOpen(props({ presetHosts: [WIN2[0]] }));
+			await startValidation();
+			const [ws] = FakeSocket.instances;
+			await act(async () => ws.open());
+			await act(async () => status("running", { shell_output: "old" }));
+			await say(ws, { type: "chunk", chunk: "a long text from the socket" });
+			await act(async () => ws.close());
+			expect(screen.getByRole("log")).toHaveTextContent("from the socket");
+			await act(async () => status("running", { shell_output: "newer" }));
+			expect(screen.getByRole("log").textContent).toBe("newer");
+		});
+
+		it("asks for the result as soon as the stream ends", async () => {
+			let wake;
+			pollDryRunUntilDone.mockImplementation((runId, opts) => {
+				wake = vi.fn();
+				opts.wake.addEventListener("wake", wake);
+				return hangUntilAborted()(runId, opts);
+			});
+			renderOpen(props({ presetHosts: [WIN2[0]] }));
+			await startValidation();
+			await say(FakeSocket.instances[0], { type: "done", stage: "validated" });
+			expect(wake).toHaveBeenCalledTimes(1);
+			expect(screen.queryByText(/live connection is not available/)).toBeNull();
+		});
+	});
+
 	it("moves on without waiting and stops polling", async () => {
 		pollDryRunUntilDone.mockImplementation(hangUntilAborted());
 		renderOpen(props());
@@ -1075,7 +1294,7 @@ describe("PatchWizard validation lifecycle", () => {
 		renderOpen(p);
 		await startValidation();
 		await act(async () => {
-			fireEvent.keyDown(window, { key: "Escape" });
+			fireEvent.keyDown(document.activeElement, { key: "Escape" });
 		});
 		expect(p.onClose).toHaveBeenCalledTimes(1);
 		expect(signals.every((sig) => sig.aborted)).toBe(true);
@@ -1138,6 +1357,190 @@ describe("PatchWizard validation lifecycle", () => {
 		).toBeInTheDocument();
 		expect(patchingAPI.approveRun).not.toHaveBeenCalled();
 		expect(patchingAPI.trigger).toHaveBeenCalledTimes(2);
+	});
+
+	describe("hosts without a passed dry run", () => {
+		const failedResult = {
+			status: "failed",
+			packages_affected: [],
+			shell_output: "",
+			error: "Not enough disk space",
+		};
+
+		const validateThenConfirmStep = async (results, presetHosts = WIN2) => {
+			pollDryRunUntilDone.mockImplementation(async (runId) => results[runId]);
+			renderOpen(props({ presetHosts }));
+			await clickAndSettle(
+				screen.getByRole("button", { name: "Run validation" }),
+			);
+			await waitFor(() =>
+				expect(
+					screen.getByRole("button", { name: /Re-run validation/ }),
+				).toBeInTheDocument(),
+			);
+			await nextUntilConfirm();
+		};
+
+		it("names the host and the reason, and leaves it out", async () => {
+			await validateThenConfirmStep({
+				"v-w1": validated,
+				"v-w2": failedResult,
+			});
+			expect(screen.getByRole("status")).toHaveTextContent(
+				/1 of 2 hosts did not pass the dry run: win-b\. It is left out/,
+			);
+			expect(screen.getByText("Not enough disk space")).toBeInTheDocument();
+			const confirm = screen.getByRole("button", { name: /Queue & patch/ });
+			expect(confirm).toHaveTextContent("Queue & patch 1 host");
+			await clickAndSettle(confirm);
+			await waitFor(() => expect(approvedRunIds()).toEqual(["v-w1"]));
+			expect(patchingAPI.trigger).toHaveBeenCalledTimes(2);
+			expect(patchingAPI.triggerBulk).not.toHaveBeenCalled();
+		});
+
+		it("patches the host when it is ticked", async () => {
+			await validateThenConfirmStep({
+				"v-w1": validated,
+				"v-w2": failedResult,
+			});
+			await clickAndSettle(
+				screen.getByRole("button", { name: "Patch win-b anyway" }),
+			);
+			const confirm = screen.getByRole("button", { name: /Queue & patch/ });
+			expect(confirm).toHaveTextContent("Queue & patch 2 hosts");
+			await clickAndSettle(confirm);
+			await waitFor(() => expect(patchingAPI.trigger).toHaveBeenCalledTimes(3));
+			const [hostId, , , , opts] = patchingAPI.trigger.mock.calls[2];
+			expect(hostId).toBe("w2");
+			expect(opts.dry_run).toBeUndefined();
+		});
+
+		it("cannot submit when no host passed and none is ticked", async () => {
+			await validateThenConfirmStep({
+				"v-w1": failedResult,
+				"v-w2": failedResult,
+			});
+			expect(
+				screen.getByRole("button", { name: /Queue & patch/ }),
+			).toBeDisabled();
+		});
+
+		it("forgets the tick when validation runs again", async () => {
+			await validateThenConfirmStep({
+				"v-w1": validated,
+				"v-w2": failedResult,
+			});
+			await clickAndSettle(
+				screen.getByRole("button", { name: "Patch win-b anyway" }),
+			);
+			for (let i = 0; i < 3; i++) {
+				await clickAndSettle(screen.getByRole("button", { name: /Back/ }));
+			}
+			await clickAndSettle(
+				screen.getByRole("button", { name: /Re-run validation/ }),
+			);
+			await waitFor(() =>
+				expect(
+					screen.getByRole("button", { name: /Re-run validation/ }),
+				).toBeInTheDocument(),
+			);
+			await nextUntilConfirm();
+			expect(
+				screen.getByRole("button", { name: /Queue & patch/ }),
+			).toHaveTextContent("Queue & patch 1 host");
+		});
+
+		it("still leaves it out after the scope was changed", async () => {
+			await validateThenConfirmStep({
+				"v-w1": validated,
+				"v-w2": failedResult,
+			});
+			await clickAndSettle(
+				screen.getByRole("button", { name: "Patch win-b anyway" }),
+			);
+			for (let i = 0; i < 3; i++) {
+				await clickAndSettle(screen.getByRole("button", { name: /Back/ }));
+			}
+			for (let i = 0; i < 2; i++) {
+				await clickAndSettle(
+					screen.getByRole("button", { name: /Applications \(winget\)/ }),
+				);
+			}
+			await clickAndSettle(
+				screen.getByRole("button", { name: "Skip validation" }),
+			);
+			await nextUntilConfirm();
+			expect(
+				screen.getByText(
+					"Its last dry run did not pass: Not enough disk space",
+				),
+			).toBeInTheDocument();
+			expect(
+				screen.getByRole("button", { name: /Queue & patch/ }),
+			).toHaveTextContent("Queue & patch 1 host");
+		});
+
+		it("leaves out a host whose dry run could not be started", async () => {
+			patchingAPI.trigger.mockImplementation(async (hostId) => {
+				if (hostId === "w2") throw new Error("Agent too old");
+				return { patch_run_id: `v-${hostId}` };
+			});
+			await validateThenConfirmStep({ "v-w1": validated });
+			await clickAndSettle(
+				screen.getByRole("button", { name: /Queue & patch/ }),
+			);
+			await waitFor(() => expect(approvedRunIds()).toEqual(["v-w1"]));
+			expect(patchingAPI.trigger).toHaveBeenCalledTimes(2);
+		});
+
+		it("does not submit it for approval either", async () => {
+			pollDryRunUntilDone.mockImplementation(async (runId) =>
+				runId === "v-w1" ? validated : failedResult,
+			);
+			renderOpen(props());
+			await clickAndSettle(
+				screen.getByRole("button", { name: "Run validation" }),
+			);
+			await waitFor(() =>
+				expect(
+					screen.getByRole("button", { name: /Re-run validation/ }),
+				).toBeInTheDocument(),
+			);
+			await clickAndSettle(screen.getByRole("button", { name: /Next/ }));
+			await clickAndSettle(screen.getByRole("button", { name: /Next/ }));
+			await clickAndSettle(
+				screen.getByRole("button", { name: /^Submit for approval/ }),
+			);
+			await clickAndSettle(screen.getByRole("button", { name: /Next/ }));
+			await clickAndSettle(
+				screen.getByRole("button", { name: "Submit for approval" }),
+			);
+			expect(patchingAPI.trigger).toHaveBeenCalledTimes(2);
+			expect(patchingAPI.triggerBulk).not.toHaveBeenCalled();
+		});
+
+		it("leaves out hosts whose dry run had not started when the user moved on", async () => {
+			const six = ["a", "b", "c", "d", "e", "f"].map((id) => ({
+				id,
+				friendly_name: `win-${id}`,
+				hostname: `win-${id}`,
+				os_type: "Windows 11",
+			}));
+			pollDryRunUntilDone.mockImplementation(hangUntilAborted());
+			renderOpen(props({ presetHosts: six }));
+			await startValidation();
+			await clickAndSettle(
+				screen.getByRole("button", { name: "Continue without waiting" }),
+			);
+			await nextUntilConfirm();
+			expect(
+				screen.getByRole("button", { name: /Queue & patch/ }),
+			).toBeDisabled();
+			expect(
+				screen.getByRole("button", { name: "Patch win-f anyway" }),
+			).toBeInTheDocument();
+			expect(patchingAPI.trigger).toHaveBeenCalledTimes(5);
+		});
 	});
 
 	it("approves an offline host's pending validation instead of re-triggering", async () => {
@@ -1219,6 +1622,24 @@ describe("PatchWizard validation lifecycle", () => {
 			expect(patchingAPI.trigger).toHaveBeenCalledTimes(1);
 		});
 
+		it("leaves the validation run waiting where the policy needs a second person", async () => {
+			getEffective.mockResolvedValue({
+				approval: { approver_must_differ: true },
+			});
+			try {
+				await validateAndSubmit(cleanResult);
+				await waitFor(() =>
+					expect(
+						screen.getByText("Waiting for approval by another user"),
+					).toBeInTheDocument(),
+				);
+				expect(patchingAPI.approveRun).not.toHaveBeenCalled();
+				expect(patchingAPI.trigger).toHaveBeenCalledTimes(1);
+			} finally {
+				getEffective.mockReset();
+			}
+		});
+
 		it("triggers afresh when a validated selection changed", async () => {
 			await validateAndSubmit(cleanResult, { deselect: true });
 			await waitFor(() => expect(patchingAPI.trigger).toHaveBeenCalledTimes(2));
@@ -1231,6 +1652,24 @@ describe("PatchWizard validation lifecycle", () => {
 				["pkg-a"],
 			]);
 			expect(opts.dry_run).toBeUndefined();
+		});
+
+		it("says an offline host waits where the policy needs a second person", async () => {
+			getEffective.mockResolvedValue({
+				approval: { approver_must_differ: true },
+			});
+			try {
+				await validateAndSubmit(offlineResult);
+				expect(
+					screen.getByText(
+						/It waits for approval\. If it is approved before the host is back online/,
+					),
+				).toBeInTheDocument();
+				expect(screen.queryByText(/will patch without validation/)).toBeNull();
+				expect(patchingAPI.approveRun).not.toHaveBeenCalled();
+			} finally {
+				getEffective.mockReset();
+			}
 		});
 
 		it("says an offline host will patch without validation", async () => {
@@ -1300,4 +1739,486 @@ describe("PatchWizard validation lifecycle", () => {
 			);
 		});
 	});
+});
+
+describe("PatchWizard bulk trigger and reboot policy", () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+		patchingAPI.getPreviewRun.mockResolvedValue({});
+		patchingAPI.trigger.mockImplementation(async (hostId) => ({
+			patch_run_id: `run-${hostId}`,
+		}));
+		bulkFollowsTrigger();
+	});
+
+	const goToConfirm = async () => {
+		for (let i = 0; i < 4; i++) {
+			if (screen.queryByRole("button", { name: /Queue & patch/ })) return;
+			await clickAndSettle(screen.getByRole("button", { name: /Next/ }));
+		}
+	};
+
+	it("sends several hosts in one bulk request", async () => {
+		const { onSuccess } = renderWizard();
+		await clickAndSettle(confirmButton());
+		await waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(1));
+		expect(patchingAPI.trigger).not.toHaveBeenCalled();
+		expect(patchingAPI.triggerBulk).toHaveBeenCalledTimes(1);
+		const [hostIds, patchType, packages, opts] =
+			patchingAPI.triggerBulk.mock.calls[0];
+		expect(hostIds).toEqual(["h1", "h2", "h3"]);
+		expect(patchType).toBe("patch_all");
+		expect(packages).toBeNull();
+		expect(opts).toMatchObject({
+			reboot_policy: "never",
+			max_concurrent: 5,
+			stagger_seconds: 0,
+		});
+	});
+
+	it("carries the reboot policy, concurrency and stagger from the Timing step", async () => {
+		renderWizard(HOSTS, { initialStep: 0 });
+		fireEvent.change(screen.getByLabelText("Reboot after patching"), {
+			target: { value: "always" },
+		});
+		fireEvent.change(screen.getByLabelText("Hosts patching at once"), {
+			target: { value: "10" },
+		});
+		fireEvent.change(screen.getByLabelText("Seconds between host starts"), {
+			target: { value: "30" },
+		});
+		await goToConfirm();
+		await clickAndSettle(confirmButton());
+		await waitFor(() =>
+			expect(patchingAPI.triggerBulk).toHaveBeenCalledTimes(1),
+		);
+		expect(patchingAPI.triggerBulk.mock.calls[0][3]).toMatchObject({
+			reboot_policy: "always",
+			max_concurrent: 10,
+			stagger_seconds: 30,
+		});
+	});
+
+	it("hides the concurrency fields and sends the reboot policy for one host", async () => {
+		renderWizard(HOSTS.slice(0, 1), { initialStep: 0 });
+		expect(screen.queryByLabelText("Hosts patching at once")).toBeNull();
+		fireEvent.change(screen.getByLabelText("Reboot after patching"), {
+			target: { value: "if_required" },
+		});
+		await goToConfirm();
+		await clickAndSettle(confirmButton());
+		await waitFor(() => expect(patchingAPI.trigger).toHaveBeenCalledTimes(1));
+		expect(patchingAPI.triggerBulk).not.toHaveBeenCalled();
+		expect(patchingAPI.trigger.mock.calls[0][4]).toMatchObject({
+			reboot_policy: "if_required",
+		});
+	});
+
+	it("shows a skipped host's reason and retries only that host", async () => {
+		patchingAPI.triggerBulk.mockResolvedValueOnce({
+			batch_id: "b1",
+			created: [
+				{ host_id: "h1", patch_run_id: "run-h1" },
+				{ host_id: "h3", patch_run_id: "run-h3" },
+			],
+			skipped: [{ host_id: "h2", reason: "Host already has an active run" }],
+		});
+		const { onSuccess } = renderWizard();
+		await clickAndSettle(confirmButton());
+		await waitFor(() =>
+			expect(
+				screen.getByRole("button", { name: /Retry 1 failed host/ }),
+			).toBeInTheDocument(),
+		);
+		expect(
+			screen.getAllByText(/Host already has an active run/).length,
+		).toBeGreaterThan(0);
+		await clickAndSettle(confirmButton());
+		expect(triggeredHosts()).toEqual(["h1", "h2", "h3", "h2"]);
+		expect(onSuccess).toHaveBeenCalledTimes(1);
+	});
+
+	it("marks every host failed when the bulk request itself fails", async () => {
+		patchingAPI.triggerBulk.mockRejectedValueOnce(new Error("network down"));
+		const { onSuccess } = renderWizard(HOSTS.slice(0, 2));
+		await clickAndSettle(confirmButton());
+		await waitFor(() =>
+			expect(
+				screen.getByRole("button", { name: /Retry 2 failed hosts/ }),
+			).toBeInTheDocument(),
+		);
+		expect(onSuccess).not.toHaveBeenCalled();
+	});
+
+	describe("without the Reboot Hosts permission", () => {
+		beforeEach(() => {
+			authState.canReboot = false;
+		});
+		afterEach(() => {
+			authState.canReboot = true;
+		});
+
+		it("locks Reboot after patching to Never and sends no reboot", async () => {
+			renderWizard(HOSTS.slice(0, 1), { initialStep: 0 });
+			const select = screen.getByLabelText("Reboot after patching");
+			expect(select).toBeDisabled();
+			expect(select).toHaveValue("never");
+			expect(
+				screen.getByText(/needs the Reboot Hosts permission/),
+			).toBeInTheDocument();
+			await goToConfirm();
+			await clickAndSettle(confirmButton());
+			await waitFor(() => expect(patchingAPI.trigger).toHaveBeenCalledTimes(1));
+			expect(patchingAPI.trigger.mock.calls[0][4].reboot_policy).toBe("never");
+		});
+	});
+
+	it("explains a reboot permission refusal from the server", async () => {
+		patchingAPI.trigger.mockRejectedValue({
+			response: {
+				status: 403,
+				data: { code: "reboot_permission_required", error: "forbidden" },
+			},
+		});
+		renderWizard(HOSTS.slice(0, 1));
+		await clickAndSettle(confirmButton());
+		expect(
+			(await screen.findAllByText(/needs the Reboot Hosts permission/)).length,
+		).toBeGreaterThan(0);
+	});
+
+	it("shares one batch across bulk requests so the concurrency cap is global", async () => {
+		const mixed = [
+			{ id: "w1", friendly_name: "win", hostname: "win", os_type: "windows" },
+			...HOSTS.slice(0, 2),
+		];
+		const { onSuccess } = renderWizard(mixed);
+		await clickAndSettle(confirmButton());
+		await waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(1));
+		expect(patchingAPI.trigger).not.toHaveBeenCalled();
+		expect(patchingAPI.triggerBulk).toHaveBeenCalledTimes(2);
+		const [first, second] = patchingAPI.triggerBulk.mock.calls;
+		expect(first[3].batch_id).toBeUndefined();
+		expect(second[3].batch_id).toBe("b1");
+		expect([...first[0], ...second[0]].sort()).toEqual(["h1", "h2", "w1"]);
+	});
+
+	it("shows the batch's own settings when they differ from the inputs", async () => {
+		patchingAPI.triggerBulk.mockResolvedValueOnce({
+			batch_id: "b1",
+			batch: { max_concurrent: 2, stagger_seconds: 10 },
+			created: [{ host_id: "h1", patch_run_id: "run-h1" }],
+			skipped: [{ host_id: "h2", reason: "busy" }],
+		});
+		renderWizard(HOSTS.slice(0, 2));
+		await clickAndSettle(confirmButton());
+		expect(
+			await screen.findByText(/This batch runs 2 at once with 10s/),
+		).toBeInTheDocument();
+	});
+});
+
+describe("PatchWizard offline hosts", () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+		patchingAPI.getPreviewRun.mockImplementation(async (hostId) => ({
+			host_id: hostId,
+			agent_connected: hostId === "h1",
+		}));
+		patchingAPI.trigger.mockImplementation(async (hostId) => ({
+			patch_run_id: `run-${hostId}`,
+		}));
+		bulkFollowsTrigger();
+	});
+
+	it("names the offline hosts before submit and flags their runs", async () => {
+		const { onSuccess } = renderWizard();
+
+		expect(
+			await screen.findByText("2 of 3 hosts are offline:"),
+		).toBeInTheDocument();
+		expect(
+			screen.getByText(/bravo, charlie\. Their runs are queued/),
+		).toBeInTheDocument();
+
+		await clickAndSettle(confirmButton());
+		await waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(1));
+		expect(onSuccess).toHaveBeenCalledWith("patch", {
+			runs: [
+				{ hostId: "h1", runId: "run-h1", immediate: false },
+				{
+					hostId: "h2",
+					runId: "run-h2",
+					immediate: false,
+					agentOffline: true,
+				},
+				{
+					hostId: "h3",
+					runId: "run-h3",
+					immediate: false,
+					agentOffline: true,
+				},
+			],
+			deferred: false,
+		});
+	});
+
+	it("lets the user leave the offline hosts out", async () => {
+		const { onSuccess } = renderWizard();
+
+		await clickAndSettle(
+			await screen.findByRole("button", { name: "Leave offline hosts out" }),
+		);
+		expect(screen.queryByText(/hosts are offline/)).toBeNull();
+
+		await clickAndSettle(confirmButton());
+		await waitFor(() => expect(onSuccess).toHaveBeenCalledTimes(1));
+		expect(triggeredHosts()).toEqual(["h1"]);
+		expect(onSuccess.mock.calls[0][1].runs).toEqual([
+			{ hostId: "h1", runId: "run-h1", immediate: false },
+		]);
+	});
+
+	it("does not offer to leave out the only host", async () => {
+		renderWizard(HOSTS.slice(1, 2));
+		expect(
+			await screen.findByText("This host is offline."),
+		).toBeInTheDocument();
+		expect(
+			screen.queryByRole("button", { name: "Leave offline hosts out" }),
+		).toBeNull();
+	});
+});
+
+describe("PatchWizard host policy on the Timing step", () => {
+	const weekly = {
+		winning_policy: {
+			id: "p1",
+			name: "Weekly window",
+			via: "group",
+			group_name: "Production",
+		},
+		schedule: {
+			trigger: "recurring",
+			recurrence: "weekly",
+			weekdays: [0],
+			window_start: "02:00",
+			timezone: "Europe/London",
+		},
+	};
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		patchingAPI.getPreviewRun.mockResolvedValue({
+			policy_name: "Default (immediate)",
+			policy_id: "",
+			run_at_iso: "2026-12-03T10:00:00Z",
+			agent_connected: true,
+		});
+		getEffective.mockResolvedValue(weekly);
+	});
+
+	it("names the host policy that applies and links to Host Policies", async () => {
+		renderWizard(HOSTS.slice(0, 1), { initialStep: 0 });
+		const select = await screen.findByRole("combobox", {
+			name: "Host policy for alpha",
+		});
+		await waitFor(() =>
+			expect(select).toHaveDisplayValue("Use host policy (Weekly window)"),
+		);
+		expect(getEffective).toHaveBeenCalledWith("h1");
+		expect(
+			screen.getByText(/Weekly window also patches on its own/),
+		).toHaveTextContent("A run you start here does not wait for that schedule");
+		const link = screen.getByRole("link", { name: /Host Policies/ });
+		expect(link).toHaveAttribute("href", "/policies");
+		expect(link).toHaveAttribute("target", "_blank");
+		expect(screen.queryByText(/Patching → Policies/)).toBeNull();
+		expect(screen.queryByText(/Default \(immediate\)/)).toBeNull();
+	});
+
+	it("says which host policy sets the start time", async () => {
+		patchingAPI.getPreviewRun.mockResolvedValue({
+			policy_name: "Nightly 03:00",
+			policy_id: "p2",
+			patch_delay_type: "fixed_time",
+			timing_source: {
+				kind: "host",
+				policy_id: "p2",
+				policy_name: "Nightly 03:00",
+			},
+			run_at_iso: "2026-12-04T03:00:00Z",
+			agent_connected: true,
+		});
+		getEffective.mockResolvedValue({
+			winning_policy: { id: "p2", name: "Nightly 03:00", via: "host" },
+			schedule: { trigger: "manual" },
+		});
+		renderWizard(HOSTS.slice(0, 1), { initialStep: 0 });
+		expect(
+			await screen.findByText("Start time set by host policy Nightly 03:00."),
+		).toBeInTheDocument();
+		expect(screen.queryByText(/also patches on its own/)).toBeNull();
+		fireEvent.change(
+			screen.getByRole("combobox", { name: "Host policy for alpha" }),
+			{
+				target: { value: "immediate" },
+			},
+		);
+		expect(screen.queryByText(/Start time set/)).toBeNull();
+	});
+
+	it("says when the host itself sets the start time", async () => {
+		patchingAPI.getPreviewRun.mockResolvedValue({
+			policy_name: "Weekly window",
+			policy_id: "p1",
+			patch_delay_type: "delayed",
+			timing_source: { kind: "host" },
+			run_at_iso: "2026-12-04T03:00:00Z",
+		});
+		renderWizard(HOSTS.slice(0, 1), { initialStep: 0 });
+		expect(
+			await screen.findByText("Start time set on this host."),
+		).toBeInTheDocument();
+	});
+
+	it("shows no start time note for a policy that starts runs at once", async () => {
+		patchingAPI.getPreviewRun.mockResolvedValue({
+			policy_name: "Weekly window",
+			policy_id: "p1",
+			patch_delay_type: "immediate",
+			timing_source: {
+				kind: "default",
+				policy_id: "d",
+				policy_name: "Default",
+			},
+			run_at_iso: "2026-12-04T03:00:00Z",
+		});
+		renderWizard(HOSTS.slice(0, 1), { initialStep: 0 });
+		expect(await screen.findByText("Immediately")).toBeInTheDocument();
+		expect(screen.queryByText(/Start time set/)).toBeNull();
+	});
+
+	it.each([
+		["Timing", 0],
+		["Submit", undefined],
+	])(
+		"does not say Immediately on the %s step when no start time is set",
+		async (_, initialStep) => {
+			patchingAPI.getPreviewRun.mockResolvedValue({
+				policy_name: "Lost",
+				policy_id: "p1",
+				patch_delay_type: "delayed",
+				run_at_iso: null,
+				timing_error:
+					"The host policy Lost sets a delay for manual patch runs, but no number of minutes. Set it in Host Policies, or choose to run immediately",
+			});
+			renderWizard(
+				HOSTS.slice(0, 1),
+				initialStep === undefined ? {} : { initialStep },
+			);
+			expect(await screen.findByText("No start time set")).toBeInTheDocument();
+			expect(screen.getByRole("alert")).toHaveTextContent(
+				"no number of minutes",
+			);
+			expect(screen.queryByText("Immediately")).toBeNull();
+			fireEvent.click(screen.getByRole("button", { name: "Run immediately" }));
+			expect(await screen.findByText("Immediately")).toBeInTheDocument();
+			expect(screen.queryByText("No start time set")).toBeNull();
+		},
+	);
+
+	it("shows the host policy on the Submit step", async () => {
+		renderWizard(HOSTS.slice(0, 1));
+		expect(
+			await screen.findByText("Host policy: Weekly window"),
+		).toBeInTheDocument();
+	});
+});
+
+describe("PatchWizard approval and timing", () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+		patchingAPI.getPreviewRun.mockResolvedValue({
+			patch_delay_type: "immediate",
+		});
+		const answer = { patch_run_id: "r", run_at: null };
+		patchingAPI.trigger.mockResolvedValue(answer);
+		patchingAPI.triggerBulk.mockImplementation(async (hostIds) => ({
+			created: hostIds.map((host_id) => ({ host_id, ...answer })),
+			skipped: [],
+		}));
+	});
+	afterEach(() => getEffective.mockReset());
+
+	const cases = [];
+	for (const count of [1, 3])
+		for (const decision of ["approve_now", "submit"])
+			for (const timing of ["default", "immediate"])
+				for (const held of count === 1 ? [0, 1] : [0, 1, 3])
+					cases.push({ count, decision, timing, held });
+
+	it.each(cases)(
+		"$count host(s), $decision, $timing timing, $held with a second approver",
+		async ({ count, decision, timing, held }) => {
+			const presetHosts = HOSTS.slice(0, count);
+			getEffective.mockImplementation(async (id) => ({
+				approval: {
+					approver_must_differ:
+						presetHosts.findIndex((h) => h.id === id) < held,
+				},
+			}));
+			renderWizard(presetHosts, { initialStep: 0 });
+			if (timing === "immediate") {
+				const choices = screen
+					.getAllByRole("combobox")
+					.filter((s) => s.querySelector('option[value="immediate"]'));
+				expect(choices).toHaveLength(count);
+				for (const choice of choices)
+					fireEvent.change(choice, { target: { value: "immediate" } });
+			}
+			await clickAndSettle(screen.getByRole("button", { name: /Next/ }));
+			if (decision === "submit")
+				await clickAndSettle(
+					screen.getByRole("button", { name: /^Submit for approval/ }),
+				);
+			const step = () => screen.getByRole("dialog").textContent;
+			if (decision === "submit") {
+				await waitFor(() =>
+					expect(step().includes("no one else can approve")).toBe(held < count),
+				);
+				expect(step()).not.toContain("another person's");
+			} else if (held === 0) {
+				await act(() => Promise.resolve());
+				expect(step()).not.toMatch(
+					/another person|waits? for approval\. (?!Review)/,
+				);
+				expect(step()).not.toContain("this creates");
+			} else {
+				await waitFor(() => expect(step()).toContain("another person's"));
+			}
+			await clickAndSettle(screen.getByRole("button", { name: /Next/ }));
+			const waiting = decision === "submit" ? count : held;
+			await waitFor(() =>
+				expect(screen.queryAllByText("After it is approved")).toHaveLength(
+					waiting,
+				),
+			);
+			await clickAndSettle(
+				screen.getByRole("button", {
+					name: /^(Queue & patch|Submit for approval|Submit \d+ hosts)/,
+				}),
+			);
+			const sent = JSON.stringify([
+				...patchingAPI.trigger.mock.calls,
+				...patchingAPI.triggerBulk.mock.calls,
+			]);
+			expect(sent.includes('"pending_approval":true')).toBe(
+				decision === "submit",
+			);
+			expect(sent.includes('"schedule_override":"immediate"')).toBe(
+				decision === "approve_now" && timing === "immediate",
+			);
+		},
+	);
 });

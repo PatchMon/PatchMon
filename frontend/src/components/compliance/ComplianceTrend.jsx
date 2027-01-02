@@ -10,15 +10,21 @@ import {
 } from "recharts";
 import { formatDateOnly } from "../../utils/api";
 import { complianceAPI } from "../../utils/complianceApi";
+import { failedUnknown } from "../../utils/loadErrors";
+import LoadError from "../LoadError";
 
 const ComplianceTrend = ({ hostId, days = 30 }) => {
-	const { data: trends } = useQuery({
+	const query = useQuery({
 		queryKey: ["compliance-trends", hostId, days],
 		queryFn: () =>
 			complianceAPI.getTrends(hostId, days).then((res) => res.data),
 		enabled: !!hostId,
 	});
 
+	const trends = query.data;
+	if (failedUnknown(query)) {
+		return <LoadError query={query} what="the compliance trend" compact />;
+	}
 	if (!trends || trends.length === 0) {
 		return null;
 	}
@@ -30,6 +36,10 @@ const ComplianceTrend = ({ hostId, days = 30 }) => {
 	const hasDockerBench = trends.some(
 		(t) => t.compliance_profiles?.type === "docker-bench",
 	);
+	const hasMscp = trends.some((t) => t.compliance_profiles?.type === "mscp");
+	const hasWindows = trends.some(
+		(t) => t.compliance_profiles?.type === "windows-baseline",
+	);
 
 	// Group data by date and profile type
 	const dateMap = new Map();
@@ -38,7 +48,13 @@ const ComplianceTrend = ({ hostId, days = 30 }) => {
 		const type = t.compliance_profiles?.type || "unknown";
 
 		if (!dateMap.has(date)) {
-			dateMap.set(date, { date, openscap: null, dockerBench: null });
+			dateMap.set(date, {
+				date,
+				openscap: null,
+				dockerBench: null,
+				mscp: null,
+				windows: null,
+			});
 		}
 
 		const entry = dateMap.get(date);
@@ -47,6 +63,10 @@ const ComplianceTrend = ({ hostId, days = 30 }) => {
 			entry.openscap = t.score;
 		} else if (type === "docker-bench") {
 			entry.dockerBench = t.score;
+		} else if (type === "mscp") {
+			entry.mscp = t.score;
+		} else if (type === "windows-baseline") {
+			entry.windows = t.score;
 		}
 	});
 
@@ -123,7 +143,29 @@ const ComplianceTrend = ({ hostId, days = 30 }) => {
 								connectNulls
 							/>
 						)}
-						{(hasOpenSCAP || hasDockerBench) && (
+						{hasMscp && (
+							<Line
+								type="monotone"
+								dataKey="mscp"
+								name="mSCP (macOS)"
+								stroke="#8b5cf6"
+								strokeWidth={2}
+								dot={{ fill: "#8b5cf6", r: 4 }}
+								connectNulls
+							/>
+						)}
+						{hasWindows && (
+							<Line
+								type="monotone"
+								dataKey="windows"
+								name="Windows baseline"
+								stroke="#06b6d4"
+								strokeWidth={2}
+								dot={{ fill: "#06b6d4", r: 4 }}
+								connectNulls
+							/>
+						)}
+						{(hasOpenSCAP || hasDockerBench || hasMscp || hasWindows) && (
 							<Legend
 								wrapperStyle={{ paddingTop: "10px" }}
 								formatter={(value) => (

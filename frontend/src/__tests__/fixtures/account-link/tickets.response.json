@@ -1,0 +1,28 @@
+{
+	"tickets": [
+		{
+			"reference": "T-2652-0007",
+			"subject": "Agent offline",
+			"status": "open",
+			"created_at": "2026-12-21T23:30:00Z",
+			"updated_at": "2026-12-21T23:30:00Z",
+			"can_reply": true
+		}
+	],
+	"page": 1,
+	"per_page": 20,
+	"total": 1,
+	"support": {
+		"plan": "cloud_free",
+		"included": true,
+		"best_effort": true,
+		"unlimited": false,
+		"allowed": 6,
+		"used": 2,
+		"over": 0,
+		"period_start": "2026-03-14",
+		"period_end": "2027-03-13",
+		"joins_open": false,
+		"as_of": "2026-12-21T23:30:00Z"
+	}
+}

@@ -1,14 +1,37 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 	createContext,
 	useCallback,
 	useContext,
 	useEffect,
+	useRef,
 	useState,
 } from "react";
 import { flushSync } from "react-dom";
 import { AUTH_PHASES, isAuthPhase } from "../constants/authPhases";
+import { isClientUser } from "../ee/msp/clientUser";
+import { mspMeQuery } from "../ee/msp/mspApi";
+import { licenseEntitlementsQuery } from "../queries/pageQueries";
+import { clearAccountLinkMarkers } from "../utils/accountLink";
 import { isCorsError } from "../utils/api";
+import { clearDiscordLinkStarted } from "../utils/discordLink";
+import { clearWaitingClaim } from "../utils/licenceClaimHandoff";
+import { clearSignup } from "../utils/licenceSignup";
+import {
+	ACCOUNT_LINK_QUERY_KEY,
+	LICENSE_QUERY_KEY,
+	moduleStatePresent,
+} from "../utils/license";
+import { clearPortalReauth } from "../utils/portalAssertion";
+import { stopOpening } from "../utils/portalOpen";
+import {
+	registerPrefetchClientMode,
+	registerPrefetchPermissions,
+	registerPrefetchUser,
+} from "../utils/routePrefetch";
 import { fetchWithSessionRefresh } from "../utils/sessionRefresh";
+import { storedUserId, userIdIn } from "../utils/storedUser";
+import { clearTicketDrafts, stopSends } from "../utils/ticketDrafts";
 
 // Development-only logging to prevent error details exposure in production
 const isDev = import.meta.env.DEV;
@@ -28,7 +51,10 @@ export const useAuth = () => {
 	return context;
 };
 
+export const useAuthOptional = () => useContext(AuthContext);
+
 export const AuthProvider = ({ children }) => {
+	const queryClient = useQueryClient();
 	const [user, setUser] = useState(null);
 	const [token, setToken] = useState(null);
 	const [permissions, setPermissions] = useState(null);
@@ -52,6 +78,53 @@ export const AuthProvider = ({ children }) => {
 	const [authPhase, setAuthPhase] = useState(AUTH_PHASES.INITIALISING);
 	const [permissionsLoading, setPermissionsLoading] = useState(false);
 
+	useEffect(() => {
+		registerPrefetchPermissions(permissions);
+	}, [permissions]);
+
+	const clientUser = isClientUser(user);
+	useEffect(() => {
+		registerPrefetchClientMode(clientUser);
+	}, [clientUser]);
+
+	const cacheOwner = useRef(null);
+	const claimCache = useCallback(
+		(next) => {
+			const previous = cacheOwner.current;
+			cacheOwner.current = next;
+			if (!previous) return;
+			if (previous.id === next?.id && previous.role === next?.role) return;
+			if (
+				previous.id !== next?.id ||
+				isClientUser(previous) ||
+				isClientUser(next)
+			)
+				queryClient.clear();
+		},
+		[queryClient],
+	);
+
+	const userId = user?.id;
+	const lastUserId = useRef(null);
+	useEffect(() => {
+		if (!userId) return;
+		if (lastUserId.current && lastUserId.current !== userId) {
+			clearTicketDrafts();
+		}
+		lastUserId.current = userId;
+	}, [userId]);
+	useEffect(() => {
+		if (!userId) return undefined;
+		registerPrefetchUser(userId);
+		return () => {
+			stopOpening();
+			registerPrefetchUser(null);
+			queryClient.removeQueries({
+				queryKey: [...ACCOUNT_LINK_QUERY_KEY, userId],
+			});
+		};
+	}, [userId, queryClient]);
+
 	// Define functions first
 	const fetchPermissions = useCallback(async (authToken) => {
 		try {
@@ -72,6 +145,7 @@ export const AuthProvider = ({ children }) => {
 
 			if (response.ok) {
 				const data = await response.json();
+				registerPrefetchPermissions(data);
 				setPermissions(data);
 				return data;
 			} else {
@@ -92,12 +166,6 @@ export const AuthProvider = ({ children }) => {
 		return updatedPermissions;
 	}, [token, fetchPermissions]);
 
-	// Fetch the multi-context info (user + tenant.modules) from /me/context.
-	// Called on session validation and after login so module feature flags are
-	// available before any navigation renders. Also exposed as
-	// `refetchTenantContext` so flows that change the tenant's plan (e.g. the
-	// Billing tier-change modal) can refresh module gating without requiring a
-	// full page reload.
 	const fetchTenantContext = useCallback(async (authToken) => {
 		try {
 			const fetchOptions = { credentials: "include" };
@@ -119,6 +187,7 @@ export const AuthProvider = ({ children }) => {
 						host: data.tenant.host || "",
 						slug: data.tenant.slug || "",
 						multi_context: !!data.tenant.multi_context,
+						workspace: data.workspace === true,
 					});
 				}
 				return data;
@@ -137,6 +206,9 @@ export const AuthProvider = ({ children }) => {
 			setUser(null);
 			setPermissions(null);
 			setTenant({ modules: "*", host: "", slug: "", multi_context: false });
+			queryClient.removeQueries({ queryKey: LICENSE_QUERY_KEY });
+			stopSends();
+			stopOpening();
 			localStorage.removeItem("token");
 			localStorage.removeItem("user");
 			setAuthPhase((phase) =>
@@ -146,7 +218,7 @@ export const AuthProvider = ({ children }) => {
 		window.addEventListener("auth:session-expired", handleSessionExpired);
 		return () =>
 			window.removeEventListener("auth:session-expired", handleSessionExpired);
-	}, []);
+	}, [queryClient]);
 
 	// Initialize auth state - validate session via API (cookies) or localStorage.
 	// Only runs once on mount to prevent re-validation (and loading flash) on every navigation.
@@ -165,7 +237,8 @@ export const AuthProvider = ({ children }) => {
 			const urlParams = new URLSearchParams(window.location.search);
 			const ssoReturn =
 				urlParams.get("oidc") === "success" ||
-				urlParams.get("discord") === "success";
+				urlParams.get("discord") === "success" ||
+				urlParams.get("portal") === "success";
 
 			// Strip the SSO marker from the URL IMMEDIATELY (before any fetch fires) so it
 			// cannot leak via Referer headers to cross-origin requests (avatar URLs, GitHub
@@ -208,6 +281,7 @@ export const AuthProvider = ({ children }) => {
 
 				if (response.ok) {
 					const data = await response.json();
+					claimCache(data.user);
 					if (!abortController.signal.aborted && needsAccountSetup(data.user)) {
 						setUser(data.user);
 						setAuthPhase(AUTH_PHASES.ACCOUNT_SETUP_REQUIRED);
@@ -245,6 +319,11 @@ export const AuthProvider = ({ children }) => {
 				} else {
 					const errorData = await response.json().catch(() => ({}));
 					devLog("Profile validation failed:", response.status, errorData);
+					if (response.status >= 500 && !abortController.signal.aborted) {
+						setSetupCheckError("session_unavailable");
+						setAuthPhase(AUTH_PHASES.READY);
+						return;
+					}
 				}
 			} catch (error) {
 				if (error.name === "AbortError") return;
@@ -281,7 +360,7 @@ export const AuthProvider = ({ children }) => {
 		validateSession();
 
 		return () => abortController.abort();
-	}, [fetchPermissions, fetchTenantContext]); // eslint-disable-line react-hooks/exhaustive-deps
+	}, [fetchPermissions, fetchTenantContext, claimCache]); // eslint-disable-line react-hooks/exhaustive-deps
 
 	const refetchUser = useCallback(async () => {
 		try {
@@ -290,6 +369,7 @@ export const AuthProvider = ({ children }) => {
 			});
 			if (response.ok) {
 				const data = await response.json();
+				claimCache(data.user);
 				setUser(data.user);
 				await Promise.all([fetchPermissions(), fetchTenantContext()]);
 				return data.user;
@@ -298,7 +378,47 @@ export const AuthProvider = ({ children }) => {
 			devLog("refetchUser failed:", error);
 		}
 		return null;
-	}, [fetchPermissions, fetchTenantContext]);
+	}, [fetchPermissions, fetchTenantContext, claimCache]);
+
+	const userChanged = useCallback(() => {
+		stopOpening();
+		clearTicketDrafts();
+		queryClient.resetQueries({ queryKey: ACCOUNT_LINK_QUERY_KEY });
+		return refetchUser();
+	}, [queryClient, refetchUser]);
+
+	// Another tab signing in as somebody else changes this tab's session cookie too.
+	useEffect(() => {
+		const reset = () => {
+			stopOpening();
+			queryClient.resetQueries({ queryKey: ACCOUNT_LINK_QUERY_KEY });
+		};
+		const belongsTo = (next) => {
+			// After an expiry nobody is signed in here, but the drafts still belong to the last user.
+			const known = userId ?? lastUserId.current;
+			if (!next || !known || next === known) return;
+			if (userId) userChanged();
+			else clearTicketDrafts();
+		};
+		// A page kept for the back button misses the storage events sent meanwhile.
+		const onPageShow = (event) => {
+			if (!event.persisted) return;
+			reset();
+			belongsTo(storedUserId());
+		};
+		const onStorage = (event) => {
+			if (event.key !== "user") return;
+			const next = userIdIn(event.newValue);
+			if (next !== userIdIn(event.oldValue)) reset();
+			belongsTo(next);
+		};
+		window.addEventListener("storage", onStorage);
+		window.addEventListener("pageshow", onPageShow);
+		return () => {
+			window.removeEventListener("storage", onStorage);
+			window.removeEventListener("pageshow", onPageShow);
+		};
+	}, [queryClient, userChanged, userId]);
 
 	const login = async (username, password) => {
 		try {
@@ -344,6 +464,7 @@ export const AuthProvider = ({ children }) => {
 					};
 				}
 
+				claimCache(data.user);
 				if (data.tfaEnrolmentRequired || data.passwordChangeRequired) {
 					setToken(data.token);
 					setUser(data.user);
@@ -436,6 +557,8 @@ export const AuthProvider = ({ children }) => {
 
 	const logout = async () => {
 		try {
+			stopOpening();
+			clearTicketDrafts();
 			sessionStorage.setItem("explicit_logout", "true");
 			// Logout via API - server will clear httpOnly cookies
 			await fetch("/api/v1/auth/logout", {
@@ -449,10 +572,17 @@ export const AuthProvider = ({ children }) => {
 		} catch (error) {
 			console.error("Logout error:", error);
 		} finally {
+			clearTicketDrafts();
 			setToken(null);
 			setUser(null);
 			setPermissions(null);
 			setTenant({ modules: "*", host: "", slug: "", multi_context: false });
+			queryClient.removeQueries({ queryKey: LICENSE_QUERY_KEY });
+			clearAccountLinkMarkers();
+			clearWaitingClaim();
+			clearSignup();
+			clearPortalReauth();
+			clearDiscordLinkStarted();
 			localStorage.removeItem("token");
 			localStorage.removeItem("user");
 			setAuthPhase((phase) =>
@@ -561,7 +691,11 @@ export const AuthProvider = ({ children }) => {
 					};
 				}
 
-				return { success: false, error: data.error || "Update failed" };
+				return {
+					success: false,
+					error: data.error || "Update failed",
+					status: response.status,
+				};
 			}
 		} catch (error) {
 			// Check for CORS/network errors first
@@ -589,14 +723,24 @@ export const AuthProvider = ({ children }) => {
 		}
 	};
 
-	const changePassword = async (currentPassword, newPassword) => {
+	const setBackupPasswordReminder = useCallback((shown) => {
+		setUser((prev) =>
+			prev ? { ...prev, show_backup_password_reminder: shown } : prev,
+		);
+	}, []);
+
+	const changePassword = async (currentPassword, newPassword, tfaToken) => {
 		try {
 			const fetchOptions = {
 				method: "PUT",
 				headers: {
 					"Content-Type": "application/json",
 				},
-				body: JSON.stringify({ currentPassword, newPassword }),
+				body: JSON.stringify(
+					tfaToken
+						? { currentPassword, newPassword, token: tfaToken }
+						: { currentPassword, newPassword },
+				),
 				credentials: "include",
 			};
 			if (token) {
@@ -610,6 +754,7 @@ export const AuthProvider = ({ children }) => {
 			const data = await response.json();
 
 			if (response.ok) {
+				setBackupPasswordReminder(false);
 				return { success: true };
 			} else {
 				// Handle HTTP error responses (like 500 CORS errors)
@@ -631,6 +776,7 @@ export const AuthProvider = ({ children }) => {
 				return {
 					success: false,
 					error: data.error || "Password change failed",
+					code: data.code,
 				};
 			}
 		} catch (error) {
@@ -709,10 +855,6 @@ export const AuthProvider = ({ children }) => {
 		}
 	};
 
-	const isAdmin = () => {
-		return user?.role === "admin";
-	};
-
 	// Permission checking functions
 	const hasPermission = (permission) => {
 		// If permissions are still loading, return false to show loading state
@@ -736,18 +878,38 @@ export const AuthProvider = ({ children }) => {
 		hasPermission("can_manage_notifications");
 	const canViewNotificationLogs = () =>
 		hasPermission("can_view_notification_logs");
-	const canManagePatching = () => hasPermission("can_manage_patching");
+	// Client users patch and reboot from their own pages only: ee/msp/client/clientActions.js.
+	const canManagePatching = () =>
+		!clientUser && hasPermission("can_manage_patching");
+	const canRebootHosts = () => !clientUser && hasPermission("can_reboot_hosts");
+	const canManagePolicies = () => hasPermission("can_manage_policies");
+	const canManageApprovalRules = () =>
+		hasPermission("can_manage_approval_rules");
+	const canViewCalendar = () => hasPermission("can_view_calendar");
+	const canSubscribeCalendar = () =>
+		canViewCalendar() && hasPermission("can_subscribe_calendar");
 	const canManageCompliance = () => hasPermission("can_manage_compliance");
 	const canManageDocker = () => hasPermission("can_manage_docker");
 	const canManageAlerts = () => hasPermission("can_manage_alerts");
 	const canManageAutomation = () => hasPermission("can_manage_automation");
 	const canUseRemoteAccess = () => hasPermission("can_use_remote_access");
+	const canManageLicense = () => hasPermission("can_manage_license");
 
-	// Module feature flagging (multi-context). `tenant.modules` is a comma-separated
-	// string, or "*" for wildcard (all modules). In single-context (self-hosted)
-	// deployments the backend always returns "*", so every feature is enabled.
+	const { data: entitlements } = useQuery({
+		...licenseEntitlementsQuery,
+		enabled: !!user && !clientUser && isAuthPhase.ready(authPhase),
+	});
+	const { data: clientContext } = useQuery({
+		...mspMeQuery(userId),
+		enabled: clientUser && isAuthPhase.ready(authPhase),
+	});
+
 	const hasModule = (moduleKey) => {
 		if (!moduleKey) return true;
+		if (clientUser) return clientContext?.modules?.[moduleKey] === true;
+		if (entitlements?.modules) {
+			return moduleStatePresent(entitlements.modules[moduleKey]);
+		}
 		const modules = tenant?.modules;
 		if (!modules) return true; // safety: empty/unknown -> treat as allowed
 		if (modules === "*") return true;
@@ -759,17 +921,30 @@ export const AuthProvider = ({ children }) => {
 
 	const SETUP_COMPLETE_CACHE_KEY = "patchmon_setup_complete";
 
+	const clearStaleInstallState = useCallback(() => {
+		setToken(null);
+		setUser(null);
+		setPermissions(null);
+		setTenant({ modules: "*", host: "", slug: "", multi_context: false });
+		queryClient.clear();
+		for (const key of ["token", "user", SETUP_COMPLETE_CACHE_KEY]) {
+			localStorage.removeItem(key);
+		}
+	}, [queryClient]);
+
 	// Check if any admin users exist (for first-time setup)
-	// Uses login-settings (includes hasAdminUsers) and caches result to avoid repeated public API calls
 	const checkAdminUsersExist = useCallback(async () => {
 		setSetupCheckError(null);
 
-		// Skip API call if we've already confirmed setup is complete (cached)
-		if (localStorage.getItem(SETUP_COMPLETE_CACHE_KEY) === "1") {
+		const cachedComplete =
+			localStorage.getItem(SETUP_COMPLETE_CACHE_KEY) === "1";
+		const trustCache = () => {
+			if (!cachedComplete) return false;
+			setSetupCheckError(null);
 			setNeedsFirstTimeSetup(false);
 			setAuthPhase(AUTH_PHASES.READY);
-			return;
-		}
+			return true;
+		};
 
 		try {
 			const response = await fetch("/api/v1/settings/login-settings", {
@@ -789,16 +964,22 @@ export const AuthProvider = ({ children }) => {
 						"No admin users, but OIDC can handle first user - bypassing welcome page",
 					);
 					setNeedsFirstTimeSetup(false);
+				} else if (!data.hasAdminUsers && data.portal?.canBypassWelcome) {
+					setNeedsFirstTimeSetup(false);
 				} else {
 					setNeedsFirstTimeSetup(!data.hasAdminUsers);
-					// Cache setup complete to avoid repeated API calls on subsequent visits
 					if (data.hasAdminUsers) {
 						localStorage.setItem(SETUP_COMPLETE_CACHE_KEY, "1");
 					}
 				}
+				if (!data.hasAdminUsers) {
+					clearStaleInstallState();
+				}
 
 				setSetupCheckError(null);
 				setAuthPhase(AUTH_PHASES.READY); // Setup check complete, move to ready phase
+			} else if (trustCache()) {
+				return;
 			} else if (response.status === 429) {
 				// Rate limited - do not show first-time setup
 				setSetupCheckError("rate_limited");
@@ -836,12 +1017,13 @@ export const AuthProvider = ({ children }) => {
 			}
 		} catch (error) {
 			console.error("Error checking admin users:", error);
+			if (trustCache()) return;
 			// Network error or backend unreachable - could be CORS when behind proxy
 			setSetupCheckError("server_or_cors");
 			setNeedsFirstTimeSetup(false);
 			setAuthPhase(AUTH_PHASES.READY);
 		}
-	}, []);
+	}, [clearStaleInstallState]);
 
 	// Check for admin users ONLY when in CHECKING_SETUP phase
 	useEffect(() => {
@@ -857,6 +1039,7 @@ export const AuthProvider = ({ children }) => {
 
 	const setAuthState = (authToken, authUser, options = {}) => {
 		const { keepWizardVisible = false } = options;
+		claimCache(authUser);
 
 		// Use flushSync to ensure all state updates are applied synchronously
 		flushSync(() => {
@@ -935,13 +1118,14 @@ export const AuthProvider = ({ children }) => {
 		logout,
 		updateProfile,
 		changePassword,
+		setBackupPasswordReminder,
 		refreshPermissions,
 		refetchUser,
+		userChanged,
 		setAuthState,
 		completeFirstTimeWizard,
 		refreshAccountSetup,
 		isAuthenticated,
-		isAdmin,
 		hasPermission,
 		canViewDashboard,
 		canViewHosts,
@@ -956,19 +1140,22 @@ export const AuthProvider = ({ children }) => {
 		canManageNotifications,
 		canViewNotificationLogs,
 		canManagePatching,
+		canRebootHosts,
+		canManagePolicies,
+		canManageApprovalRules,
+		canViewCalendar,
+		canSubscribeCalendar,
 		canManageCompliance,
 		canManageDocker,
 		canManageAlerts,
 		canManageAutomation,
 		canUseRemoteAccess,
+		canManageLicense,
 		acceptReleaseNotes,
 		// Multi-context module feature flags
 		tenant,
+		entitlements,
 		hasModule,
-		// Refetch tenant.modules (and host/slug) without a full refetchUser.
-		// Call this after any flow that can change the tenant's plan (billing
-		// tier change, admin-side package swap) so ModuleGate and the nav
-		// locked badges update without a page reload.
 		refetchTenantContext: fetchTenantContext,
 	};
 

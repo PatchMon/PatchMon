@@ -273,17 +273,20 @@ func TestZypperTransactionArgs(t *testing.T) {
 		rolling bool
 		targets []string
 		plan    bool
+		skip    bool
 		want    string
 	}{
-		{"leap patch all", false, nil, false, "--non-interactive --non-interactive-include-reboot-patches --no-refresh patch --with-update --auto-agree-with-licenses"},
-		{"leap patch all plan", false, nil, true, "--non-interactive --non-interactive-include-reboot-patches --no-refresh --xmlout patch --with-update --auto-agree-with-licenses --dry-run"},
-		{"tumbleweed patch all", true, nil, false, "--non-interactive --non-interactive-include-reboot-patches --no-refresh dist-upgrade --auto-agree-with-licenses"},
-		{"selected", false, []string{"curl", "libcurl4"}, false, "--non-interactive --non-interactive-include-reboot-patches --no-refresh update --auto-agree-with-licenses -- curl libcurl4"},
-		{"selected on tumbleweed plan", true, []string{"curl"}, true, "--non-interactive --non-interactive-include-reboot-patches --no-refresh --xmlout update --auto-agree-with-licenses --dry-run -- curl"},
+		{"leap patch all", false, nil, false, false, "--non-interactive --non-interactive-include-reboot-patches --no-refresh patch --with-update --auto-agree-with-licenses"},
+		{"leap patch all plan", false, nil, true, false, "--non-interactive --non-interactive-include-reboot-patches --no-refresh --xmlout patch --with-update --auto-agree-with-licenses --dry-run"},
+		{"leap patch all with locks", false, nil, false, true, "--non-interactive --non-interactive-include-reboot-patches --no-refresh patch --with-update --skip-not-applicable-patches --auto-agree-with-licenses"},
+		{"leap patch all plan with locks", false, nil, true, true, "--non-interactive --non-interactive-include-reboot-patches --no-refresh --xmlout patch --with-update --skip-not-applicable-patches --auto-agree-with-licenses --dry-run"},
+		{"tumbleweed patch all", true, nil, false, true, "--non-interactive --non-interactive-include-reboot-patches --no-refresh dist-upgrade --auto-agree-with-licenses"},
+		{"selected", false, []string{"curl", "libcurl4"}, false, true, "--non-interactive --non-interactive-include-reboot-patches --no-refresh update --auto-agree-with-licenses -- curl libcurl4"},
+		{"selected on tumbleweed plan", true, []string{"curl"}, true, false, "--non-interactive --non-interactive-include-reboot-patches --no-refresh --xmlout update --auto-agree-with-licenses --dry-run -- curl"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := strings.Join(ZypperTransactionArgs(tc.rolling, tc.targets, tc.plan), " "); got != tc.want {
+			if got := strings.Join(ZypperTransactionArgs(tc.rolling, tc.targets, tc.plan, tc.skip), " "); got != tc.want {
 				t.Errorf("got  %s\nwant %s", got, tc.want)
 			}
 		})
@@ -334,5 +337,15 @@ func TestZypperHostKind(t *testing.T) {
 	write(zypperMountsPath, "/dev/vda3 / btrfs rw,relatime 0 0\n")
 	if ZypperTransactional() {
 		t.Error("writable root is not transactional")
+	}
+}
+
+func TestParseZypperPlanSkippedNotApplicablePatches(t *testing.T) {
+	plan := readZypperPlan(t, "zypper-leap156-patch-dry-skip-not-applicable.xml")
+	if !plan.SkippedPatches || !plan.Nothing || len(plan.Problems) != 0 {
+		t.Errorf("SkippedPatches=%v Nothing=%v Problems=%q", plan.SkippedPatches, plan.Nothing, plan.Problems)
+	}
+	if readZypperPlan(t, "zypper-leap156-patch-dry-lock-conflict.xml").SkippedPatches {
+		t.Error("lock conflict plan reported skipped patches")
 	}
 }

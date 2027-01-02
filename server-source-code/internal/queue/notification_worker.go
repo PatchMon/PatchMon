@@ -23,6 +23,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/mailer"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/netguard"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 	"github.com/google/uuid"
 	"github.com/hibiken/asynq"
@@ -61,6 +62,19 @@ func (h *NotificationDeliverHandler) ProcessTask(ctx context.Context, t *asynq.T
 	if err := json.Unmarshal(t.Payload(), &p); err != nil {
 		return err
 	}
+	again := triesLeft(ctx)
+	if again && notifications.MustWait(ctx, h.rdb, p) {
+		waited := time.Since(time.Unix(p.QueuedAt, 0))
+		return &waitError{reason: "an earlier message about the same goes first", after: min(max(waited/2, time.Second), 10*time.Second)}
+	}
+	err := h.deliver(ctx, t, p)
+	if err == nil || !again && isFailure(err) {
+		notifications.Settled(ctx, h.rdb, p)
+	}
+	return err
+}
+
+func (h *NotificationDeliverHandler) deliver(ctx context.Context, t *asynq.Task, p notifications.NotificationDeliverPayload) error {
 	// If this was a delayed notification, check if it's been cancelled by a counterpart event.
 	if p.Delayed && p.CancelKey != "" && notifications.IsDelayedCancelled(h.rdb, p.Host, p.CancelKey, p.EmittedAt) {
 		if h.log != nil {
@@ -72,10 +86,20 @@ func (h *NotificationDeliverHandler) ProcessTask(ctx context.Context, t *asynq.T
 	if err != nil {
 		return err
 	}
+	if movedContext(ctx, p.ContextID) {
+		if h.log != nil {
+			h.log.Warn("notification_deliver: dropped, its hostname belongs to another context now", "event_type", p.EventType, "context_id", p.ContextID)
+		}
+		return nil
+	}
 	dest, err := d.Queries.GetNotificationDestinationByID(ctx, p.DestinationID)
 	if err != nil || !dest.Enabled {
 		return nil
 	}
+	return h.send(ctx, d, dest, p)
+}
+
+func (h *NotificationDeliverHandler) send(ctx context.Context, d *database.DB, dest db.NotificationDestination, p notifications.NotificationDeliverPayload) error {
 	plain, err := h.decryptConfig(dest.ConfigEncrypted)
 	if err != nil {
 		h.logDelivery(ctx, d, p, "failed", fmt.Errorf("decrypt config: %w", err), "")
@@ -95,7 +119,7 @@ func (h *NotificationDeliverHandler) ProcessTask(ctx context.Context, t *asynq.T
 	}
 	if err != nil {
 		if h.log != nil {
-			h.log.Error("notification_deliver", "destination_id", p.DestinationID, "error", err)
+			h.log.Error("notification_deliver", "destination_id", p.DestinationID, "error", notifications.ErrorDetail(err))
 		}
 		h.logDelivery(ctx, d, p, "failed", err, err.Error())
 		return err
@@ -460,8 +484,9 @@ func discordWebhookBody(p notifications.NotificationDeliverPayload) ([]byte, err
 		"timestamp":   time.Now().UTC().Format(time.RFC3339),
 	}
 	body := map[string]interface{}{
-		"username": "PatchMon",
-		"embeds":   []interface{}{embed},
+		"username":         "PatchMon",
+		"allowed_mentions": map[string]interface{}{"parse": []string{}},
+		"embeds":           []interface{}{embed},
 	}
 	return json.Marshal(body)
 }
@@ -484,7 +509,7 @@ func buildSlackNOCFields(p notifications.NotificationDeliverPayload) string {
 			sb.WriteString("*")
 			sb.WriteString(label)
 			sb.WriteString(":* ")
-			sb.WriteString(value)
+			sb.WriteString(slackEscape(value))
 			sb.WriteString("\n")
 		}
 	}
@@ -511,7 +536,7 @@ func buildSlackNOCFields(p notifications.NotificationDeliverPayload) string {
 				errMsg = errMsg[:500] + "…"
 			}
 			sb.WriteString("*Error:*\n```\n")
-			sb.WriteString(errMsg)
+			sb.WriteString(slackEscape(errMsg))
 			sb.WriteString("\n```\n")
 		}
 
@@ -577,6 +602,12 @@ func buildSlackNOCFields(p notifications.NotificationDeliverPayload) string {
 	return sb.String()
 }
 
+func slackEscape(s string) string {
+	return slackEscaper.Replace(s)
+}
+
+var slackEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+
 func slackIncomingWebhookBody(p notifications.NotificationDeliverPayload) ([]byte, error) {
 	out := map[string]interface{}{
 		"text":       slackIncomingWebhookText(p),
@@ -600,13 +631,13 @@ func slackIncomingWebhookText(p notifications.NotificationDeliverPayload) string
 	// Header line with severity icon
 	sb.WriteString(severityEmoji(sev))
 	sb.WriteString(" *")
-	sb.WriteString(title)
+	sb.WriteString(slackEscape(title))
 	sb.WriteString("*\n")
 
 	// Description
 	if msg := strings.TrimSpace(p.Message); msg != "" {
 		sb.WriteString("\n")
-		sb.WriteString(msg)
+		sb.WriteString(slackEscape(msg))
 		sb.WriteString("\n")
 	}
 
@@ -669,8 +700,9 @@ func discordScheduledReportWebhookBody(subject, html, csv string) ([]byte, error
 		embed["fields"] = fields
 	}
 	body := map[string]interface{}{
-		"username": "PatchMon",
-		"embeds":   []interface{}{embed},
+		"username":         "PatchMon",
+		"allowed_mentions": map[string]interface{}{"parse": []string{}},
+		"embeds":           []interface{}{embed},
 	}
 	return json.Marshal(body)
 }
@@ -793,7 +825,7 @@ func (h *NotificationDeliverHandler) sendWebhook(ctx context.Context, plain stri
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.URL, bytes.NewReader(b))
 	if err != nil {
-		return err
+		return notifications.NewDeliveryError(err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	for k, v := range cfg.Headers {
@@ -807,10 +839,10 @@ func (h *NotificationDeliverHandler) sendWebhook(ctx context.Context, plain stri
 		sig := hex.EncodeToString(mac.Sum(nil))
 		req.Header.Set("X-PatchMon-Signature", "sha256="+sig)
 	}
-	client := outboundClient(30 * time.Second)
+	client := outboundClient(ctx, 30*time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return notifications.NewDeliveryError(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -938,7 +970,7 @@ func (h *NotificationDeliverHandler) sendEmail(ctx context.Context, plain string
 				"tls_mode", string(mode),
 				"error", se.Err)
 		}
-		return err
+		return mailer.PublicError(err)
 	}
 	return nil
 }
@@ -1133,7 +1165,7 @@ func (h *NotificationDeliverHandler) sendNtfy(ctx context.Context, plain string,
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, serverURL, bytes.NewReader(b))
 	if err != nil {
-		return err
+		return notifications.NewDeliveryError(err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 
@@ -1143,10 +1175,10 @@ func (h *NotificationDeliverHandler) sendNtfy(ctx context.Context, plain string,
 		req.SetBasicAuth(cfg.Username, cfg.Password)
 	}
 
-	client := outboundClient(30 * time.Second)
+	client := outboundClient(ctx, 30*time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return notifications.NewDeliveryError(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -1216,10 +1248,19 @@ func (h *NotificationDeliverHandler) sendInternal(ctx context.Context, d *databa
 	return nil
 }
 
+// duplicateChecked has every type that hasActiveMatchingAlert compares. Other types raise an alert each time.
+var duplicateChecked = map[string]bool{
+	"host_down": true, "agent_update": true, "server_update": true, "host_security_updates_exceeded": true, "host_pending_updates_exceeded": true,
+	"vuln_cve_escalated": true, "vuln_fix_available": true, alertSnapshotStuck: true, "container_stopped": true, "container_started": true,
+}
+
 // hasActiveMatchingAlert returns true if an active alert already exists that
 // matches this event's type and key metadata, preventing duplicate records
 // from periodic checks.
 func (h *NotificationDeliverHandler) hasActiveMatchingAlert(ctx context.Context, d *database.DB, p notifications.NotificationDeliverPayload) bool {
+	if !duplicateChecked[p.EventType] {
+		return false
+	}
 	active, err := d.Queries.ListActiveAlertsByType(ctx, p.EventType)
 	if err != nil || len(active) == 0 {
 		return false
@@ -1267,6 +1308,27 @@ func (h *NotificationDeliverHandler) hasActiveMatchingAlert(ctx context.Context,
 				return true
 			}
 		}
+	case "vuln_cve_escalated", "vuln_fix_available":
+		key := nocMetaStr(p.Metadata, "dedupe_key")
+		if key == "" {
+			return false
+		}
+		for _, a := range active {
+			var m map[string]interface{}
+			if len(a.Metadata) > 0 {
+				_ = json.Unmarshal(a.Metadata, &m)
+			}
+			if k, _ := m["dedupe_key"].(string); k == key {
+				return true
+			}
+		}
+	case alertSnapshotStuck:
+		key := nocMetaStr(p.Metadata, "alert_key")
+		for _, a := range active {
+			if key != "" && alertKey(a.Metadata) == key {
+				return true
+			}
+		}
 	case "container_stopped", "container_started":
 		containerID := nocMetaStr(p.Metadata, "container_id")
 		if containerID == "" {
@@ -1285,6 +1347,9 @@ func (h *NotificationDeliverHandler) hasActiveMatchingAlert(ctx context.Context,
 	return false
 }
 
+// maxDeliveryError is what the log keeps of the answer of a mail server or webhook.
+const maxDeliveryError = 1024
+
 func (h *NotificationDeliverHandler) logDelivery(ctx context.Context, d *database.DB, p notifications.NotificationDeliverPayload, status string, logErr error, errMsg string) {
 	if d == nil {
 		return
@@ -1293,6 +1358,7 @@ func (h *NotificationDeliverHandler) logDelivery(ctx context.Context, d *databas
 	if logErr != nil {
 		em = logErr.Error()
 	}
+	em = store.CutText(em, maxDeliveryError)
 	var emPtr *string
 	if em != "" {
 		emPtr = &em

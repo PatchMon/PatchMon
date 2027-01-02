@@ -78,13 +78,18 @@ build-linux:
 	@GOOS=linux GOARCH=arm64 CGO_ENABLED=0 $(GO_CMD) build $(BUILD_FLAGS) $(LDFLAGS) -o $(BUILD_OUT_DIR)/$(MIGRATE_BINARY)-linux-arm64 ./cmd/migrate
 	@GOOS=linux GOARCH=arm GOARM=6 CGO_ENABLED=0 $(GO_CMD) build $(BUILD_FLAGS) $(LDFLAGS) -o $(BUILD_OUT_DIR)/$(MIGRATE_BINARY)-linux-arm ./cmd/migrate
 
+TEST_FLAGS ?= $(if $(CI),-count=1)
+# Go does not track files outside this module, so the tests that read one always run here. Add any new one.
+UNCACHED_TESTS := -run '^Test(Windows|Intune|Entrypoint|NoCodeTestsForAPlatform|PatchAllPlanFollowsTheAgent|GuideListsEveryTool|LabelsAreTheOnesTheAppShows|ReleaseGuidesSay)' ./cmd/server ./internal/agents ./internal/hypervisor ./internal/license ./internal/mcpserver ./internal/notifications ./internal/store
+
 test:
 	@echo "Running tests..."
-	@$(GO_CMD) test -v ./... -count=1
+	@$(GO_CMD) test -v -count=1 -timeout 20m $(UNCACHED_TESTS)
+	@$(GO_CMD) test -v -timeout 20m $(TEST_FLAGS) ./...
 
 test-coverage:
 	@echo "Running tests with coverage..."
-	@$(GO_CMD) test -v -coverprofile=coverage.out ./...
+	@$(GO_CMD) test -v -timeout 20m -coverprofile=coverage.out ./...
 	@$(GO_CMD) tool cover -html=coverage.out -o coverage.html
 
 # Format code (modifies files)
@@ -103,7 +108,7 @@ vet:
 
 lint:
 	@echo "Linting code..."
-	@$(GOLANGCI_LINT_CMD) run ./...
+	@$(GOLANGCI_LINT_CMD) run --allow-parallel-runners ./...
 
 # Run all checks (format, vet, lint, test) - use before commit
 check: fmt-check vet lint test
@@ -153,7 +158,7 @@ help:
 	@echo "  build          Build the application"
 	@echo "  build-migrate  Build the migrate CLI binary"
 	@echo "  build-linux    Build server+migrate for linux amd64,386,arm64,arm (non-Docker)"
-	@echo "  test           Run tests"
+	@echo "  test           Run tests; unchanged packages come from Go's cache (TEST_FLAGS=-count=1 runs all)"
 	@echo "  test-coverage  Run tests with coverage"
 	@echo "  fmt            Format code"
 	@echo "  fmt-check      Verify code is formatted (CI)"

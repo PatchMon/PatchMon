@@ -1,5 +1,4 @@
 import { useQuery } from "@tanstack/react-query";
-import { formatDistanceToNow } from "date-fns";
 import {
 	Calendar,
 	ChevronLeft,
@@ -12,8 +11,19 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { formatDate } from "../../utils/api";
 import { complianceAPI } from "../../utils/complianceApi";
+import {
+	MSCP_WARN_FINDING,
+	profileTypeLabel,
+} from "../../utils/complianceProfiles";
+import { failedToLoad } from "../../utils/loadErrors";
+import { formatPlannedTime } from "../../utils/plannedTime";
+import CountUp from "../glass/CountUp";
+import LoadError from "../LoadError";
+import RunApiCredential from "../patching/RunApiCredential";
+import StatPill, { statPillGridClass } from "../ui/StatPill";
+import TableShell from "../ui/TableShell";
+import { relativeScanTime } from "./scanTime";
 
 const SEVERITY_COLORS = {
 	critical: "bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-300",
@@ -59,7 +69,7 @@ const HostComplianceDetail = ({ hostId }) => {
 	const [severity_filter, set_severity_filter] = useState("");
 	const [page, set_page] = useState(0);
 
-	const { data: latest_scan, isLoading: scan_loading } = useQuery({
+	const scanQuery = useQuery({
 		queryKey: ["compliance-latest", hostId],
 		queryFn: async () => {
 			try {
@@ -73,11 +83,11 @@ const HostComplianceDetail = ({ hostId }) => {
 		enabled: !!hostId,
 		staleTime: 30 * 1000,
 		refetchOnWindowFocus: false,
-		retry: false,
 	});
 
+	const { data: latest_scan, isLoading: scan_loading } = scanQuery;
 	const scan_id = latest_scan?.id;
-	const { data: scan_results_data, isLoading: results_loading } = useQuery({
+	const resultsQuery = useQuery({
 		queryKey: [
 			"compliance-scan-results",
 			scan_id,
@@ -97,6 +107,7 @@ const HostComplianceDetail = ({ hostId }) => {
 		refetchOnWindowFocus: false,
 	});
 
+	const { data: scan_results_data, isLoading: results_loading } = resultsQuery;
 	const results = scan_results_data?.results ?? [];
 	const pagination = scan_results_data?.pagination ?? {};
 	const total = pagination.total ?? 0;
@@ -111,8 +122,7 @@ const HostComplianceDetail = ({ hostId }) => {
 		? new Date(latest_scan.completed_at)
 		: null;
 	const profile_type = latest_scan?.compliance_profiles?.type;
-	const profile_label =
-		profile_type === "docker-bench" ? "Docker Bench" : "OpenSCAP";
+	const profile_label = profileTypeLabel(profile_type);
 
 	if (scan_loading) {
 		return (
@@ -122,122 +132,78 @@ const HostComplianceDetail = ({ hostId }) => {
 		);
 	}
 
+	if (failedToLoad(scanQuery)) {
+		return <LoadError query={scanQuery} what="the latest scan" />;
+	}
+
 	return (
 		<div className="space-y-6">
-			{/* 5 summary cards - click to filter the rule results table below */}
-			<div className="grid grid-cols-2 lg:grid-cols-5 gap-4 mb-6">
-				<button
-					type="button"
+			<div className={`motion-stagger mb-6 ${statPillGridClass(5)}`}>
+				<StatPill
+					icon={ShieldCheck}
+					iconClass="text-green-600"
+					label="Passed rules"
+					short="Passed"
+					value={<CountUp value={passed} />}
+					aria-pressed={status_filter === "pass"}
+					className={status_filter === "pass" ? "ring-2 ring-green-500" : ""}
 					onClick={() => {
 						set_status_filter(status_filter === "pass" ? "" : "pass");
 						set_page(0);
 					}}
-					className={`card p-4 text-left transition-colors ${status_filter === "pass" ? "ring-2 ring-green-500" : "hover:bg-secondary-50 dark:hover:bg-secondary-700/50"}`}
 					title="Filter to passing rules"
-				>
-					<div className="flex items-center">
-						<div className="flex-shrink-0">
-							<ShieldCheck className="h-5 w-5 text-green-600 mr-2" />
-						</div>
-						<div className="w-0 flex-1">
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Passed rules
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{passed}
-							</p>
-						</div>
-					</div>
-				</button>
-				<button
-					type="button"
+				/>
+				<StatPill
+					icon={ShieldX}
+					iconClass="text-red-600"
+					label="Failed"
+					value={<CountUp value={failed} />}
+					aria-pressed={status_filter === "fail"}
+					className={status_filter === "fail" ? "ring-2 ring-red-500" : ""}
 					onClick={() => {
 						set_status_filter(status_filter === "fail" ? "" : "fail");
 						set_page(0);
 					}}
-					className={`card p-4 text-left transition-colors ${status_filter === "fail" ? "ring-2 ring-red-500" : "hover:bg-secondary-50 dark:hover:bg-secondary-700/50"}`}
 					title="Filter to failing rules"
-				>
-					<div className="flex items-center">
-						<div className="flex-shrink-0">
-							<ShieldX className="h-5 w-5 text-red-600 mr-2" />
-						</div>
-						<div className="w-0 flex-1">
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Failed
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{failed}
-							</p>
-						</div>
-					</div>
-				</button>
-				<button
-					type="button"
+				/>
+				<StatPill
+					icon={ShieldAlert}
+					iconClass="text-yellow-600"
+					label="Warning"
+					value={<CountUp value={warnings_count} />}
+					aria-pressed={status_filter === "warn"}
+					className={status_filter === "warn" ? "ring-2 ring-yellow-500" : ""}
 					onClick={() => {
 						set_status_filter(status_filter === "warn" ? "" : "warn");
 						set_page(0);
 					}}
-					className={`card p-4 text-left transition-colors ${status_filter === "warn" ? "ring-2 ring-yellow-500" : "hover:bg-secondary-50 dark:hover:bg-secondary-700/50"}`}
 					title="Filter to warning rules"
-				>
-					<div className="flex items-center">
-						<div className="flex-shrink-0">
-							<ShieldAlert className="h-5 w-5 text-yellow-600 mr-2" />
-						</div>
-						<div className="w-0 flex-1">
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Warning
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{warnings_count}
-							</p>
-						</div>
-					</div>
-				</button>
-				<button
-					type="button"
+				/>
+				<StatPill
+					icon={Shield}
+					iconClass="text-secondary-500 dark:text-white"
+					label="N/A"
+					value={<CountUp value={na_count} />}
+					aria-pressed={status_filter === "skipped"}
+					className={
+						status_filter === "skipped" ? "ring-2 ring-secondary-500" : ""
+					}
 					onClick={() => {
 						set_status_filter(status_filter === "skipped" ? "" : "skipped");
 						set_page(0);
 					}}
-					className={`card p-4 text-left transition-colors ${status_filter === "skipped" ? "ring-2 ring-secondary-500" : "hover:bg-secondary-50 dark:hover:bg-secondary-700/50"}`}
 					title="Filter to skipped/N/A rules"
-				>
-					<div className="flex items-center">
-						<div className="flex-shrink-0">
-							<Shield className="h-5 w-5 text-secondary-500 dark:text-white mr-2" />
-						</div>
-						<div className="w-0 flex-1">
-							<p className="text-sm text-secondary-500 dark:text-white">N/A</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{na_count}
-							</p>
-						</div>
-					</div>
-				</button>
-				<div className="card p-4">
-					<div className="flex items-center">
-						<div className="flex-shrink-0">
-							<Calendar className="h-5 w-5 text-primary-600 mr-2" />
-						</div>
-						<div className="w-0 flex-1">
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Last scan
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{completed_at
-									? formatDistanceToNow(completed_at, { addSuffix: true })
-									: "No scan yet"}
-							</p>
-							{completed_at && (
-								<p className="mt-0.5 text-xs text-secondary-500 dark:text-white font-normal">
-									{formatDate(completed_at)}
-								</p>
-							)}
-						</div>
-					</div>
-				</div>
+				/>
+				<StatPill
+					icon={Calendar}
+					iconClass="text-primary-600"
+					label="Last scan"
+					short="Scan"
+					value={
+						completed_at ? relativeScanTime(completed_at)[1] : "No scan yet"
+					}
+					title={completed_at ? formatPlannedTime(completed_at) : "Last scan"}
+				/>
 			</div>
 
 			{/* Rule results - card and table match /hosts and /docker */}
@@ -250,6 +216,7 @@ const HostComplianceDetail = ({ hostId }) => {
 						Results for this host from the latest scan
 						{profile_label ? ` (${profile_label})` : ""}
 					</p>
+					{latest_scan && <RunApiCredential run={latest_scan} />}
 				</div>
 
 				{!scan_id ? (
@@ -308,6 +275,10 @@ const HostComplianceDetail = ({ hostId }) => {
 							<div className="flex items-center justify-center py-12">
 								<RefreshCw className="h-6 w-6 animate-spin text-secondary-400 dark:text-white" />
 							</div>
+						) : failedToLoad(resultsQuery) ? (
+							<div className="p-4">
+								<LoadError query={resultsQuery} what="the rule results" />
+							</div>
 						) : results.length === 0 ? (
 							<div className="p-8 text-center text-secondary-500 dark:text-white">
 								{total === 0 && !status_filter && !severity_filter ? (
@@ -331,20 +302,20 @@ const HostComplianceDetail = ({ hostId }) => {
 							</div>
 						) : (
 							<>
-								<div className="overflow-x-auto">
+								<TableShell>
 									<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 										<thead className="bg-secondary-50 dark:bg-secondary-700">
 											<tr>
-												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider w-28">
+												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white w-28">
 													Status
 												</th>
-												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
 													Rule
 												</th>
-												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider w-24">
+												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white w-24">
 													Severity
 												</th>
-												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider w-28">
+												<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white w-28">
 													Profile
 												</th>
 											</tr>
@@ -383,6 +354,14 @@ const HostComplianceDetail = ({ hostId }) => {
 																	{title}
 																</span>
 															)}
+															{profile_type === "mscp" &&
+																["warn", "warning", "warned"].includes(
+																	String(row.status).toLowerCase(),
+																) && (
+																	<p className="mt-0.5 text-xs text-warning-700 dark:text-warning-300">
+																		{row.finding || MSCP_WARN_FINDING}
+																	</p>
+																)}
 														</td>
 														<td className="px-4 py-2 whitespace-nowrap">
 															<span
@@ -398,16 +377,14 @@ const HostComplianceDetail = ({ hostId }) => {
 															</span>
 														</td>
 														<td className="px-4 py-2 whitespace-nowrap text-sm text-secondary-500 dark:text-white">
-															{profile_type === "docker-bench"
-																? "Docker Bench"
-																: "OpenSCAP"}
+															{profile_label}
 														</td>
 													</tr>
 												);
 											})}
 										</tbody>
 									</table>
-								</div>
+								</TableShell>
 
 								{total_pages > 1 && (
 									<div className="flex items-center justify-between px-4 py-3 border-t border-secondary-200 dark:border-secondary-600">

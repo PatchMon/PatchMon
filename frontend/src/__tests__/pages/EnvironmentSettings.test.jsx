@@ -11,6 +11,7 @@ import { ToastProvider } from "../../contexts/ToastContext";
 import EnvironmentSettings from "../../pages/settings/EnvironmentSettings";
 import { settingsAPI } from "../../utils/api";
 
+vi.mock("../../contexts/AuthContext", () => ({ useAuth: () => ({}) }));
 vi.mock("../../utils/api", () => ({
 	settingsAPI: {
 		getEnvironmentConfig: vi.fn(),
@@ -140,6 +141,19 @@ describe("Environment settings for a value set in .env", () => {
 		expect(within(row).getByText(/debug/)).toBeInTheDocument();
 		expect(within(row).getByText(/ignored/i)).toBeInTheDocument();
 	});
+});
+
+it("explains the .env file, also when nothing on the page comes from it", async () => {
+	settingsAPI.getEnvironmentConfig.mockResolvedValue({
+		data: { variables: [variable("TIMEZONE", { effectiveValue: "UTC" })] },
+	});
+	renderPage();
+	expect(
+		await screen.findByText(
+			"Most changes apply straight away. After saving you will be told if a restart is needed.",
+		),
+	).toBeInTheDocument();
+	expect(screen.getByText(/^Variables marked "Set in/)).toBeInTheDocument();
 });
 
 describe("Environment settings for a value held in the database", () => {

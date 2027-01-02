@@ -1,10 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Edit2, Lock, RefreshCw, Variable } from "lucide-react";
+import { AlertTriangle, Edit2, Lock, RefreshCw } from "lucide-react";
 import { Fragment, useState } from "react";
+import LoadError from "../../components/LoadError";
 import { TimezoneSelect } from "../../components/TimezoneSelect";
 import InfoTooltip from "../../components/ui/InfoTooltip";
+import TableShell from "../../components/ui/TableShell";
 import { useToast } from "../../contexts/ToastContext";
+import { useInWorkspace } from "../../ee/msp/workspaces/useInWorkspace";
 import { settingsAPI } from "../../utils/api";
+import { failedToLoad } from "../../utils/loadErrors";
 
 const sourceLabels = {
 	env: ".env",
@@ -25,6 +29,11 @@ const MAX_TFA_ATTEMPTS_OPTIONS = ["3", "5", "10"];
 const TFA_LOCKOUT_DURATION_OPTIONS = ["15", "30", "60"];
 
 const TFA_REMEMBER_ME_OPTIONS = ["7d", "30d", "90d"];
+
+export const BLOCK_ONLY_NOTES = {
+	REBOOTS_ENABLED:
+		"Block-only: false turns reboots off. true never turns them on where the server environment or a host's policy.yaml blocks them.",
+};
 
 const isBooleanVar = (v) =>
 	v.defaultValue === "true" || v.defaultValue === "false";
@@ -92,10 +101,11 @@ const EnvironmentSettings = () => {
 	const [editingKey, setEditingKey] = useState(null);
 	const [editValue, setEditValue] = useState("");
 
-	const { data, isLoading, error } = useQuery({
+	const configQuery = useQuery({
 		queryKey: ["environment-config"],
 		queryFn: () => settingsAPI.getEnvironmentConfig().then((r) => r.data),
 	});
+	const { data, isLoading } = configQuery;
 
 	const updateMutation = useMutation({
 		mutationFn: ({ key, value }) =>
@@ -113,6 +123,10 @@ const EnvironmentSettings = () => {
 
 	const variables = data?.variables || [];
 	const hasConflict = variables.some((v) => v.conflict);
+	const inWorkspace = useInWorkspace();
+	const usesEnvFile =
+		!inWorkspace ||
+		variables.some((v) => !v.editable || v.effectiveSource === "env");
 
 	// Group variables by category (preserve backend order, matches .env.example)
 	const categoryOrder = [
@@ -208,10 +222,14 @@ const EnvironmentSettings = () => {
 				<select
 					value={editValue}
 					onChange={(e) => setEditValue(e.target.value)}
-					className="block w-20 rounded border border-secondary-300 dark:border-secondary-600 bg-white dark:bg-secondary-800 px-2 py-1 text-sm"
+					className={`block ${BLOCK_ONLY_NOTES[v.key] ? "w-full max-w-[12rem]" : "w-20"} rounded border border-secondary-300 dark:border-secondary-600 bg-white dark:bg-secondary-800 px-2 py-1 text-sm`}
 				>
-					<option value="true">true</option>
-					<option value="false">false</option>
+					<option value="true">
+						{BLOCK_ONLY_NOTES[v.key] ? "true (allowed)" : "true"}
+					</option>
+					<option value="false">
+						{BLOCK_ONLY_NOTES[v.key] ? "false (blocked)" : "false"}
+					</option>
 				</select>
 			) : (
 				<input
@@ -279,6 +297,11 @@ const EnvironmentSettings = () => {
 						Default: {v.defaultValue}
 					</div>
 				)}
+				{BLOCK_ONLY_NOTES[v.key] && (
+					<div className="mt-0.5 text-xs text-secondary-500 dark:text-secondary-400 [overflow-wrap:anywhere]">
+						{BLOCK_ONLY_NOTES[v.key]}
+					</div>
+				)}
 			</div>
 		);
 	};
@@ -335,50 +358,38 @@ const EnvironmentSettings = () => {
 		);
 	}
 
-	if (error) {
-		return (
-			<div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-md p-4">
-				<div className="flex">
-					<AlertTriangle className="h-5 w-5 text-red-400 flex-shrink-0 mt-0.5" />
-					<div className="ml-3">
-						<h3 className="text-sm font-medium text-red-800 dark:text-red-200">
-							Error loading environment config
-						</h3>
-						<p className="mt-1 text-sm text-red-700 dark:text-red-300">
-							{error.message || "Failed to load settings"}
-						</p>
-					</div>
-				</div>
-			</div>
-		);
+	if (failedToLoad(configQuery)) {
+		return <LoadError query={configQuery} what="the environment settings" />;
 	}
 
 	return (
 		<div className="space-y-6">
-			<div className="flex items-center mb-6">
-				<Variable className="h-6 w-6 flex-shrink-0 text-primary-600 mr-3" />
+			<div>
 				<div>
-					<h2 className="text-lg font-semibold text-secondary-900 dark:text-white">
-						Environment Variables
-					</h2>
+					{usesEnvFile && (
+						<>
+							<p className="text-sm text-secondary-500 dark:text-secondary-400">
+								<strong>Priority 1</strong> - .env file •{" "}
+								<strong>Priority 2</strong> - Database settings (configurable
+								below) • <strong>Priority 3</strong> - Coded defaults
+							</p>
+							<p className="text-sm text-secondary-500 dark:text-secondary-400 mt-1">
+								Variables marked &quot;Configure via .env&quot; are
+								startup/deployment related and can only be changed in the .env
+								file (not in the database).
+							</p>
+							<p className="text-sm text-secondary-500 dark:text-secondary-400 mt-1">
+								Variables marked &quot;Set in .env&quot; already have a value in
+								the .env file, which takes priority, so they cannot be changed
+								here. Edit or remove them in .env and restart the PatchMon
+								server.
+							</p>
+						</>
+					)}
 					<p className="text-sm text-secondary-500 dark:text-secondary-400 mt-1">
-						<strong>Priority 1</strong> - .env file •{" "}
-						<strong>Priority 2</strong> - Database settings (configurable below){" "}
-						• <strong>Priority 3</strong> - Coded defaults
-					</p>
-					<p className="text-sm text-secondary-500 dark:text-secondary-400 mt-1">
-						Variables marked &quot;Configure via .env&quot; are
-						startup/deployment related and can only be changed in the .env file
-						(not in the database).
-					</p>
-					<p className="text-sm text-secondary-500 dark:text-secondary-400 mt-1">
-						Variables marked &quot;Set in .env&quot; already have a value in the
-						.env file, which takes priority, so they cannot be changed here.
-						Edit or remove them in .env and restart the PatchMon server.
-					</p>
-					<p className="text-sm text-secondary-500 dark:text-secondary-400 mt-1">
-						Most changes apply straight away. After saving you will be told if a
-						restart is needed.
+						Most changes apply straight away.
+						{usesEnvFile &&
+							" After saving you will be told if a restart is needed."}
 					</p>
 				</div>
 			</div>
@@ -436,20 +447,20 @@ const EnvironmentSettings = () => {
 				))}
 			</div>
 
-			<div className="hidden md:block card overflow-x-auto">
+			<TableShell className="hidden md:block card">
 				<table className="w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 					<thead className="bg-secondary-50 dark:bg-secondary-700">
 						<tr>
-							<th className="w-1/3 px-3 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+							<th className="w-1/3 px-3 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
 								Variable
 							</th>
-							<th className="px-3 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+							<th className="px-3 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
 								Value
 							</th>
-							<th className="w-px px-3 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+							<th className="w-px px-3 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
 								Source
 							</th>
-							<th className="w-px px-3 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+							<th className="w-px px-3 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
 								Action
 							</th>
 						</tr>
@@ -492,7 +503,7 @@ const EnvironmentSettings = () => {
 						))}
 					</tbody>
 				</table>
-			</div>
+			</TableShell>
 		</div>
 	);
 };

@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
@@ -23,6 +25,9 @@ import (
 
 const dedupTTL = 3 * time.Minute
 const ratePerMinute = 60
+
+// Each of these reports another way into PatchMon, so a burst must not keep any of them off the Alerts page.
+var alwaysOnAlertsPage = map[string]bool{"api_credential_created": true, "mcp_client_added": true}
 
 // Sentinel errors for direct enqueue (e.g. test from API).
 var (
@@ -37,11 +42,17 @@ type Emitter struct {
 	qc  *asynq.Client
 	rdb *redis.Client
 	log *slog.Logger
+	now func() time.Time
 }
 
 // NewEmitter returns a notification emitter. Any nil dependency disables emitting.
 func NewEmitter(qc *asynq.Client, rdb *redis.Client, log *slog.Logger) *Emitter {
-	return &Emitter{qc: qc, rdb: rdb, log: log}
+	return &Emitter{qc: qc, rdb: rdb, log: log, now: time.Now}
+}
+
+func (e *Emitter) WithClock(now func() time.Time) *Emitter {
+	e.now = now
+	return e
 }
 
 // Event is a normalised notification payload.
@@ -54,6 +65,18 @@ type Event struct {
 	ReferenceID   string
 	Metadata      map[string]interface{}
 	ObservedAt    time.Time
+}
+
+var multiContextEnabled = hostctx.MultiContextEnabled
+
+// contextID ties a delivery to ctx's context. On a single-context server a job's host is only the
+// proxy's hostname, so a missing ID is worth a warning in a multi-context process alone.
+func (e *Emitter) contextID(ctx context.Context, tenantHost, eventType string) string {
+	id := hostctx.ContextID(ctx)
+	if id == "" && tenantHost != "" && e.log != nil && multiContextEnabled() {
+		e.log.Warn("notifications: queued without a context ID", "context", sanitizeLogValue(tenantHost), "event_type", sanitizeLogValue(eventType))
+	}
+	return id
 }
 
 // EmitForAlert dispatches alert notifications via matching routes.
@@ -204,20 +227,24 @@ func (e *Emitter) emit(ctx context.Context, d *database.DB, tenantHost string, e
 		if !matchRulesOK(row.MatchRules, ev.Metadata, ev.Type) {
 			continue
 		}
-		fp := fingerprint(ev, row.DestinationID, recoveryGen)
+		fp := fingerprint(ev, row.DestinationID, recoveryGen, e.now())
 		if e.rdb != nil && !e.tryDedup(tenantHost, fp) {
 			continue
 		}
-		if e.rdb != nil && !e.allowRate(tenantHost, row.DestinationID) {
+		held := heldFor(ctx, tenantHost, row.DestinationID)
+		unlimited := alwaysOnAlertsPage[ev.Type] && strings.EqualFold(row.ChannelType, "internal")
+		if e.rdb != nil && !unlimited && !e.allowRate(tenantHost, row.DestinationID) {
 			if e.log != nil {
 				e.log.Warn("notifications: rate limited", "destination_id", row.DestinationID)
 			}
 			delivered = false
 			e.releaseDedup(tenantHost, fp)
+			e.holdBack(ctx, held, ev, alertDelay > 0)
 			continue
 		}
 		payload := NotificationDeliverPayload{
 			Host:             tenantHost,
+			ContextID:        e.contextID(ctx, tenantHost, ev.Type),
 			DestinationID:    row.DestinationID,
 			RouteID:          row.ID,
 			ChannelType:      row.ChannelType,
@@ -234,6 +261,8 @@ func (e *Emitter) emit(ctx context.Context, d *database.DB, tenantHost string, e
 			payload.Delayed = true
 			payload.CancelKey = cancelKey
 			payload.EmittedAt = emittedAt
+		} else {
+			e.takeTurn(ctx, ev, &payload)
 		}
 		task, err := NewNotificationDeliverTask(payload)
 		if err != nil {
@@ -252,8 +281,13 @@ func (e *Emitter) emit(ctx context.Context, d *database.DB, tenantHost string, e
 			if e.log != nil {
 				e.log.Error("notifications: enqueue failed", "error", err)
 			}
+			Settled(ctx, e.rdb, payload)
 			delivered = false
 			e.releaseDedup(tenantHost, fp)
+			continue
+		}
+		if e.rdb != nil {
+			e.gotThrough(ctx, held, ev)
 		}
 	}
 	return delivered
@@ -274,7 +308,7 @@ func (e *Emitter) EnqueueToDestination(ctx context.Context, d *database.DB, tena
 	if !dest.Enabled {
 		return ErrDestinationDisabled
 	}
-	fp := fingerprint(ev, destinationID, "")
+	fp := fingerprint(ev, destinationID, "", e.now())
 	if e.rdb != nil && !e.tryDedup(tenantHost, fp) {
 		return nil
 	}
@@ -283,6 +317,7 @@ func (e *Emitter) EnqueueToDestination(ctx context.Context, d *database.DB, tena
 	}
 	task, err := NewNotificationDeliverTask(NotificationDeliverPayload{
 		Host:             tenantHost,
+		ContextID:        e.contextID(ctx, tenantHost, ev.Type),
 		DestinationID:    destinationID,
 		RouteID:          "",
 		ChannelType:      dest.ChannelType,
@@ -332,8 +367,14 @@ func (e *Emitter) injectAppLink(ctx context.Context, d *database.DB, ev Event) m
 		} else {
 			link = baseURL + "/"
 		}
+	case "cve":
+		link = baseURL + "/vulnerabilities?cve=" + url.QueryEscape(ev.ReferenceID)
 	case "user":
 		link = baseURL + "/settings/users"
+	case "api_credential":
+		link = baseURL + "/settings/integrations"
+	case "mcp_client":
+		link = baseURL + "/settings/mcp"
 	case "test":
 		link = baseURL + "/reporting"
 	default:
@@ -420,8 +461,8 @@ func intFromInterface(v interface{}) int {
 	}
 }
 
-func fingerprint(ev Event, destinationID, recoveryGen string) string {
-	bucket := time.Now().Unix() / 120
+func fingerprint(ev Event, destinationID, recoveryGen string, now time.Time) string {
+	bucket := now.Unix() / 120
 	raw := fmt.Sprintf("%s|%s|%s|%d", ev.Type, ev.ReferenceID, destinationID, bucket)
 	if recoveryGen != "" {
 		raw += "|" + recoveryGen
@@ -459,7 +500,7 @@ func (e *Emitter) releaseDedup(tenantHost, fp string) {
 
 func (e *Emitter) allowRate(tenantHost, destinationID string) bool {
 	ctx := context.Background()
-	min := time.Now().Unix() / 60
+	min := e.now().Unix() / 60
 	key := tenantRedisKey(tenantHost, fmt.Sprintf("notif:rl:%s:%d", destinationID, min))
 	n, err := e.rdb.Incr(ctx, key).Result()
 	if err != nil {

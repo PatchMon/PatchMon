@@ -2,10 +2,28 @@
 SELECT * FROM packages WHERE id = $1;
 
 -- name: GetCategories :many
-SELECT DISTINCT category FROM packages WHERE category IS NOT NULL AND category != '' ORDER BY category;
+SELECT category FROM packages WHERE category IS NOT NULL AND category != ''
+UNION
+SELECT category FROM host_packages WHERE category IS NOT NULL AND category != ''
+ORDER BY category;
+
+-- name: CountNeedingUpdates :one
+-- How many rows ListNeedingUpdates reads.
+SELECT COUNT(*) FROM host_packages WHERE needs_update = true;
+
+-- name: TopSecurityPackages :many
+-- The packages with security updates that are pending on the most hosts, of all hosts or of host_ids.
+SELECT p.id, p.name, p.category, p.latest_version, COUNT(*)::int AS affected_hosts
+FROM packages p
+JOIN host_packages hp ON hp.package_id = p.id AND hp.needs_update = true
+WHERE sqlc.narg('host_ids')::text[] IS NULL OR hp.host_id = ANY(sqlc.narg('host_ids')::text[])
+GROUP BY p.id, p.name, p.category, p.latest_version
+HAVING bool_or(hp.is_security_update)
+ORDER BY affected_hosts DESC, p.name
+LIMIT sqlc.arg('row_limit')::int;
 
 -- name: ListNeedingUpdates :many
-SELECT p.id as pkg_id, p.name as pkg_name, p.description, p.category, p.latest_version,
+SELECT p.id as pkg_id, p.name as pkg_name, p.category, p.latest_version,
     hp.current_version, hp.available_version, hp.is_security_update,
     h.id as host_id, h.friendly_name, h.os_type
 FROM packages p
@@ -41,7 +59,8 @@ ORDER BY p.name;
 -- name: GetHostPackagesWithHostsByPackageID :many
 SELECT hp.id, hp.host_id, hp.package_id, hp.current_version, hp.available_version,
     hp.needs_update, hp.is_security_update, hp.last_checked,
-    hp.source_repository_id,
+    hp.source_repository_id, hp.installed_on_request,
+    hp.homepage, hp.deprecated, hp.disabled, hp.deprecation_reason, hp.auto_updates, hp.category AS host_category,
     r.name as source_repo_name, r.url as source_repo_url,
     h.friendly_name as host_friendly_name, h.hostname as host_hostname, h.ip as host_ip,
     h.os_type as host_os_type, h.os_version as host_os_version,
@@ -78,7 +97,8 @@ AND (sqlc.narg('needs_update')::bool IS NULL OR hp.needs_update = sqlc.narg('nee
 -- name: GetHostRefsForPackageIDs :many
 WITH ranked_refs AS (
     SELECT hp.package_id, h.id as host_id, h.friendly_name, h.os_type, h.agent_version,
-        hp.current_version, hp.available_version, hp.needs_update, hp.is_security_update,
+        hp.current_version, hp.available_version, hp.needs_update, hp.is_security_update, hp.installed_on_request,
+        hp.homepage, hp.deprecated, hp.disabled, hp.deprecation_reason, hp.auto_updates, hp.category AS host_category,
         (CASE WHEN h.os_type ILIKE '%windows%'
             THEN hp.needs_update AND (hp.wua_guid IS NOT NULL OR hp.winget_id IS NOT NULL) AND NOT COALESCE(hp.winget_pinned, false) AND NOT COALESCE(hp.winget_store_app, false)
             ELSE hp.needs_update END)::boolean AS patchable,
@@ -104,11 +124,18 @@ WITH ranked_refs AS (
     WHERE hp.package_id = ANY($1::text[])
     AND (sqlc.narg('host_id')::text IS NULL OR hp.host_id = sqlc.narg('host_id'))
 )
-SELECT package_id, host_id, friendly_name, os_type, agent_version, current_version, available_version, needs_update, is_security_update,
+SELECT package_id, host_id, friendly_name, os_type, agent_version, current_version, available_version, needs_update, is_security_update, installed_on_request,
+    homepage, deprecated, disabled, deprecation_reason, auto_updates, host_category,
     patchable, not_patchable_reason, patch_source, wua_browse_only, wua_update_type, is_feature_upgrade, pending_restart
 FROM ranked_refs
 WHERE rn <= 10
 ORDER BY package_id, needs_update DESC, friendly_name ASC;
+
+-- name: CountDeprecatedHostsByPackageIDs :many
+SELECT package_id, COUNT(*)::int AS host_count
+FROM host_packages
+WHERE package_id = ANY(sqlc.arg('package_ids')::text[]) AND (deprecated OR disabled)
+GROUP BY package_id;
 
 -- name: GetSourceReposByPackageIDs :many
 SELECT DISTINCT hp.package_id, r.id as repo_id, r.name as repo_name, r.url as repo_url, r.repo_type
@@ -121,7 +148,8 @@ ORDER BY hp.package_id, r.name;
 -- name: ListHostsForPackage :many
 SELECT h.id, h.friendly_name, h.hostname, h.os_type, h.os_version, h.package_manager, h.last_update, h.needs_reboot, h.reboot_reason, h.agent_version,
     hp.current_version, hp.available_version, hp.needs_update, hp.is_security_update, hp.last_checked,
-    hp.source_repository_id, r.name as source_repo_name,
+    hp.source_repository_id, r.name as source_repo_name, hp.installed_on_request,
+    hp.homepage, hp.deprecated, hp.disabled, hp.deprecation_reason, hp.auto_updates, hp.category AS host_category,
     (CASE WHEN h.os_type ILIKE '%windows%'
         THEN hp.needs_update AND (hp.wua_guid IS NOT NULL OR hp.winget_id IS NOT NULL) AND NOT COALESCE(hp.winget_pinned, false) AND NOT COALESCE(hp.winget_store_app, false)
         ELSE hp.needs_update END)::boolean AS patchable,
@@ -157,7 +185,7 @@ WHERE host_id = ANY($1::text[])
 GROUP BY host_id;
 
 -- name: ListOrphanedPackages :many
-SELECT id, name, description, category, latest_version FROM packages p
+SELECT id FROM packages p
 WHERE NOT EXISTS (SELECT 1 FROM host_packages hp WHERE hp.package_id = p.id);
 
 -- name: DeletePackagesByIDs :exec

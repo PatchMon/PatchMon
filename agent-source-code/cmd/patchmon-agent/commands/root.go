@@ -1,19 +1,28 @@
 package commands
 
 import (
-	"fmt"
+	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
 
+	"patchmon-agent/ee/macos"
 	"patchmon-agent/internal/config"
 	"patchmon-agent/internal/constants"
+	"patchmon-agent/internal/integrations/compliance"
 	"patchmon-agent/internal/pkgversion"
+	"patchmon-agent/internal/system"
 	"patchmon-agent/internal/utils"
 
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 	lumberjack "gopkg.in/natefinch/lumberjack.v2"
+)
+
+const (
+	helperCmdName      = "helper"
+	releaseKeysCmdName = "release-keys"
+	killUserCmdName    = "kill-user-processes"
+	aptGuardCmdName    = "apt-guard"
 )
 
 var (
@@ -32,8 +41,18 @@ var rootCmd = &cobra.Command{
 
 A monitoring agent that sends package information to PatchMon.`,
 	PersistentPreRun: func(cmd *cobra.Command, _ []string) {
+		if cmd.Name() == helperCmdName || cmd.Name() == releaseKeysCmdName || cmd.Name() == killUserCmdName || cmd.Name() == aptGuardCmdName || cmd.Name() == macos.MasAsUserCommand || cmd.Name() == macos.MasStepAsUserCommand {
+			initialiseHelperLogger()
+			return
+		}
 		initialiseAgent()
 		updateLogLevel(cmd)
+		if useHelper() {
+			compliance.SetPrivilegedOps(helperComplianceOps{})
+			system.SetMachineIDSource(helperMachineID)
+		} else {
+			compliance.SetLocalPolicyCheck(localPolicyCheck)
+		}
 	},
 }
 
@@ -91,6 +110,10 @@ func initialiseAgent() {
 	}
 	// SECURITY: Use 0750 for log directory (no world access)
 	_ = os.MkdirAll(filepath.Dir(logFile), 0750)
+	if os.Geteuid() == 0 && (logDirForeignOwned(filepath.Dir(logFile)) || logFileUnsafe(logFile)) {
+		logger.SetOutput(os.Stderr)
+		return
+	}
 	logger.SetOutput(&lumberjack.Logger{Filename: logFile, MaxSize: 10, MaxBackups: 5, MaxAge: 14, Compress: true})
 }
 
@@ -128,14 +151,23 @@ func updateLogLevel(cmd *cobra.Command) {
 	}
 }
 
-// checkRoot ensures the command is run as root (Unix) or Administrator (Windows)
-func checkRoot() error {
-	if runtime.GOOS == "windows" {
-		// On Windows, admin check is done at install time; agent runs as Administrator
-		return nil
+// ExitRefusedRoot is the exit status for a root start refused on a converted host; the agent
+// unit's RestartPreventExitStatus stops systemd restarting it in a loop.
+const ExitRefusedRoot = 78
+
+type exitError struct {
+	code int
+	err  error
+}
+
+func (e *exitError) Error() string { return e.err.Error() }
+func (e *exitError) Unwrap() error { return e.err }
+
+// ExitCode returns the process exit status for an error from Execute.
+func ExitCode(err error) int {
+	var e *exitError
+	if errors.As(err, &e) {
+		return e.code
 	}
-	if os.Geteuid() != 0 {
-		return fmt.Errorf("this command requires root privileges, please run with sudo or as root user")
-	}
-	return nil
+	return 1
 }

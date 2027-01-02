@@ -16,14 +16,17 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"patchmon-agent/ee/macos"
 )
 
 const (
 	dockerHubConfigKey = "https://index.docker.io/v1/"
-	helperTimeout      = 10 * time.Second
 	maxConfigSize      = 4 << 20
 	maxHelperOutput    = 64 << 10
 )
+
+var helperTimeout = 10 * time.Second
 
 var helperNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
 
@@ -52,6 +55,9 @@ type DockerConfig struct {
 	auths       map[string]authEntry
 	credHelpers map[string]string
 	credsStore  string
+	// Root cannot reach the console user's keychain, so on macOS the
+	// osxkeychain and desktop helpers would only fail.
+	skipHelpers bool
 
 	mu    sync.Mutex
 	cache map[string]cachedCred
@@ -75,9 +81,42 @@ func DefaultDockerConfigPath() string {
 	return "/root/.docker/config.json"
 }
 
+// HelpersSkipped reports whether credential helpers are configured but unusable.
+func (c *DockerConfig) HelpersSkipped() bool {
+	return c != nil && c.skipHelpers && (c.credsStore != "" || len(c.credHelpers) > 0)
+}
+
+// ErrConfigSkipped means a user-owned config.json failed the safety checks.
+var ErrConfigSkipped = errors.New("docker config skipped")
+
+// LoadDefaultDockerConfig loads the Docker CLI config the agent should use. On
+// macOS that is the console user's, read only if it is a regular file they own.
+func LoadDefaultDockerConfig() (*DockerConfig, error) {
+	if runtime.GOOS == "darwin" && os.Getenv("DOCKER_CONFIG") == "" {
+		cu, err := macos.CurrentConsoleUser()
+		if err != nil {
+			return newDockerConfig(), nil
+		}
+		path := filepath.Join(cu.Home, ".docker", "config.json")
+		raw, err := readOwnedRegularFile(path, cu.UID, maxConfigSize)
+		if errors.Is(err, os.ErrNotExist) {
+			return newDockerConfig(), nil
+		}
+		if err != nil {
+			return newDockerConfig(), fmt.Errorf("%w: %s: %w", ErrConfigSkipped, path, err)
+		}
+		return parseDockerConfig(raw)
+	}
+	return LoadDockerConfig(DefaultDockerConfigPath())
+}
+
+func newDockerConfig() *DockerConfig {
+	return &DockerConfig{auths: map[string]authEntry{}, credHelpers: map[string]string{}, skipHelpers: runtime.GOOS == "darwin" && os.Geteuid() == 0}
+}
+
 // LoadDockerConfig reads path. A missing file yields an empty config.
 func LoadDockerConfig(path string) (*DockerConfig, error) {
-	cfg := &DockerConfig{auths: map[string]authEntry{}, credHelpers: map[string]string{}}
+	cfg := newDockerConfig()
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return cfg, nil
@@ -90,6 +129,11 @@ func LoadDockerConfig(path string) (*DockerConfig, error) {
 	if err != nil {
 		return cfg, fmt.Errorf("read docker config: %w", err)
 	}
+	return parseDockerConfig(raw)
+}
+
+func parseDockerConfig(raw []byte) (*DockerConfig, error) {
+	cfg := newDockerConfig()
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return cfg, nil
 	}
@@ -150,7 +194,7 @@ func (c *DockerConfig) lookup(ctx context.Context, key string) (Credential, bool
 	if key == DockerHubHost {
 		serverURL = dockerHubConfigKey
 	}
-	if helper, ok := c.credHelpers[key]; ok {
+	if helper, ok := c.credHelpers[key]; ok && !c.skipHelpers {
 		return runHelper(ctx, helper, serverURL)
 	}
 	if e, ok := c.auths[key]; ok {
@@ -158,7 +202,7 @@ func (c *DockerConfig) lookup(ctx context.Context, key string) (Credential, bool
 			return cred, true
 		}
 	}
-	if c.credsStore != "" {
+	if c.credsStore != "" && !c.skipHelpers {
 		return runHelper(ctx, c.credsStore, serverURL)
 	}
 	return Credential{}, false

@@ -9,6 +9,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/ai"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 )
@@ -111,47 +112,75 @@ var allowedProviders = map[string]bool{
 	"openrouter": true, "anthropic": true, "openai": true, "gemini": true,
 }
 
-// UpdateSettings updates AI settings (admin only).
-func (h *AIHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
-	s, err := h.settings.GetFirst(r.Context())
-	if err != nil {
-		Error(w, http.StatusInternalServerError, "Failed to load settings")
-		return
+// aiProviderRefusal is why a provider and key cannot be saved together, or empty.
+func aiProviderRefusal(provider, key string) string {
+	switch {
+	case provider != "" && !allowedProviders[provider]:
+		return "Unknown AI provider. Use openrouter, anthropic, openai or gemini"
+	case provider == "" && strings.TrimSpace(key) != "":
+		return "Send ai_provider with ai_api_key, so that the key is saved for the right provider"
 	}
+	return ""
+}
 
+func strOrEmpty(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
+// setAIProvider changes the provider. A stored key belongs to the old one, so without a new key it goes.
+func setAIProvider(s *models.Settings, provider string, newKey bool) {
+	current := s.AiProvider
+	if current == "" {
+		current = "openrouter"
+	}
+	if provider != current && !newKey {
+		removeAIKey(s)
+	}
+	s.AiProvider = provider
+}
+
+func removeAIKey(s *models.Settings) {
+	s.AiAPIKey, s.AiEnabled = nil, false
+}
+
+// UpdateSettings updates AI settings (admin only). An empty ai_api_key removes the stored key.
+func (h *AIHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 	var req UpdateSettingsRequest
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
-
-	if req.AiEnabled != nil {
-		s.AiEnabled = *req.AiEnabled
+	if msg := aiProviderRefusal(strOrEmpty(req.AiProvider), strOrEmpty(req.AiAPIKey)); msg != "" {
+		Error(w, http.StatusBadRequest, msg)
+		return
 	}
-	if req.AiProvider != nil && allowedProviders[*req.AiProvider] {
-		s.AiProvider = *req.AiProvider
-	}
-	if req.AiModel != nil {
-		s.AiModel = req.AiModel
-		if *req.AiModel == "" {
-			s.AiModel = nil
+	s, err := h.settings.Edit(r.Context(), func(_ *store.PermissionsStore, s *models.Settings) error {
+		if req.AiEnabled != nil {
+			s.AiEnabled = *req.AiEnabled
 		}
-	}
-	if req.AiAPIKey != nil && *req.AiAPIKey != "" {
-		if util.IsEncrypted(*req.AiAPIKey) {
-			s.AiAPIKey = req.AiAPIKey
-		} else {
-			encrypted, err := h.enc.Encrypt(*req.AiAPIKey)
+		if req.AiProvider != nil && allowedProviders[*req.AiProvider] {
+			setAIProvider(s, *req.AiProvider, req.AiAPIKey != nil && strings.TrimSpace(*req.AiAPIKey) != "")
+		}
+		if req.AiAPIKey != nil && *req.AiAPIKey == "" {
+			removeAIKey(s)
+		}
+		if req.AiModel != nil {
+			s.AiModel = strOrNil(*req.AiModel)
+		}
+		if req.AiAPIKey != nil && strings.TrimSpace(*req.AiAPIKey) != "" {
+			encrypted, err := encryptSecret(h.enc, "ai_api_key", strings.TrimSpace(*req.AiAPIKey))
 			if err != nil {
-				Error(w, http.StatusInternalServerError, "Failed to encrypt API key")
-				return
+				return err
 			}
 			s.AiAPIKey = &encrypted
 		}
-	}
-
-	if err := h.settings.Update(r.Context(), s); err != nil {
-		Error(w, http.StatusInternalServerError, "Failed to update settings")
+		return nil
+	})
+	if err != nil {
+		writeSettingsEditError(w, err, "Failed to update settings")
 		return
 	}
 
@@ -219,7 +248,7 @@ func (h *AIHandler) TestConnection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	response, err := h.aiSvc.GetAssistance(s, "Respond with exactly: 'Connection successful!' - nothing else.", "", nil)
+	response, err := h.aiSvc.GetAssistance(r.Context(), s, "Respond with exactly: 'Connection successful!' - nothing else.", "", nil)
 	if err != nil {
 		Error(w, http.StatusBadRequest, "Connection test failed: "+err.Error())
 		return
@@ -301,7 +330,7 @@ func (h *AIHandler) Assist(w http.ResponseWriter, r *http.Request) {
 		sanitized = append(sanitized, ai.Message{Role: role, Content: content})
 	}
 
-	response, err := h.aiSvc.GetAssistance(s, req.Question, req.Context, sanitized)
+	response, err := h.aiSvc.GetAssistance(r.Context(), s, req.Question, req.Context, sanitized)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "AI request failed: "+err.Error())
 		return
@@ -351,7 +380,7 @@ func (h *AIHandler) Complete(w http.ResponseWriter, r *http.Request) {
 		req.Context = req.Context[:5000]
 	}
 
-	completion, err := h.aiSvc.GetCompletion(s, req.Input, req.Context)
+	completion, err := h.aiSvc.GetCompletion(r.Context(), s, req.Input, req.Context)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Completion request failed: "+err.Error())
 		return

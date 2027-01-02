@@ -1,0 +1,12 @@
+id: os_login_banner
+title: Login banner
+discussion: x
+check: |
+  /bin/cat /etc/banner | /usr/bin/base64
+result:
+  base64: Hello
+fix: ""
+references: {}
+tags:
+  - cis_lvl1
+mobileconfig: false

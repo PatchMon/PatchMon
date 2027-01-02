@@ -1,3 +1,8 @@
+-- name: ListNotificationDestinationNames :many
+-- Without the configuration, which can have 64 KB.
+SELECT id, channel_type, display_name, enabled, (config_encrypted <> '')::boolean AS has_secret, created_at, updated_at
+FROM notification_destinations ORDER BY display_name;
+
 -- name: ListNotificationDestinations :many
 SELECT * FROM notification_destinations ORDER BY display_name;
 
@@ -22,16 +27,16 @@ DELETE FROM notification_destinations WHERE id = $1;
 SELECT
     r.id, r.destination_id, r.event_types, r.min_severity, r.host_group_ids, r.host_ids, r.match_rules, r.enabled AS route_enabled,
     r.created_at, r.updated_at,
-    d.channel_type, d.display_name AS destination_display_name
+    d.channel_type, left(d.display_name, 255)::text AS destination_display_name
 FROM notification_routes r
 JOIN notification_destinations d ON d.id = r.destination_id
-ORDER BY d.display_name;
+ORDER BY destination_display_name;
 
 -- name: ListNotificationRoutesForEvent :many
 SELECT
     r.id, r.destination_id, r.event_types, r.min_severity, r.host_group_ids, r.host_ids, r.match_rules, r.enabled AS route_enabled,
     r.created_at, r.updated_at,
-    d.channel_type, d.display_name AS destination_display_name, d.config_encrypted, d.enabled AS destination_enabled
+    d.channel_type, d.enabled AS destination_enabled
 FROM notification_routes r
 JOIN notification_destinations d ON d.id = r.destination_id
 WHERE r.enabled = true AND d.enabled = true
@@ -62,7 +67,9 @@ INSERT INTO notification_delivery_log (
 RETURNING *;
 
 -- name: ListNotificationDeliveryLog :many
-SELECT * FROM notification_delivery_log ORDER BY created_at DESC LIMIT $1 OFFSET $2;
+SELECT id, event_fingerprint, reference_type, reference_id, destination_id, event_type, status, COALESCE(left(error_message, 1024), '')::text AS error_message,
+    attempt_count, provider_message_id, created_at, updated_at
+FROM notification_delivery_log ORDER BY created_at DESC LIMIT $1 OFFSET $2;
 
 -- name: ListScheduledReports :many
 SELECT * FROM scheduled_reports ORDER BY name;
@@ -82,15 +89,32 @@ RETURNING *;
 
 -- name: UpdateScheduledReport :one
 UPDATE scheduled_reports
-SET name = $2, cron_expr = $3, enabled = $4, definition = $5, destination_ids = $6, timezone = $7, next_run_at = $8, last_run_at = $9, updated_at = NOW()
-WHERE id = $1
+SET name = sqlc.arg('name'), cron_expr = sqlc.arg('cron_expr'), enabled = sqlc.arg('enabled'),
+    definition = COALESCE(sqlc.narg('definition')::jsonb, definition), destination_ids = sqlc.arg('destination_ids'),
+    timezone = sqlc.arg('timezone'), next_run_at = sqlc.arg('next_run_at'), last_run_at = sqlc.arg('last_run_at'), updated_at = NOW()
+WHERE id = sqlc.arg('id')
 RETURNING *;
 
 -- name: UpdateScheduledReportRunTimes :exec
 UPDATE scheduled_reports SET last_run_at = $2, next_run_at = $3, updated_at = NOW() WHERE id = $1;
 
+-- name: LockScheduledReportDefinition :one
+SELECT definition FROM scheduled_reports WHERE id = $1 FOR UPDATE;
+
+-- name: SetScheduledReportClient :execrows
+-- Only while the definition is still the one the client was worked out from.
+UPDATE scheduled_reports SET definition = sqlc.arg('definition'), updated_at = NOW() WHERE id = sqlc.arg('id') AND definition = sqlc.arg('was')::jsonb;
+
 -- name: DeleteScheduledReport :exec
 DELETE FROM scheduled_reports WHERE id = $1;
+
+-- name: ClaimScheduledReportRun :execrows
+INSERT INTO scheduled_report_runs (id, scheduled_report_id, run_at, status, summary_hash, created_at)
+VALUES ($1, $2, NOW(), 'sending', $3, NOW())
+ON CONFLICT (id) DO NOTHING;
+
+-- name: FinishScheduledReportRun :exec
+UPDATE scheduled_report_runs SET status = $2, error_message = $3 WHERE id = $1 AND status = 'sending';
 
 -- name: InsertScheduledReportRun :one
 INSERT INTO scheduled_report_runs (id, scheduled_report_id, run_at, status, error_message, summary_hash, created_at)

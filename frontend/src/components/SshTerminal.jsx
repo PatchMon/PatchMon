@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import "@xterm/xterm/css/xterm.css";
 import { useQuery } from "@tanstack/react-query";
 import {
+	AlertTriangle,
 	Bot,
 	ChevronDown,
 	Copy,
@@ -20,6 +21,7 @@ import {
 // Note: Auth is handled via httpOnly cookies - no need for useAuth token
 import { useSidebar } from "../contexts/SidebarContext";
 import { aiAPI, settingsAPI } from "../utils/api";
+import { isMacOSHost } from "../utils/hostPlatform";
 import { isWindowsOs } from "../utils/windowsPatching";
 import ModalPortal from "./ui/ModalPortal";
 
@@ -47,6 +49,20 @@ const WindowsSshNote = () => (
 			>
 				How to enable OpenSSH Server
 			</a>
+		</p>
+	</div>
+);
+
+const ProxyModeNote = () => (
+	<div className="flex items-start gap-2 p-3 bg-warning-900/30 border border-warning-700 rounded text-warning-200 text-xs">
+		<AlertTriangle
+			className="h-4 w-4 flex-shrink-0 mt-0.5 text-warning-400"
+			aria-hidden="true"
+		/>
+		<p>
+			Proxy mode sends your password, or your private key and passphrase, to the
+			PatchMon agent on this host to sign in. Use it only with hosts you trust,
+			and prefer a key that you do not use anywhere else.
 		</p>
 	</div>
 );
@@ -82,7 +98,11 @@ const SshTerminal = ({ host, isOpen, onClose, embedded = false }) => {
 
 	const isWindows =
 		isWindowsOs(host?.os_type) || isWindowsOs(host?.expected_platform);
-	const defaultUsername = isWindows ? "Administrator" : "root";
+	const isMacHost = isMacOSHost(host);
+	const defaultUsername = isWindows ? "Administrator" : isMacHost ? "" : "root";
+	const usernamePlaceholder = isMacHost
+		? "Your macOS username"
+		: defaultUsername;
 
 	const [sshConfig, setSshConfig] = useState({
 		username: defaultUsername, // Will be updated in useEffect when host is available
@@ -254,6 +274,7 @@ const SshTerminal = ({ host, isOpen, onClose, embedded = false }) => {
 		const base = `${serverUrl}/api/v1/hosts/install`;
 		const params = new URLSearchParams();
 		if (host?.expected_platform === "freebsd") params.set("os", "freebsd");
+		if (isMacOSHost(host)) params.set("os", "darwin");
 		const installUrl = params.toString() ? `${base}?${params}` : base;
 		const shell_cmd = host?.expected_platform === "freebsd" ? "sh" : "sudo sh";
 		return `curl ${curlFlags} "${installUrl}" -H "X-API-ID: ${host.api_id}" -H "X-API-KEY: ${host.api_key}" | ${shell_cmd}`;
@@ -952,16 +973,16 @@ const SshTerminal = ({ host, isOpen, onClose, embedded = false }) => {
 										</button>
 										{showInstallCommands && (
 											<div
-												className="absolute right-0 top-full mt-1 bg-secondary-800 border border-secondary-600 rounded-lg shadow-lg z-50 w-96 p-3"
+												className="absolute right-0 top-full mt-1 bg-white dark:bg-secondary-800 border border-secondary-200 dark:border-secondary-600 rounded-lg shadow-lg z-50 w-96 p-3"
 												data-install-commands
 											>
-												<div className="text-xs font-medium text-white mb-2">
+												<div className="text-xs font-medium text-secondary-900 dark:text-white mb-2">
 													{host?.agent_version
 														? "Reinstall PatchMon Agent"
 														: "Install PatchMon Agent"}
 												</div>
 												<div className="flex gap-1">
-													<code className="flex-1 px-2 py-1 text-xs bg-secondary-900 text-secondary-200 rounded border border-secondary-700 font-mono break-all">
+													<code className="flex-1 px-2 py-1 text-xs bg-secondary-100 dark:bg-secondary-900 text-secondary-900 dark:text-secondary-200 rounded border border-secondary-200 dark:border-secondary-700 font-mono break-all">
 														{getInstallCommand()}
 													</code>
 													<button
@@ -970,8 +991,9 @@ const SshTerminal = ({ host, isOpen, onClose, embedded = false }) => {
 															copyCommand(getInstallCommand());
 															setShowInstallCommands(false);
 														}}
-														className="px-2 py-1 text-xs bg-primary-600 hover:bg-primary-700 text-white rounded flex items-center gap-1"
+														className="btn-primary px-2 py-1 text-xs gap-1"
 														title="Copy"
+														aria-label="Copy install command"
 													>
 														<Copy className="h-3 w-3" />
 													</button>
@@ -980,7 +1002,7 @@ const SshTerminal = ({ host, isOpen, onClose, embedded = false }) => {
 														onClick={() => {
 															pasteToTerminal(getInstallCommand());
 														}}
-														className="px-2 py-1 text-xs bg-secondary-700 hover:bg-secondary-600 text-white rounded"
+														className="btn-secondary px-2 py-1 text-xs"
 														title="Paste to Terminal"
 													>
 														Paste
@@ -1027,6 +1049,33 @@ const SshTerminal = ({ host, isOpen, onClose, embedded = false }) => {
 								</div>
 							)}
 							{isWindows && <WindowsSshNote />}
+
+							{isMacHost && (
+								<div className="p-3 bg-secondary-700/50 border border-secondary-600 rounded text-xs text-secondary-200 space-y-1.5">
+									<p className="font-medium text-white">Connecting to a Mac</p>
+									<ol className="list-decimal list-inside space-y-1">
+										<li>
+											Turn on Remote Login in System Settings &gt; General &gt;
+											Sharing &gt; Remote Login.
+										</li>
+										<li>
+											To proxy through the agent, set{" "}
+											<code className="font-mono text-secondary-100">
+												ssh-proxy-enabled: true
+											</code>{" "}
+											in /etc/patchmon/config.yml, then restart the agent with{" "}
+											<code className="font-mono text-secondary-100">
+												sudo launchctl kickstart -k system/net.patchmon.agent
+											</code>
+											.
+										</li>
+										<li>
+											Sign in with your macOS username. Root login is disabled
+											on macOS.
+										</li>
+									</ol>
+								</div>
+							)}
 
 							{/* Connection Mode Toggle */}
 							<div className="flex gap-6 mb-1">
@@ -1075,6 +1124,15 @@ const SshTerminal = ({ host, isOpen, onClose, embedded = false }) => {
 										<Info className="h-3.5 w-3.5" />
 									</a>
 								</label>
+							</div>
+
+							<div
+								role="status"
+								className={
+									sshConfig.connectionMode === "proxy" ? undefined : "sr-only"
+								}
+							>
+								{sshConfig.connectionMode === "proxy" && <ProxyModeNote />}
 							</div>
 
 							{/* Proxy Configuration (only shown when proxy mode selected) */}
@@ -1169,7 +1227,7 @@ const SshTerminal = ({ host, isOpen, onClose, embedded = false }) => {
 											onBlur={(e) => saveUsername(e.target.value)}
 											autoComplete="username"
 											className="w-full px-3 py-2 text-sm bg-secondary-700 border border-secondary-600 rounded text-white focus:outline-none focus:ring-2 focus:ring-primary-500"
-											placeholder={defaultUsername}
+											placeholder={usernamePlaceholder}
 											tabIndex="0"
 										/>
 									</div>
@@ -1215,7 +1273,7 @@ const SshTerminal = ({ host, isOpen, onClose, embedded = false }) => {
 										type="button"
 										onClick={connectSsh}
 										disabled={!sshConfig.username || !sshConfig.password}
-										className="px-4 py-2 text-sm bg-primary-600 hover:bg-primary-700 text-white font-medium rounded transition-all disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap shadow-sm hover:shadow disabled:shadow-none"
+										className="btn-primary whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
 										tabIndex="0"
 									>
 										Connect
@@ -1239,7 +1297,7 @@ const SshTerminal = ({ host, isOpen, onClose, embedded = false }) => {
 											onBlur={(e) => saveUsername(e.target.value)}
 											autoComplete="username"
 											className="w-full px-3 py-2 text-sm bg-secondary-700 border border-secondary-600 rounded text-white focus:outline-none focus:ring-2 focus:ring-primary-500"
-											placeholder={defaultUsername}
+											placeholder={usernamePlaceholder}
 											tabIndex="0"
 										/>
 									</div>
@@ -1328,7 +1386,7 @@ const SshTerminal = ({ host, isOpen, onClose, embedded = false }) => {
 									type="button"
 									onClick={connectSsh}
 									disabled={!sshConfig.username || !sshConfig.privateKey}
-									className="w-full px-4 py-2 text-sm bg-primary-600 hover:bg-primary-700 text-white font-medium rounded transition-all disabled:opacity-50 disabled:cursor-not-allowed shadow-sm hover:shadow disabled:shadow-none"
+									className="btn-primary w-full disabled:opacity-50 disabled:cursor-not-allowed"
 									tabIndex="0"
 								>
 									Connect
@@ -1507,7 +1565,8 @@ const SshTerminal = ({ host, isOpen, onClose, embedded = false }) => {
 											type="button"
 											onClick={sendAiMessage}
 											disabled={!aiInput.trim() || aiLoading}
-											className="px-3 py-2 bg-primary-600 text-white rounded-lg hover:bg-primary-700 disabled:opacity-50 disabled:cursor-not-allowed"
+											className="btn-primary px-3 py-2 disabled:opacity-50 disabled:cursor-not-allowed"
+											aria-label="Send message to AI assistant"
 										>
 											<Send className="h-4 w-4" />
 										</button>
@@ -1535,14 +1594,25 @@ const SshTerminal = ({ host, isOpen, onClose, embedded = false }) => {
 
 	// Modal mode - full screen overlay
 	const modal = (
-		<div className="fixed inset-0 bg-black bg-opacity-75 flex items-center justify-center z-[120]">
-			<div className="bg-secondary-900 rounded-lg w-full h-full max-w-[95vw] max-h-[95vh] flex flex-col m-2">
+		<div
+			data-shortcuts="off"
+			className="fixed inset-0 bg-black bg-opacity-75 flex items-center justify-center z-[120]"
+		>
+			<div
+				role="dialog"
+				aria-modal="true"
+				aria-labelledby="ssh-terminal-title"
+				className="bg-secondary-900 rounded-lg w-full h-full max-w-[95vw] max-h-[95vh] flex flex-col m-2"
+			>
 				{/* Header */}
 				<div className="flex items-center justify-between p-4 border-b border-secondary-700">
 					<div className="flex items-center gap-3">
 						<TerminalSquare className="h-5 w-5 text-primary-400" />
 						<div>
-							<h3 className="text-lg font-semibold text-white">
+							<h3
+								id="ssh-terminal-title"
+								className="text-lg font-semibold text-white"
+							>
 								SSH Terminal - {host?.friendly_name}
 							</h3>
 							<p className="text-sm text-secondary-400">
@@ -1601,7 +1671,7 @@ const SshTerminal = ({ host, isOpen, onClose, embedded = false }) => {
 										onBlur={(e) => saveUsername(e.target.value)}
 										autoComplete="username"
 										className="w-full px-3 py-2 bg-secondary-700 border border-secondary-600 rounded text-white focus:outline-none focus:ring-2 focus:ring-primary-500"
-										placeholder={defaultUsername}
+										placeholder={usernamePlaceholder}
 									/>
 								</div>
 								<div>
@@ -1645,7 +1715,7 @@ const SshTerminal = ({ host, isOpen, onClose, embedded = false }) => {
 								type="button"
 								onClick={connectSsh}
 								disabled={!sshConfig.username || !sshConfig.password}
-								className="w-full px-4 py-2 bg-primary-600 hover:bg-primary-700 text-white font-medium rounded transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+								className="btn-primary w-full disabled:opacity-50 disabled:cursor-not-allowed"
 							>
 								Connect
 							</button>

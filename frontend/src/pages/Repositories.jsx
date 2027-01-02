@@ -10,26 +10,40 @@ import {
 	ArrowUp,
 	ArrowUpDown,
 	Check,
+	CheckSquare,
 	ChevronLeft,
 	ChevronRight,
 	Columns,
 	Database,
+	Filter,
 	GripVertical,
 	Lock,
 	RefreshCw,
-	Search,
 	Server,
 	Shield,
 	ShieldCheck,
+	Square,
 	Trash2,
+	Unlink,
 	Unlock,
 	X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
+import CountUp from "../components/glass/CountUp";
+import LoadError from "../components/LoadError";
+import CollapsibleSearch from "../components/layout/CollapsibleSearch";
+import PageHeader, { HeaderIconButton } from "../components/layout/PageHeader";
+import PageStats from "../components/layout/PageStats";
 import ModalPortal from "../components/ui/ModalPortal";
+import StatPill from "../components/ui/StatPill";
+import TableShell from "../components/ui/TableShell";
+import { useDialogFocus } from "../components/ui/useDialogFocus";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import { dashboardAPI, repositoryAPI } from "../utils/api";
+import { failedToLoad } from "../utils/loadErrors";
+import { getOSIcon } from "../utils/osIcons.jsx";
+import { getRepoOsInfo } from "../utils/repoOsIcon";
 
 // The summary cards read from their own query, so refreshing the table alone
 // left the counts above it unchanged.
@@ -49,14 +63,87 @@ const SORTABLE_COLUMN_IDS = new Set([
 	"hostCount",
 ]);
 
+const RepoOsIcon = ({ repo, className }) => {
+	const { osType, label } = getRepoOsInfo(repo);
+	const Icon = getOSIcon(osType);
+	return (
+		<span
+			role="img"
+			aria-label={label}
+			title={label}
+			data-testid="repo-os-icon"
+			className="inline-flex flex-shrink-0"
+		>
+			<Icon className={className} aria-hidden="true" />
+		</span>
+	);
+};
+
 const Repositories = () => {
 	const queryClient = useQueryClient();
 	const navigate = useNavigate();
-	const [searchParams] = useSearchParams();
-	const [searchTerm, setSearchTerm] = useState("");
+	const [searchParams, setSearchParams] = useSearchParams();
+	const searchParam = searchParams.get("search");
+	const [searchTerm, setSearchTerm] = useState(() => searchParam || "");
 	const [filterType, setFilterType] = useState("all"); // all, secure, insecure
 	const [filterStatus, setFilterStatus] = useState("all"); // all, active, inactive
 	const [hostFilter, setHostFilter] = useState("");
+	const filterStale = searchParams.get("stale") === "true";
+	const updateUrlParams = (mutate) => {
+		setSearchParams(
+			(prev) => {
+				const next = new URLSearchParams(prev);
+				mutate(next);
+				return next;
+			},
+			{ replace: true },
+		);
+	};
+	const setFilterStale = (value) =>
+		updateUrlParams((next) => {
+			if (value) next.set("stale", "true");
+			else next.delete("stale");
+		});
+	const [showFilters, setShowFilters] = useState(false);
+	const filtersRef = useRef(null);
+	const filtersButtonRef = useRef(null);
+	const filtersPanelRef = useRef(null);
+	const staleToggleId = useId();
+	const typeFilterId = useId();
+	const statusFilterId = useId();
+
+	const closeFilters = () => {
+		setShowFilters(false);
+		filtersButtonRef.current?.focus();
+	};
+
+	useEffect(() => {
+		if (!showFilters) return undefined;
+		filtersPanelRef.current?.querySelector("select, button")?.focus();
+		const onPointer = (e) => {
+			if (filtersRef.current && !filtersRef.current.contains(e.target)) {
+				setShowFilters(false);
+				if (
+					!e.target.closest?.("a, button, input, select, textarea, [tabindex]")
+				) {
+					setTimeout(() => filtersButtonRef.current?.focus(), 0);
+				}
+			}
+		};
+		const onKey = (e) => {
+			if (e.key === "Escape") {
+				e.preventDefault();
+				setShowFilters(false);
+				filtersButtonRef.current?.focus();
+			}
+		};
+		document.addEventListener("mousedown", onPointer);
+		document.addEventListener("keydown", onKey);
+		return () => {
+			document.removeEventListener("mousedown", onPointer);
+			document.removeEventListener("keydown", onKey);
+		};
+	}, [showFilters]);
 	const [sortField, setSortField] = useState("name");
 	const [sortDirection, setSortDirection] = useState("asc");
 	const [showColumnSettings, setShowColumnSettings] = useState(false);
@@ -70,8 +157,14 @@ const Repositories = () => {
 			: REPOSITORIES_DEFAULT_PAGE_SIZE;
 	});
 
+	useEffect(() => {
+		if (searchParam !== null) setSearchTerm(searchParam);
+	}, [searchParam]);
+
 	// Debounce search for backend
-	const [debouncedSearch, setDebouncedSearch] = useState("");
+	const [debouncedSearch, setDebouncedSearch] = useState(() =>
+		(searchParam || "").trim(),
+	);
 	const searchDebounceRef = useRef(null);
 	useEffect(() => {
 		if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
@@ -134,8 +227,10 @@ const Repositories = () => {
 		if (debouncedSearch) params.search = debouncedSearch;
 		if (filterStatus && filterStatus !== "all") params.status = filterStatus;
 		if (filterType && filterType !== "all") params.type = filterType;
+		if (filterStale) params.stale = true;
 		return params;
 	}, [
+		filterStale,
 		hostFilter,
 		debouncedSearch,
 		filterStatus,
@@ -147,15 +242,13 @@ const Repositories = () => {
 	]);
 
 	// Fetch repositories
-	const {
-		data: repositoriesResponse,
-		isLoading,
-		error,
-	} = useQuery({
+	const repositoriesQuery = useQuery({
 		queryKey: ["repositories", repoQueryParams],
 		queryFn: () => repositoryAPI.list(repoQueryParams).then((res) => res.data),
 		placeholderData: keepPreviousData,
 	});
+
+	const { data: repositoriesResponse, isLoading } = repositoriesQuery;
 
 	const { refresh: refreshRepositories, isRefreshing } = usePageRefresh(
 		REPOSITORIES_REFRESH_KEYS,
@@ -171,10 +264,13 @@ const Repositories = () => {
 	);
 
 	// Fetch repository statistics
-	const { data: stats } = useQuery({
+	const statsQuery = useQuery({
 		queryKey: ["repository-stats"],
 		queryFn: () => repositoryAPI.getStats().then((res) => res.data),
 	});
+
+	const stats = statsQuery.data;
+	const noFigure = failedToLoad(statsQuery) ? "-" : 0;
 
 	// Fetch host information when filtering by host. The fetch is
 	// filter-independent, so the key must be too: keying it on `hostFilter`
@@ -283,6 +379,16 @@ const Repositories = () => {
 		setDeleteModalData(null);
 	};
 
+	const deletePanelRef = useRef(null);
+	const deleteCancelRef = useRef(null);
+	useDialogFocus(deletePanelRef, {
+		isOpen: Boolean(deleteModalData),
+		onClose: () => {
+			if (!deleteRepositoryMutation.isPending) cancelDelete();
+		},
+		initialFocusRef: deleteCancelRef,
+	});
+
 	// Repositories are filtered, sorted, and paginated by the backend.
 	const filteredAndSortedRepositories = useMemo(() => {
 		return repositories || [];
@@ -295,6 +401,7 @@ const Repositories = () => {
 		debouncedSearch,
 		filterType,
 		filterStatus,
+		filterStale,
 		hostFilter,
 		pageSize,
 		sortField,
@@ -326,18 +433,185 @@ const Repositories = () => {
 		);
 	}
 
-	if (error) {
-		return (
-			<div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg p-4">
-				<div className="flex items-center">
-					<AlertTriangle className="h-5 w-5 text-red-400 mr-2" />
-					<span className="text-red-700 dark:text-red-300">
-						Failed to load repositories: {error.message}
-					</span>
-				</div>
-			</div>
-		);
+	if (failedToLoad(repositoriesQuery)) {
+		return <LoadError query={repositoriesQuery} what="the repositories" />;
 	}
+
+	const clearHostFilter = () => {
+		setHostFilter("");
+		updateUrlParams((next) => next.delete("host"));
+	};
+
+	const resetFilters = () => {
+		setFilterType("all");
+		setFilterStatus("all");
+		setHostFilter("");
+		updateUrlParams((next) => {
+			next.delete("host");
+			next.delete("stale");
+		});
+	};
+
+	const activeFilterChips = [
+		hostFilter &&
+			hostFilter !== "all" && {
+				key: "host",
+				label: filteredHost?.friendly_name
+					? `Host: ${filteredHost.friendly_name}`
+					: "Host",
+				clear: clearHostFilter,
+			},
+		filterType !== "all" && {
+			key: "type",
+			label:
+				filterType === "secure"
+					? "Security: HTTPS only"
+					: "Security: HTTP only",
+			clear: () => setFilterType("all"),
+		},
+		filterStatus !== "all" && {
+			key: "status",
+			label: filterStatus === "active" ? "Status: Active" : "Status: Inactive",
+			clear: () => setFilterStatus("all"),
+		},
+		filterStale && {
+			key: "stale",
+			label: "Stale (no hosts)",
+			clear: () => setFilterStale(false),
+		},
+	].filter(Boolean);
+
+	const noFiltersApplied = activeFilterChips.length === 0 && !debouncedSearch;
+	const onlyStaleApplied =
+		filterStale && activeFilterChips.length === 1 && !debouncedSearch;
+
+	const selectClass =
+		"w-full border border-secondary-300 dark:border-secondary-600 rounded-lg px-3 py-2 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white min-h-[44px] sm:min-h-0";
+	const labelClass =
+		"block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-1";
+
+	const filtersPanel = (
+		<>
+			<div className="space-y-3">
+				<div>
+					<label htmlFor={typeFilterId} className={labelClass}>
+						Security
+					</label>
+					<select
+						id={typeFilterId}
+						value={filterType}
+						onChange={(e) => setFilterType(e.target.value)}
+						className={selectClass}
+					>
+						<option value="all">All Security Types</option>
+						<option value="secure">HTTPS Only</option>
+						<option value="insecure">HTTP Only</option>
+					</select>
+				</div>
+				<div>
+					<label htmlFor={statusFilterId} className={labelClass}>
+						Status
+					</label>
+					<select
+						id={statusFilterId}
+						value={filterStatus}
+						onChange={(e) => setFilterStatus(e.target.value)}
+						className={selectClass}
+					>
+						<option value="all">All Statuses</option>
+						<option value="active">Active Only</option>
+						<option value="inactive">Inactive Only</option>
+					</select>
+				</div>
+				<button
+					id={staleToggleId}
+					type="button"
+					role="switch"
+					aria-checked={filterStale}
+					onClick={() => setFilterStale(!filterStale)}
+					className="flex w-full items-center justify-between gap-3 text-left min-h-[44px] sm:min-h-0"
+				>
+					<span className={`${labelClass} mb-0`}>Stale (no hosts)</span>
+					{filterStale ? (
+						<CheckSquare className="h-5 w-5 text-primary-600 dark:text-primary-400" />
+					) : (
+						<Square className="h-5 w-5 text-secondary-400 dark:text-secondary-300" />
+					)}
+				</button>
+			</div>
+			<div className="flex items-center justify-between gap-2 pt-1">
+				<button
+					type="button"
+					onClick={resetFilters}
+					className="btn-outline min-h-[44px] sm:min-h-0"
+				>
+					Clear filters
+				</button>
+				<button
+					type="button"
+					onClick={closeFilters}
+					className="btn-primary min-h-[44px] sm:min-h-0"
+				>
+					Done
+				</button>
+			</div>
+		</>
+	);
+
+	const repositoriesToolbar = (
+		<div className="flex w-full min-w-0 flex-wrap md:flex-nowrap items-center gap-2">
+			<CollapsibleSearch
+				value={searchTerm}
+				onChange={setSearchTerm}
+				placeholder="Search repositories..."
+				label="Search repositories"
+			/>
+			<div className="flex flex-shrink-0 items-center gap-2">
+				<div ref={filtersRef} className="relative">
+					<button
+						ref={filtersButtonRef}
+						type="button"
+						onClick={() => setShowFilters(!showFilters)}
+						aria-label={
+							activeFilterChips.length > 0
+								? `Filters (${activeFilterChips.length} active)`
+								: "Filters"
+						}
+						aria-expanded={showFilters}
+						aria-haspopup="dialog"
+						className={`btn-outline flex items-center gap-1.5 sm:gap-2 px-2 xl:px-4 min-h-[44px] md:min-h-0 md:h-[38px] text-xs sm:text-sm ${showFilters ? "bg-primary-50 border-primary-300" : ""}`}
+					>
+						<Filter className="h-4 w-4 flex-shrink-0" />
+						<span className="hidden xl:inline">Filters</span>
+						{activeFilterChips.length > 0 && (
+							<span className="inline-flex items-center justify-center min-w-[1.25rem] h-5 px-1 rounded-md bg-primary-600 text-white text-xs font-semibold">
+								{activeFilterChips.length}
+							</span>
+						)}
+					</button>
+					{showFilters && (
+						<div
+							ref={filtersPanelRef}
+							role="dialog"
+							aria-label="Repository filters"
+							className="absolute left-0 sm:left-auto sm:right-0 top-full mt-2 z-30 w-[min(20rem,calc(100vw-2rem))] rounded-xl border border-secondary-200 dark:border-secondary-600 bg-white dark:bg-secondary-800 shadow-xl p-4 space-y-3"
+						>
+							{filtersPanel}
+						</div>
+					)}
+				</div>
+				<button
+					type="button"
+					onClick={() => setShowColumnSettings(true)}
+					aria-label="Columns"
+					className="btn-outline flex items-center gap-1.5 sm:gap-2 px-2 xl:px-4 min-h-[44px] md:min-h-0 md:h-[38px] text-xs sm:text-sm"
+				>
+					<Columns className="h-4 w-4 flex-shrink-0" />
+					<span className="hidden xl:inline">Columns</span>
+				</button>
+			</div>
+		</div>
+	);
 
 	return (
 		<div className="min-h-[calc(100vh-var(--app-main-inset))] flex flex-col">
@@ -352,7 +626,13 @@ const Repositories = () => {
 							aria-label="Close modal"
 							disabled={deleteRepositoryMutation.isPending}
 						/>
-						<div className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-md w-full mx-4 relative z-10">
+						<div
+							ref={deletePanelRef}
+							role="dialog"
+							aria-modal="true"
+							aria-labelledby="delete-repository-title"
+							className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-md w-full mx-4 relative z-10"
+						>
 							<div className="px-6 py-4 border-b border-secondary-200 dark:border-secondary-600">
 								<div className="flex items-center justify-between gap-3">
 									<div className="flex items-center gap-3 min-w-0">
@@ -360,7 +640,10 @@ const Repositories = () => {
 											<AlertTriangle className="h-5 w-5 text-danger-600 dark:text-danger-400" />
 										</div>
 										<div className="min-w-0">
-											<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
+											<h3
+												id="delete-repository-title"
+												className="text-lg font-medium text-secondary-900 dark:text-white"
+											>
 												Delete Repository
 											</h3>
 											<p className="text-sm text-secondary-600 dark:text-white">
@@ -399,6 +682,7 @@ const Repositories = () => {
 							</div>
 							<div className="px-6 py-4 border-t border-secondary-200 dark:border-secondary-600 flex justify-end gap-3">
 								<button
+									ref={deleteCancelRef}
 									type="button"
 									onClick={cancelDelete}
 									className="btn-outline"
@@ -422,217 +706,133 @@ const Repositories = () => {
 				</ModalPortal>
 			)}
 
-			{/* Page Header */}
-			<div className="flex items-center justify-between mb-6">
-				<div>
-					<h1 className="text-2xl font-semibold text-secondary-900 dark:text-white">
-						Repositories
-					</h1>
-					<p className="text-sm text-secondary-600 dark:text-white mt-1">
-						Manage and monitor your package repositories
-					</p>
-				</div>
-				<div className="flex items-center gap-3">
-					<button
-						type="button"
+			<PageHeader
+				toolbar={repositoriesToolbar}
+				actions={
+					<HeaderIconButton
+						icon={RefreshCw}
+						label="Refresh repositories data"
 						onClick={() => refreshRepositories()}
 						disabled={isRefreshing}
-						className="btn-outline flex items-center gap-2"
-						title="Refresh repositories data"
-					>
-						<RefreshCw
-							className={`h-4 w-4 ${isRefreshing ? "animate-spin" : ""}`}
-						/>
-						{isRefreshing ? "Refreshing..." : "Refresh"}
-					</button>
-				</div>
-			</div>
+						spinning={isRefreshing}
+					/>
+				}
+			/>
 
-			{/* Summary Stats */}
-			<div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6 flex-shrink-0">
-				<button
-					type="button"
+			<PageStats count={5}>
+				<StatPill
+					icon={Database}
+					iconClass="text-primary-600"
+					label="Total Repositories"
+					short="Total"
+					value={<CountUp value={stats?.totalRepositories || noFigure} />}
 					onClick={() => {
 						setFilterType("all");
 						setFilterStatus("all");
+						setFilterStale(false);
 						setSearchTerm("");
 					}}
-					className="card p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 text-left w-full min-h-[44px]"
 					title="Click to clear all repository filters"
-				>
-					<div className="flex items-center">
-						<Database className="h-5 w-5 text-primary-600 mr-2" />
-						<div>
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Total Repositories
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{stats?.totalRepositories || 0}
-							</p>
-						</div>
-					</div>
-				</button>
-
-				<button
-					type="button"
+				/>
+				<StatPill
+					icon={Server}
+					iconClass="text-success-600"
+					label="Active Repositories"
+					short="Active"
+					value={<CountUp value={stats?.activeRepositories || noFigure} />}
 					onClick={() => {
 						setFilterStatus("active");
+						setFilterStale(false);
 						setFilterType("all");
 						setSearchTerm("");
 					}}
-					className="card p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 text-left w-full min-h-[44px]"
 					title="Click to filter active repositories only"
-				>
-					<div className="flex items-center">
-						<Server className="h-5 w-5 text-success-600 mr-2" />
-						<div>
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Active Repositories
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{stats?.activeRepositories || 0}
-							</p>
-						</div>
-					</div>
-				</button>
-
-				<button
-					type="button"
+				/>
+				<StatPill
+					icon={Shield}
+					iconClass="text-warning-600"
+					label="Secure (HTTPS)"
+					short="HTTPS"
+					value={<CountUp value={stats?.secureRepositories || noFigure} />}
 					onClick={() => {
 						setFilterType("secure");
+						setFilterStale(false);
 						setFilterStatus("all");
 						setSearchTerm("");
 					}}
-					className="card p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 text-left w-full min-h-[44px]"
 					title="Click to filter HTTPS repositories only"
-				>
-					<div className="flex items-center">
-						<Shield className="h-5 w-5 text-warning-600 mr-2" />
-						<div>
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Secure (HTTPS)
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{stats?.secureRepositories || 0}
-							</p>
-						</div>
-					</div>
-				</button>
-
-				<div className="card p-4">
-					<div className="flex items-center">
-						<ShieldCheck className="h-5 w-5 text-danger-600 mr-2" />
-						<div>
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Security Score
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{stats?.securityPercentage || 0}%
-							</p>
-						</div>
-					</div>
-				</div>
-			</div>
+				/>
+				<StatPill
+					icon={Unlink}
+					iconClass="text-secondary-500"
+					label="Stale Repositories"
+					short="Stale"
+					value={<CountUp value={stats?.staleRepositories || noFigure} />}
+					onClick={() => {
+						setFilterStale(true);
+						setFilterType("all");
+						setFilterStatus("all");
+						setSearchTerm("");
+					}}
+					title="Repositories assigned to no hosts"
+				/>
+				<StatPill
+					icon={ShieldCheck}
+					iconClass="text-danger-600"
+					label="Security Score"
+					short="Score"
+					value={
+						<CountUp
+							value={
+								failedToLoad(statsQuery)
+									? "-"
+									: `${stats?.securityPercentage || 0}%`
+							}
+						/>
+					}
+				/>
+			</PageStats>
 
 			{/* Repositories List */}
 			<div className="card flex-1 flex flex-col md:overflow-hidden min-h-0">
 				<div className="px-4 py-4 sm:p-4 flex-1 flex flex-col md:overflow-hidden min-h-0">
-					<div className="flex items-center justify-end mb-4">
-						{/* Empty selection controls area to match packages page spacing */}
-					</div>
-
-					{/* Table Controls */}
-					<div className="mb-4 space-y-4">
-						<div className="flex flex-col sm:flex-row gap-4">
-							{/* Search */}
-							<div className="flex-1">
-								<div className="relative">
-									<Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-secondary-400 dark:text-white" />
-									<input
-										type="text"
-										placeholder="Search repositories..."
-										value={searchTerm}
-										onChange={(e) => setSearchTerm(e.target.value)}
-										className="w-full pl-10 pr-4 py-2 border border-secondary-300 dark:border-secondary-600 rounded-md focus:ring-2 focus:ring-primary-500 focus:border-transparent bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white placeholder-secondary-500 dark:placeholder-secondary-400"
-									/>
-								</div>
-							</div>
-
-							{/* Host Filter Indicator */}
-							{hostFilter && filteredHost && (
-								<div className="flex items-center gap-2 px-3 py-2 bg-primary-50 dark:bg-primary-900 border border-primary-200 dark:border-primary-700 rounded-md">
-									<Server className="h-4 w-4 text-primary-600 dark:text-primary-400" />
-									<span className="text-sm text-primary-700 dark:text-primary-300">
-										Filtered by: {filteredHost.friendly_name}
-									</span>
-									<button
-										type="button"
-										onClick={() => {
-											setHostFilter("");
-											// Update URL to remove host parameter
-											const newSearchParams = new URLSearchParams(searchParams);
-											newSearchParams.delete("host");
-											navigate(`/repositories?${newSearchParams.toString()}`, {
-												replace: true,
-											});
-										}}
-										className="text-primary-500 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-200"
-									>
-										<X className="h-4 w-4" />
-									</button>
-								</div>
-							)}
-
-							{/* Security Filter */}
-							<div className="sm:w-48">
-								<select
-									value={filterType}
-									onChange={(e) => setFilterType(e.target.value)}
-									className="w-full px-3 py-2 border border-secondary-300 dark:border-secondary-600 rounded-md focus:ring-2 focus:ring-primary-500 focus:border-transparent bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white"
-								>
-									<option value="all">All Security Types</option>
-									<option value="secure">HTTPS Only</option>
-									<option value="insecure">HTTP Only</option>
-								</select>
-							</div>
-
-							{/* Status Filter */}
-							<div className="sm:w-48">
-								<select
-									value={filterStatus}
-									onChange={(e) => setFilterStatus(e.target.value)}
-									className="w-full px-3 py-2 border border-secondary-300 dark:border-secondary-600 rounded-md focus:ring-2 focus:ring-primary-500 focus:border-transparent bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white"
-								>
-									<option value="all">All Statuses</option>
-									<option value="active">Active Only</option>
-									<option value="inactive">Inactive Only</option>
-								</select>
-							</div>
-
-							{/* Columns Button */}
-							<div className="flex items-center">
+					{activeFilterChips.length > 0 && (
+						<div className="mb-4 flex flex-wrap items-center gap-2">
+							{activeFilterChips.map((chip) => (
 								<button
+									key={chip.key}
 									type="button"
-									onClick={() => setShowColumnSettings(true)}
-									className="flex items-center gap-2 px-3 py-2 text-sm text-secondary-700 dark:text-white bg-white dark:bg-secondary-700 border border-secondary-300 dark:border-secondary-600 rounded-md hover:bg-secondary-50 dark:hover:bg-secondary-600 transition-colors"
+									data-filter-chip={chip.key}
+									onClick={chip.clear}
+									aria-label={`Remove filter ${chip.label}`}
+									className="relative inline-flex items-center gap-1 h-7 px-2 rounded-md text-xs font-medium bg-primary-50 text-primary-700 hover:bg-primary-100 dark:bg-primary-900/30 dark:text-primary-200 dark:hover:bg-primary-900/50 transition-colors before:absolute before:inset-x-0 before:-inset-y-2 before:content-[''] sm:before:hidden"
 								>
-									<Columns className="h-4 w-4" />
-									Columns
+									{chip.label}
+									<X className="h-3.5 w-3.5" />
 								</button>
-							</div>
+							))}
+							<button
+								type="button"
+								onClick={resetFilters}
+								className="text-xs font-medium text-secondary-600 hover:text-secondary-900 dark:text-secondary-300 dark:hover:text-white min-h-[44px] sm:min-h-0 px-1"
+							>
+								Clear all
+							</button>
 						</div>
-					</div>
+					)}
 
 					<div className="flex-1 overflow-hidden">
 						{filteredAndSortedRepositories.length === 0 ? (
 							<div className="text-center py-8">
 								<Database className="h-12 w-12 text-secondary-400 mx-auto mb-4" />
 								<p className="text-secondary-500 dark:text-white">
-									{repositories?.length === 0
+									{noFiltersApplied
 										? "No repositories found"
-										: "No repositories match your filters"}
+										: onlyStaleApplied
+											? "No stale repositories. Every repository is assigned to at least one host."
+											: "No repositories match your filters"}
 								</p>
-								{repositories?.length === 0 && (
+								{noFiltersApplied && (
 									<p className="text-sm text-secondary-400 dark:text-white mt-2">
 										No repositories have been reported by your hosts yet
 									</p>
@@ -665,7 +865,7 @@ const Repositories = () => {
 												{/* Header with name and status */}
 												<div className="flex items-start justify-between gap-3">
 													<div className="flex items-center gap-2 flex-1 min-w-0">
-														<Database className="h-5 w-5 text-secondary-400 flex-shrink-0" />
+														<RepoOsIcon repo={repo} className="h-5 w-5" />
 														<div className="flex-1 min-w-0">
 															<h3 className="text-base font-semibold text-secondary-900 dark:text-white truncate">
 																{repo.name}
@@ -736,7 +936,6 @@ const Repositories = () => {
 														(col) => col.id === "hostCount",
 													) && (
 														<div className="flex items-center gap-1">
-															<Server className="h-4 w-4 text-secondary-400" />
 															<span className="text-sm text-secondary-700 dark:text-white">
 																{repo.hostCount} Host
 																{repo.hostCount !== 1 ? "s" : ""}
@@ -769,20 +968,20 @@ const Repositories = () => {
 								</div>
 
 								{/* Desktop Table Layout */}
-								<div className="hidden md:block h-full overflow-auto">
+								<TableShell className="hidden md:block h-full">
 									<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 										<thead className="bg-secondary-50 dark:bg-secondary-700 sticky top-0 z-10">
 											<tr>
 												{visibleColumns.map((column) => (
 													<th
 														key={column.id}
-														className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider"
+														className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white"
 													>
 														{SORTABLE_COLUMN_IDS.has(column.id) ? (
 															<button
 																type="button"
 																onClick={() => handleSort(column.id)}
-																className="flex items-center justify-start gap-1 hover:text-secondary-700 dark:hover:text-secondary-200 transition-colors"
+																className="th-sort"
 															>
 																{column.label}
 																{getSortIcon(column.id)}
@@ -815,7 +1014,7 @@ const Repositories = () => {
 											))}
 										</tbody>
 									</table>
-								</div>
+								</TableShell>
 							</>
 						)}
 					</div>
@@ -893,7 +1092,9 @@ const Repositories = () => {
 			case "name":
 				return (
 					<div className="flex items-center">
-						<Database className="h-5 w-5 text-secondary-400 mr-3" />
+						<span className="mr-3 inline-flex">
+							<RepoOsIcon repo={repo} className="h-5 w-5" />
+						</span>
 						<div>
 							<div className="text-sm font-medium text-secondary-900 dark:text-white">
 								{repo.name}
@@ -946,8 +1147,12 @@ const Repositories = () => {
 			case "hostCount":
 				return (
 					<div className="flex items-center justify-start gap-1 text-sm text-secondary-900 dark:text-white">
-						<Server className="h-4 w-4" />
-						<span>{repo.hostCount}</span>
+						<span data-testid="repo-host-count">
+							{repo.hostCount}
+							<span className="sr-only">
+								{repo.hostCount === 1 ? " host" : " hosts"}
+							</span>
+						</span>
 					</div>
 				);
 			case "actions":
@@ -979,6 +1184,8 @@ const ColumnSettingsModal = ({
 	onReset,
 }) => {
 	const [draggedIndex, setDraggedIndex] = useState(null);
+	const panelRef = useRef(null);
+	useDialogFocus(panelRef, { isOpen: true, onClose });
 
 	const handleDragStart = (e, index) => {
 		setDraggedIndex(index);
@@ -1004,14 +1211,24 @@ const ColumnSettingsModal = ({
 
 	const modal = (
 		<div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[120]">
-			<div className="bg-white dark:bg-secondary-800 rounded-lg p-6 w-full max-w-md">
+			<div
+				ref={panelRef}
+				role="dialog"
+				aria-modal="true"
+				aria-labelledby="repositories-column-settings-title"
+				className="bg-white dark:bg-secondary-800 rounded-lg p-6 w-full max-w-md"
+			>
 				<div className="flex justify-between items-center mb-4">
-					<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
+					<h3
+						id="repositories-column-settings-title"
+						className="text-lg font-medium text-secondary-900 dark:text-white"
+					>
 						Column Settings
 					</h3>
 					<button
 						type="button"
 						onClick={onClose}
+						aria-label="Close"
 						className="text-secondary-400 hover:text-secondary-600 dark:text-white dark:hover:text-secondary-300"
 					>
 						<X className="h-5 w-5" />
@@ -1057,18 +1274,10 @@ const ColumnSettingsModal = ({
 				</div>
 
 				<div className="flex justify-between mt-6">
-					<button
-						type="button"
-						onClick={onReset}
-						className="px-4 py-2 text-sm text-secondary-600 dark:text-white hover:text-secondary-800 dark:hover:text-secondary-200"
-					>
+					<button type="button" onClick={onReset} className="btn-outline">
 						Reset to Default
 					</button>
-					<button
-						type="button"
-						onClick={onClose}
-						className="px-4 py-2 bg-primary-600 text-white text-sm rounded-md hover:bg-primary-700 transition-colors"
-					>
+					<button type="button" onClick={onClose} className="btn-primary">
 						Done
 					</button>
 				</div>

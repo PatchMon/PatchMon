@@ -1,0 +1,10 @@
+id: os_bool_rule
+title: Boolean rule
+discussion: x
+check: echo true
+result:
+  boolean: true
+fix: ""
+references: {}
+tags:
+  - stig

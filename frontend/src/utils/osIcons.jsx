@@ -4,6 +4,7 @@ import { DiWindows } from "react-icons/di";
 import {
 	SiAlmalinux,
 	SiAlpinelinux,
+	SiApple,
 	SiArchlinux,
 	SiCentos,
 	SiDebian,
@@ -15,12 +16,12 @@ import {
 	SiKalilinux,
 	SiLinux,
 	SiLinuxmint,
-	SiMacos,
 	SiManjaro,
 	SiOpensuse,
 	SiParrotsecurity,
 	SiPfsense,
 	SiPopos,
+	SiProxmox,
 	SiRedhat,
 	SiRockylinux,
 	SiSlackware,
@@ -30,6 +31,7 @@ import {
 	SiUbuntu,
 	SiZorin,
 } from "react-icons/si";
+import { isProxmox } from "./proxmox";
 
 /**
  * OS Icon mapping utility
@@ -40,6 +42,8 @@ export const getOSIcon = (osType) => {
 	if (!osType) return Monitor;
 
 	const os = osType.toLowerCase();
+
+	if (isProxmox(osType)) return SiProxmox;
 
 	// Ubuntu and Ubuntu variants
 	if (os.includes("ubuntu")) {
@@ -110,7 +114,7 @@ export const getOSIcon = (osType) => {
 	if (os.includes("windows")) return DiWindows;
 
 	// macOS
-	if (os.includes("mac") || os.includes("darwin")) return SiMacos;
+	if (os.includes("mac") || os.includes("darwin")) return SiApple;
 
 	// pfSense (FreeBSD-based) – check before FreeBSD
 	if (os.includes("pfsense")) return SiPfsense;
@@ -143,6 +147,8 @@ export const getOSDisplayName = (osType) => {
 	if (!osType) return "Unknown";
 
 	const os = osType.toLowerCase();
+
+	if (isProxmox(osType)) return osType;
 
 	// Ubuntu and variants
 	if (os.includes("ubuntu")) {

@@ -1,0 +1,12 @@
+---
+title: 'macOS 27.0: Security Configuration - cis_lvl1'
+parent_values: cis_lvl1
+platform:
+  os: macOS
+  version: 27.0
+profile:
+  - section: Operating System
+    rules:
+      - os_gatekeeper_enable
+      - pwpolicy_minimum_length_enforce
+      - os_old_only

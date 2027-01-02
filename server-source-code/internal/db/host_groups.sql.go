@@ -45,13 +45,57 @@ func (q *Queries) DeleteHostGroup(ctx context.Context, id string) error {
 	return err
 }
 
-const deleteHostGroupMemberships = `-- name: DeleteHostGroupMemberships :exec
-DELETE FROM host_group_memberships WHERE host_id = $1
+const deleteHostGroupMembershipsExcept = `-- name: DeleteHostGroupMembershipsExcept :exec
+DELETE FROM host_group_memberships WHERE host_id = $1 AND NOT (host_group_id = ANY($2::TEXT[]))
 `
 
-func (q *Queries) DeleteHostGroupMemberships(ctx context.Context, hostID string) error {
-	_, err := q.db.Exec(ctx, deleteHostGroupMemberships, hostID)
+type DeleteHostGroupMembershipsExceptParams struct {
+	HostID       string   `json:"host_id"`
+	KeepGroupIds []string `json:"keep_group_ids"`
+}
+
+func (q *Queries) DeleteHostGroupMembershipsExcept(ctx context.Context, arg DeleteHostGroupMembershipsExceptParams) error {
+	_, err := q.db.Exec(ctx, deleteHostGroupMembershipsExcept, arg.HostID, arg.KeepGroupIds)
 	return err
+}
+
+const deleteHostGroupMembershipsWithin = `-- name: DeleteHostGroupMembershipsWithin :exec
+DELETE FROM host_group_memberships WHERE host_id = $1 AND host_group_id = ANY($2::TEXT[]) AND NOT (host_group_id = ANY($3::TEXT[]))
+`
+
+type DeleteHostGroupMembershipsWithinParams struct {
+	HostID         string   `json:"host_id"`
+	WithinGroupIds []string `json:"within_group_ids"`
+	KeepGroupIds   []string `json:"keep_group_ids"`
+}
+
+func (q *Queries) DeleteHostGroupMembershipsWithin(ctx context.Context, arg DeleteHostGroupMembershipsWithinParams) error {
+	_, err := q.db.Exec(ctx, deleteHostGroupMembershipsWithin, arg.HostID, arg.WithinGroupIds, arg.KeepGroupIds)
+	return err
+}
+
+const existingHostGroupIDs = `-- name: ExistingHostGroupIDs :many
+SELECT id FROM host_groups WHERE id = ANY($1::TEXT[])
+`
+
+func (q *Queries) ExistingHostGroupIDs(ctx context.Context, ids []string) ([]string, error) {
+	rows, err := q.db.Query(ctx, existingHostGroupIDs, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const getHostGroupByID = `-- name: GetHostGroupByID :one
@@ -73,7 +117,7 @@ func (q *Queries) GetHostGroupByID(ctx context.Context, id string) (HostGroup, e
 }
 
 const getHostGroupsForHosts = `-- name: GetHostGroupsForHosts :many
-SELECT hgm.host_id, hg.id, hg.name, hg.description, hg.color, hg.created_at, hg.updated_at
+SELECT hgm.host_id, hg.id, left(hg.name, 255)::text AS name, COALESCE(left(hg.description, 2000), '')::text AS description, hg.color, hg.created_at, hg.updated_at
 FROM host_group_memberships hgm
 JOIN host_groups hg ON hg.id = hgm.host_group_id
 WHERE hgm.host_id = ANY($1::text[])
@@ -84,7 +128,7 @@ type GetHostGroupsForHostsRow struct {
 	HostID      string           `json:"host_id"`
 	ID          string           `json:"id"`
 	Name        string           `json:"name"`
-	Description *string          `json:"description"`
+	Description string           `json:"description"`
 	Color       *string          `json:"color"`
 	CreatedAt   pgtype.Timestamp `json:"created_at"`
 	UpdatedAt   pgtype.Timestamp `json:"updated_at"`
@@ -142,12 +186,21 @@ func (q *Queries) GetHostIDsByGroup(ctx context.Context, hostGroupID string) ([]
 	return items, nil
 }
 
-const getHostIDsByGroupIDs = `-- name: GetHostIDsByGroupIDs :many
-SELECT DISTINCT host_id FROM host_group_memberships WHERE host_group_id = ANY($1::text[])
+const getHostIDsInGroups = `-- name: GetHostIDsInGroups :many
+SELECT DISTINCT m.host_id FROM host_group_memberships m
+WHERE m.host_group_id = ANY($1::TEXT[])
+  AND ($2::TEXT[] IS NULL OR EXISTS (
+      SELECT 1 FROM host_group_memberships w WHERE w.host_id = m.host_id AND w.host_group_id = ANY($2::TEXT[])))
 `
 
-func (q *Queries) GetHostIDsByGroupIDs(ctx context.Context, dollar_1 []string) ([]string, error) {
-	rows, err := q.db.Query(ctx, getHostIDsByGroupIDs, dollar_1)
+type GetHostIDsInGroupsParams struct {
+	GroupIds []string `json:"group_ids"`
+	Within   []string `json:"within"`
+}
+
+// Hosts in one of the groups, and in one of within unless it is null.
+func (q *Queries) GetHostIDsInGroups(ctx context.Context, arg GetHostIDsInGroupsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, getHostIDsInGroups, arg.GroupIds, arg.Within)
 	if err != nil {
 		return nil, err
 	}
@@ -159,6 +212,30 @@ func (q *Queries) GetHostIDsByGroupIDs(ctx context.Context, dollar_1 []string) (
 			return nil, err
 		}
 		items = append(items, host_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const hostGroupNames = `-- name: HostGroupNames :many
+SELECT name FROM host_groups WHERE id = ANY($1::TEXT[]) ORDER BY name
+`
+
+func (q *Queries) HostGroupNames(ctx context.Context, ids []string) ([]string, error) {
+	rows, err := q.db.Query(ctx, hostGroupNames, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		items = append(items, name)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -195,8 +272,7 @@ type InsertHostGroupMembershipParams struct {
 	HostGroupID string `json:"host_group_id"`
 }
 
-// ON CONFLICT: callers may pass the same group id twice, and the delete has
-// already run by then.
+// ON CONFLICT: a group the host is already in, or the same id passed twice, is left as it is.
 func (q *Queries) InsertHostGroupMembership(ctx context.Context, arg InsertHostGroupMembershipParams) error {
 	_, err := q.db.Exec(ctx, insertHostGroupMembership, arg.ID, arg.HostID, arg.HostGroupID)
 	return err
@@ -273,6 +349,35 @@ func (q *Queries) ListHostGroupsWithHostCount(ctx context.Context) ([]ListHostGr
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockHostGroupMembershipsWithin = `-- name: LockHostGroupMembershipsWithin :many
+SELECT id FROM host_group_memberships WHERE host_id = $1 AND host_group_id = ANY($2::TEXT[]) ORDER BY id FOR UPDATE
+`
+
+type LockHostGroupMembershipsWithinParams struct {
+	HostID   string   `json:"host_id"`
+	GroupIds []string `json:"group_ids"`
+}
+
+func (q *Queries) LockHostGroupMembershipsWithin(ctx context.Context, arg LockHostGroupMembershipsWithinParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, lockHostGroupMembershipsWithin, arg.HostID, arg.GroupIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

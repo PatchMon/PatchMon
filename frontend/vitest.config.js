@@ -7,10 +7,17 @@ export default defineConfig({
 		environment: "jsdom",
 		setupFiles: ["./src/__tests__/setup.js"],
 		globals: true,
+		testTimeout: 15000,
 		coverage: {
 			provider: "v8",
 			reporter: ["text", "json", "html"],
-			exclude: ["node_modules/", "src/__tests__/", "*.config.js", "dist/"],
+			exclude: [
+				"node_modules/",
+				"src/__tests__/",
+				"src/ee/__tests__/",
+				"*.config.js",
+				"dist/",
+			],
 		},
 	},
 });

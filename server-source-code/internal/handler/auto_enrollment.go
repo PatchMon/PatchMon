@@ -6,25 +6,30 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"log/slog"
-	"net"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agents"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/authfail"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/clientip"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtime"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -33,8 +38,7 @@ type enrollHostStore interface {
 	Count(ctx context.Context) (int, error)
 	GetByID(ctx context.Context, id string) (*models.Host, error)
 	GetByMachineIDAndName(ctx context.Context, machineID, friendlyName string) (*models.Host, error)
-	Create(ctx context.Context, h *models.Host) error
-	SetHostGroups(ctx context.Context, hostID string, groupIDs []string) error
+	CreateWithGroups(ctx context.Context, h *models.Host, groupIDs []string, check store.PolicyWriteCheck) error
 	ReissueApiKey(ctx context.Context, id, apiKeyHash string) (bool, error)
 }
 
@@ -50,6 +54,36 @@ type AutoEnrollmentHandler struct {
 	presence   agentPresence
 	log        *slog.Logger
 	cfg        *config.Config
+	guard      *PolicyGuard
+	loopNotes  *CoordinationLoopNotifier
+	perms      *store.PermissionsStore
+	modules    ModuleReason
+	audit      *store.AuditLogsStore
+	events     *SecurityEvents
+}
+
+// WithSecurityEvents raises an event for each new credential.
+func (h *AutoEnrollmentHandler) WithSecurityEvents(e *SecurityEvents) *AutoEnrollmentHandler {
+	h.events = e
+	return h
+}
+
+// WithPermissions lets a token carry only the host scopes its creator's role covers.
+func (h *AutoEnrollmentHandler) WithPermissions(p *store.PermissionsStore) *AutoEnrollmentHandler {
+	h.perms = p
+	return h
+}
+
+// WithCoordinationLoops records when enrolment into a default group puts a host in a loop of after rules.
+func (h *AutoEnrollmentHandler) WithCoordinationLoops(n *CoordinationLoopNotifier) *AutoEnrollmentHandler {
+	h.loopNotes = n
+	return h
+}
+
+// WithPolicyGuard refuses a token default group whose policy the caller could not set up for a host.
+func (h *AutoEnrollmentHandler) WithPolicyGuard(g *PolicyGuard) *AutoEnrollmentHandler {
+	h.guard = g
+	return h
 }
 
 func NewAutoEnrollmentHandler(tokens *store.AutoEnrollmentStore, hostGroups *store.HostGroupsStore, hosts *store.HostsStore, settings *store.SettingsStore, presence agentPresence, log *slog.Logger, cfg *config.Config) *AutoEnrollmentHandler {
@@ -58,6 +92,11 @@ func NewAutoEnrollmentHandler(tokens *store.AutoEnrollmentStore, hostGroups *sto
 
 // List handles GET /auto-enrollment/tokens
 func (h *AutoEnrollmentHandler) List(w http.ResponseWriter, r *http.Request) {
+	place := placeForStored(w, r, h.tokens, store.EnrolmentTokens)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	rows, err := h.tokens.List(r.Context())
 	if err != nil {
 		if h.log != nil {
@@ -70,7 +109,7 @@ func (h *AutoEnrollmentHandler) List(w http.ResponseWriter, r *http.Request) {
 	for i, row := range rows {
 		items[i] = store.RowToTokenListItem(row)
 	}
-	JSON(w, http.StatusOK, items)
+	place.json(items)
 }
 
 // GetByID handles GET /auto-enrollment/tokens/{tokenId}
@@ -88,20 +127,32 @@ func (h *AutoEnrollmentHandler) GetByID(w http.ResponseWriter, r *http.Request) 
 func (h *AutoEnrollmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		TokenName          string          `json:"token_name"`
-		AllowedIPRanges    []string        `json:"allowed_ip_ranges"`
+		AllowedIPRanges    []string        `json:"allowed_ip_ranges" max:"65536"`
 		MaxHostsPerDay     *int32          `json:"max_hosts_per_day"`
 		DefaultHostGroupID *string         `json:"default_host_group_id"`
 		ExpiresAt          *string         `json:"expires_at"`
-		Metadata           json.RawMessage `json:"metadata"`
-		Scopes             json.RawMessage `json:"scopes"`
+		Metadata           json.RawMessage `json:"metadata" max:"16384"`
+		Scopes             json.RawMessage `json:"scopes" max:"16384"`
+		// AllowedHostGroupIDs is nil when the field is missing or null.
+		AllowedHostGroupIDs *[]string `json:"allowed_host_group_ids" max:"65536"`
+		AllHosts            bool      `json:"all_hosts"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
+	req.AllowedHostGroupIDs = withoutEmptyList(req.AllowedHostGroupIDs, req.AllHosts)
 	if req.TokenName == "" || len(req.TokenName) > 255 {
 		Error(w, http.StatusBadRequest, "Token name is required (max 255 characters)")
 		return
+	}
+	var expiresAt pgtype.Timestamp
+	if req.ExpiresAt != nil {
+		var err error
+		if expiresAt, err = parseTokenExpiry(*req.ExpiresAt); err != nil {
+			Error(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 
 	if req.DefaultHostGroupID != nil && *req.DefaultHostGroupID != "" {
@@ -129,11 +180,21 @@ func (h *AutoEnrollmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 	// Validate scopes for API tokens
 	var scopesBytes []byte
 	if integrationType == "api" && len(req.Scopes) > 0 && string(req.Scopes) != "null" {
-		if err := validateScopes(req.Scopes); err != nil {
+		scopes, err := readScopes(nil, req.Scopes, h.scopeModules(r))
+		if err != nil {
 			Error(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		scopesBytes = req.Scopes
+		if refused := scopeRefusal(h.scopeGiver(r), nil, scopes); refused != "" {
+			Error(w, http.StatusForbidden, refused)
+			return
+		}
+		scopesBytes, _ = json.Marshal(scopes)
+	}
+
+	limit, ok := h.newGroupLimit(w, r, integrationType, req.AllowedHostGroupIDs, req.AllHosts)
+	if !ok {
+		return
 	}
 
 	tokenKey, tokenSecret, hashedSecret, err := generateEnrollmentCredentials()
@@ -154,19 +215,10 @@ func (h *AutoEnrollmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 		maxHostsPerDay = *req.MaxHostsPerDay
 	}
 
-	var expiresAt pgtype.Timestamp
-	if req.ExpiresAt != nil && *req.ExpiresAt != "" {
-		// Support both RFC3339 and datetime-local format (e.g. "2026-03-15T10:00")
-		if t, err := time.Parse(time.RFC3339, *req.ExpiresAt); err == nil {
-			expiresAt = pgtime.From(t)
-		} else if t, err := time.Parse("2006-01-02T15:04", *req.ExpiresAt); err == nil {
-			expiresAt = pgtime.From(t)
-		}
-	}
-
-	allowedIPRanges := req.AllowedIPRanges
-	if allowedIPRanges == nil {
-		allowedIPRanges = []string{}
+	allowedIPRanges, err := addressList(req.AllowedIPRanges)
+	if err != nil {
+		Error(w, http.StatusBadRequest, err.Error())
+		return
 	}
 
 	var hostGroupID *string
@@ -183,7 +235,8 @@ func (h *AutoEnrollmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 	now := pgtime.Now()
 	id := uuid.New().String()
 
-	err = h.tokens.Create(r.Context(), db.CreateAutoEnrollmentTokenParams{
+	guard := h.guard.ForToken(r)
+	created := db.CreateAutoEnrollmentTokenParams{
 		ID:                 id,
 		TokenName:          req.TokenName,
 		TokenKey:           tokenKey,
@@ -197,7 +250,32 @@ func (h *AutoEnrollmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 		Metadata:           metadataBytes,
 		Scopes:             scopesBytes,
 		UpdatedAt:          now,
-	})
+
+		AllowedHostGroupIds: limit,
+	}
+	alert := h.placeForAlert(w, r)
+	if alert == nil {
+		return
+	}
+	defer alert.release()
+	// A caller who leaves during the commit must not turn a saved credential into an error without an alert.
+	saving, saved := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Second)
+	defer saved()
+	err = h.tokens.Create(saving, created, func(q *db.Queries) error { return guard.Moves(saving, q, "", strDeref(hostGroupID)) })
+	if writePolicyPermissionError(w, err) {
+		return
+	}
+	if writeNoRoom(w, err) {
+		return
+	}
+	if groupGone(err) {
+		Error(w, http.StatusBadRequest, "Host group not found")
+		return
+	}
+	if errors.Is(err, store.ErrTokenOwner) {
+		Error(w, http.StatusConflict, "A client user cannot own an active token")
+		return
+	}
 	if err != nil {
 		if h.log != nil {
 			h.log.Error("auto-enrollment create failed", "error", err)
@@ -209,6 +287,10 @@ func (h *AutoEnrollmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, msg)
 		return
 	}
+
+	h.auditCredential(r, auditEventCredentialCreated, db.AutoEnrollmentToken{}, db.AutoEnrollmentToken{ID: id, TokenName: req.TokenName, IsActive: true, AllowedIpRanges: allowedIPRanges,
+		MaxHostsPerDay: maxHostsPerDay, DefaultHostGroupID: hostGroupID, ExpiresAt: expiresAt, Metadata: metadataBytes, Scopes: scopesBytes, AllowedHostGroupIds: limit})
+	alert.created(r.Context(), created)
 
 	// Fetch back with joins so we have host_groups and users in response
 	row, err := h.tokens.GetByID(r.Context(), id)
@@ -230,120 +312,170 @@ func (h *AutoEnrollmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 			"created_by":         item.Users,
 			"expires_at":         item.ExpiresAt,
 			"scopes":             item.Scopes,
+
+			"allowed_host_group_ids": item.AllowedHostGroupIDs,
+			"all_hosts":              item.AllHosts,
 		},
 		"warning": "Save the token_secret now - it cannot be retrieved later!",
 	})
+}
+
+// parseTokenExpiry reads a time without a zone as UTC, and "" as no expiry.
+func parseTokenExpiry(s string) (pgtype.Timestamp, error) {
+	if s == "" {
+		return pgtype.Timestamp{}, nil
+	}
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		t, err = time.Parse("2006-01-02T15:04", s)
+	}
+	t = t.Truncate(time.Millisecond)
+	if year := t.UTC().Year(); err != nil || year < 1 || year > 9999 {
+		return pgtype.Timestamp{}, errors.New("expires_at must be a date and time such as 2026-12-31T23:59:00Z")
+	}
+	return pgtime.From(t), nil
 }
 
 // Update handles PATCH /auto-enrollment/tokens/{tokenId}
 func (h *AutoEnrollmentHandler) Update(w http.ResponseWriter, r *http.Request) {
 	tokenID := chi.URLParam(r, "tokenId")
 
-	existing, err := h.tokens.GetRaw(r.Context(), tokenID)
-	if err != nil {
-		Error(w, http.StatusNotFound, "Token not found")
-		return
-	}
-
 	var req struct {
 		TokenName          *string         `json:"token_name"`
 		IsActive           *bool           `json:"is_active"`
 		MaxHostsPerDay     *int32          `json:"max_hosts_per_day"`
-		AllowedIPRanges    *[]string       `json:"allowed_ip_ranges"`
+		AllowedIPRanges    *[]string       `json:"allowed_ip_ranges" max:"65536"`
 		ExpiresAt          *string         `json:"expires_at"`
 		DefaultHostGroupID *string         `json:"default_host_group_id"`
-		Scopes             json.RawMessage `json:"scopes"`
+		Scopes             json.RawMessage `json:"scopes" max:"16384"`
+		// AllowedHostGroupIDs is nil when the field is missing or null.
+		AllowedHostGroupIDs *[]string `json:"allowed_host_group_ids" max:"65536"`
+		AllHosts            bool      `json:"all_hosts"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
-
-	// Start with existing values
-	tokenName := existing.TokenName
-	isActive := existing.IsActive
-	maxHostsPerDay := existing.MaxHostsPerDay
-	allowedIPRanges := existing.AllowedIpRanges
-	expiresAt := existing.ExpiresAt
-	hostGroupID := existing.DefaultHostGroupID
-	scopes := existing.Scopes
-
-	if req.TokenName != nil {
-		if *req.TokenName == "" || len(*req.TokenName) > 255 {
-			Error(w, http.StatusBadRequest, "Token name must be between 1 and 255 characters")
-			return
-		}
-		tokenName = *req.TokenName
+	req.AllowedHostGroupIDs = withoutEmptyList(req.AllowedHostGroupIDs, req.AllHosts)
+	if req.TokenName != nil && (*req.TokenName == "" || len(*req.TokenName) > 255) {
+		Error(w, http.StatusBadRequest, "Token name must be between 1 and 255 characters")
+		return
 	}
-	if req.IsActive != nil {
-		isActive = *req.IsActive
+	if req.MaxHostsPerDay != nil && (*req.MaxHostsPerDay < 1 || *req.MaxHostsPerDay > 1000) {
+		Error(w, http.StatusBadRequest, "Max hosts per day must be between 1 and 1000")
+		return
 	}
-	if req.MaxHostsPerDay != nil {
-		if *req.MaxHostsPerDay < 1 || *req.MaxHostsPerDay > 1000 {
-			Error(w, http.StatusBadRequest, "Max hosts per day must be between 1 and 1000")
-			return
-		}
-		maxHostsPerDay = *req.MaxHostsPerDay
-	}
-	if req.AllowedIPRanges != nil {
-		allowedIPRanges = *req.AllowedIPRanges
-	}
+	var expiresAt pgtype.Timestamp
 	if req.ExpiresAt != nil {
-		if *req.ExpiresAt == "" {
-			expiresAt = pgtype.Timestamp{}
-		} else if t, err := time.Parse(time.RFC3339, *req.ExpiresAt); err == nil {
-			expiresAt = pgtime.From(t)
-		}
-	}
-	if req.DefaultHostGroupID != nil {
-		if *req.DefaultHostGroupID == "" {
-			hostGroupID = nil
-		} else {
-			if _, err := h.hostGroups.GetByID(r.Context(), *req.DefaultHostGroupID); err != nil {
-				Error(w, http.StatusBadRequest, "Host group not found")
-				return
-			}
-			hostGroupID = req.DefaultHostGroupID
-		}
-	}
-
-	// Handle scopes - only for API integration tokens
-	if len(req.Scopes) > 0 && string(req.Scopes) != "null" {
-		var metaMap map[string]interface{}
-		_ = json.Unmarshal(existing.Metadata, &metaMap)
-		integrationType, _ := metaMap["integration_type"].(string)
-
-		if integrationType != "api" {
-			Error(w, http.StatusBadRequest, "Scopes can only be updated for API integration tokens")
-			return
-		}
-		if err := validateScopes(req.Scopes); err != nil {
+		var err error
+		if expiresAt, err = parseTokenExpiry(*req.ExpiresAt); err != nil {
 			Error(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		scopes = req.Scopes
 	}
-
-	if allowedIPRanges == nil {
-		allowedIPRanges = []string{}
+	if req.DefaultHostGroupID != nil && *req.DefaultHostGroupID != "" {
+		if _, err := h.hostGroups.GetByID(r.Context(), *req.DefaultHostGroupID); err != nil {
+			Error(w, http.StatusBadRequest, "Host group not found")
+			return
+		}
 	}
-
-	now := pgtime.Now()
-	err = h.tokens.Update(r.Context(), db.UpdateAutoEnrollmentTokenParams{
-		TokenName:          tokenName,
-		IsActive:           isActive,
-		MaxHostsPerDay:     maxHostsPerDay,
-		AllowedIpRanges:    allowedIPRanges,
-		ExpiresAt:          expiresAt,
-		DefaultHostGroupID: hostGroupID,
-		Scopes:             scopes,
-		UpdatedAt:          now,
-		ID:                 tokenID,
-	})
-	if err != nil {
-		Error(w, http.StatusInternalServerError, "Failed to update token")
+	if req.AllowedIPRanges != nil {
+		ranges, err := addressList(*req.AllowedIPRanges)
+		if err != nil {
+			Error(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		req.AllowedIPRanges = &ranges
+	}
+	newScopes := len(req.Scopes) > 0 && string(req.Scopes) != "null"
+	may, modules := h.scopeGiver(r), h.scopeModules(r)
+	unknownGroups, ok := h.unknownGroups(w, r, req.AllowedHostGroupIDs)
+	if !ok {
 		return
 	}
+	var before, after db.AutoEnrollmentToken
+
+	guard := h.guard.ForToken(r)
+	err := h.tokens.Edit(r.Context(), tokenID, func(t *db.AutoEnrollmentToken) error {
+		before = *t
+		if newScopes {
+			if store.TokenIntegrationType(t.Metadata) != store.IntegrationTypeAPI {
+				return invalidSetting{&scopeError{"Scopes can only be updated for API integration tokens"}}
+			}
+			var stored map[string][]string
+			_ = json.Unmarshal(t.Scopes, &stored)
+			scopes, err := readScopes(stored, req.Scopes, modules)
+			if err != nil {
+				return invalidSetting{err}
+			}
+			if refused := scopeRefusal(may, stored, scopes); refused != "" {
+				return settingsRefusal(refused)
+			}
+			t.Scopes, _ = json.Marshal(scopes)
+		}
+		if store.TokenIntegrationType(t.Metadata) == store.IntegrationTypeAPI {
+			if err := groupChoiceProblem(req.AllowedHostGroupIDs, req.AllHosts); err != nil {
+				return invalidSetting{err}
+			}
+			if req.AllHosts {
+				t.AllowedHostGroupIds = nil
+			}
+		}
+		if req.AllowedHostGroupIDs != nil {
+			if err := changeGroupLimit(t, *req.AllowedHostGroupIDs, unknownGroups); err != nil {
+				return err
+			}
+		}
+		if req.TokenName != nil {
+			t.TokenName = *req.TokenName
+		}
+		if req.IsActive != nil {
+			t.IsActive = *req.IsActive
+		}
+		if req.MaxHostsPerDay != nil {
+			t.MaxHostsPerDay = *req.MaxHostsPerDay
+		}
+		if req.AllowedIPRanges != nil {
+			t.AllowedIpRanges = *req.AllowedIPRanges
+		}
+		if t.AllowedIpRanges == nil {
+			t.AllowedIpRanges = []string{}
+		}
+		if req.ExpiresAt != nil {
+			t.ExpiresAt = expiresAt
+		}
+		if req.DefaultHostGroupID != nil {
+			t.DefaultHostGroupID = strOrNil(*req.DefaultHostGroupID)
+		}
+		after = *t
+		return widerRefusal(before, after, may)
+	}, func(q *db.Queries, before, after db.AutoEnrollmentToken) error {
+		return guard.Edit(r.Context(), q, before, after, time.Now().UTC())
+	})
+	if writePolicyPermissionError(w, err) {
+		return
+	}
+	if writeNoRoom(w, err) {
+		return
+	}
+	if groupGone(err) {
+		Error(w, http.StatusBadRequest, "Host group not found")
+		return
+	}
+	if errors.Is(err, store.ErrTokenOwner) {
+		Error(w, http.StatusConflict, "This token belongs to a client user, so it cannot be active. Delete it and create a new one")
+		return
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		Error(w, http.StatusNotFound, "Token not found")
+		return
+	}
+	if err != nil {
+		writeSettingsEditError(w, err, "Failed to update token")
+		return
+	}
+
+	h.auditCredential(r, auditEventCredentialChanged, before, after)
 
 	row, err := h.tokens.GetByID(r.Context(), tokenID)
 	if err != nil {
@@ -372,6 +504,7 @@ func (h *AutoEnrollmentHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "Failed to delete token")
 		return
 	}
+	h.auditCredential(r, auditEventCredentialDeleted, existing, db.AutoEnrollmentToken{})
 
 	JSON(w, http.StatusOK, map[string]interface{}{
 		"message": "Auto-enrollment token deleted successfully",
@@ -380,6 +513,18 @@ func (h *AutoEnrollmentHandler) Delete(w http.ResponseWriter, r *http.Request) {
 			"token_name": existing.TokenName,
 		},
 	})
+}
+
+func (h *AutoEnrollmentHandler) refuseIntegrationToken(ctx context.Context, w http.ResponseWriter, token db.AutoEnrollmentToken) bool {
+	integrationType := store.TokenIntegrationType(token.Metadata)
+	if !store.IsIntegrationType(integrationType) {
+		return false
+	}
+	if h.log != nil {
+		h.log.Warn("auto-enrollment refused: the token belongs to an integration", "token_id", token.ID, "integration_type", integrationType, "context", hostctx.TenantHostKey(ctx))
+	}
+	JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid or inactive token"})
+	return true
 }
 
 // Enroll handles POST /auto-enrollment/enroll.
@@ -400,6 +545,10 @@ func (h *AutoEnrollmentHandler) Enroll(w http.ResponseWriter, r *http.Request) {
 
 	ctx := r.Context()
 	token, err := h.tokens.GetByKey(ctx, tokenKey)
+	if authfail.Outage(err) {
+		authfail.WriteUnavailable(w, "auto-enrollment token", err)
+		return
+	}
 	if err != nil {
 		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid or inactive token"})
 		return
@@ -410,6 +559,9 @@ func (h *AutoEnrollmentHandler) Enroll(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(token.TokenSecret), []byte(tokenSecret)); err != nil {
 		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid token secret"})
+		return
+	}
+	if h.refuseIntegrationToken(ctx, w, token) {
 		return
 	}
 	if token.ExpiresAt.Valid && token.ExpiresAt.Time.Before(time.Now()) {
@@ -470,33 +622,26 @@ func (h *AutoEnrollmentHandler) Enroll(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Rate limit: effective hosts_created_today (reset if new day)
-	today := time.Now().Format("2006-01-02")
-	tokenResetDate := ""
-	if token.LastResetDate.Valid {
-		tokenResetDate = token.LastResetDate.Time.Format("2006-01-02")
+	full, err := h.tokens.DailyLimitReached(ctx, token.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid or inactive token"})
+		return
 	}
-	effectiveCreated := token.HostsCreatedToday
-	if tokenResetDate != today {
-		effectiveCreated = 0
+	if err != nil {
+		if h.log != nil {
+			h.log.Error("auto-enrollment daily limit check failed", "error", err)
+		}
+		Error(w, http.StatusInternalServerError, "Failed to enroll host")
+		return
 	}
-	if token.MaxHostsPerDay > 0 && effectiveCreated >= token.MaxHostsPerDay {
-		JSON(w, http.StatusTooManyRequests, map[string]interface{}{
-			"error":   "Rate limit exceeded",
-			"message": "Maximum hosts per day allowed for this token",
-		})
+	if full {
+		writeEnrolmentDailyLimit(w)
 		return
 	}
 
-	host, apiKey, ok := h.createEnrolledHost(ctx, w, req.FriendlyName, req.MachineID, token.DefaultHostGroupID, token.ID)
+	host, apiKey, ok := h.createEnrolledHost(ctx, w, req.FriendlyName, req.MachineID, token.DefaultHostGroupID, token.ID, enrolPlatform(req.Metadata))
 	if !ok {
 		return
-	}
-
-	if err := h.tokens.IncrementHostsCreated(ctx, token.ID); err != nil {
-		if h.log != nil {
-			h.log.Error("auto-enrollment increment hosts failed", "error", err)
-		}
 	}
 
 	if h.log != nil {
@@ -504,6 +649,13 @@ func (h *AutoEnrollmentHandler) Enroll(w http.ResponseWriter, r *http.Request) {
 	}
 
 	JSON(w, http.StatusCreated, enrolResponse("Host enrolled successfully", host, apiKey, h.hostGroupBrief(ctx, token.DefaultHostGroupID), false))
+}
+
+func writeEnrolmentDailyLimit(w http.ResponseWriter) {
+	JSON(w, http.StatusTooManyRequests, map[string]interface{}{
+		"error":   "Rate limit exceeded",
+		"message": "Maximum hosts per day allowed for this token",
+	})
 }
 
 func (h *AutoEnrollmentHandler) hostGroupBrief(ctx context.Context, groupID *string) *store.HostGroupBrief {
@@ -652,7 +804,7 @@ func (h *AutoEnrollmentHandler) reenrolExistingHost(ctx context.Context, w http.
 	JSON(w, http.StatusOK, enrolResponse("Host credentials re-issued", existing, apiKey, nil, true))
 }
 
-func (h *AutoEnrollmentHandler) createEnrolledHost(ctx context.Context, w http.ResponseWriter, friendlyName, machineID string, defaultGroupID *string, tokenID string) (*models.Host, string, bool) {
+func (h *AutoEnrollmentHandler) createEnrolledHost(ctx context.Context, w http.ResponseWriter, friendlyName, machineID string, defaultGroupID *string, tokenID string, expectedPlatform *string) (*models.Host, string, bool) {
 	machineID = strings.TrimSpace(machineID)
 	usable := usableMachineID(machineID)
 	if usable {
@@ -688,43 +840,53 @@ func (h *AutoEnrollmentHandler) createEnrolledHost(ctx context.Context, w http.R
 		return nil, "", false
 	}
 
-	complianceEnabled := true
-	complianceOnDemandOnly := true
-	if h.settings != nil {
-		if s, _ := h.settings.GetFirst(ctx); s != nil {
-			switch s.DefaultComplianceMode {
-			case "disabled":
-				complianceEnabled = false
-			case "enabled":
-				complianceOnDemandOnly = false
-			default:
-				complianceOnDemandOnly = true
-			}
-		}
-	}
-
 	if !usable && !strings.HasPrefix(machineID, "pending-") {
 		machineID = "pending-" + uuid.New().String()
 	}
 
-	if entry := hostctx.EntryFromContext(ctx); entry != nil && entry.MaxHosts != nil {
-		count, countErr := h.hosts.Count(ctx)
-		if countErr == nil && count >= *entry.MaxHosts {
-			Error(w, http.StatusForbidden, "Host limit reached for this host's package")
-			return nil, "", false
-		}
-	}
-
 	host := newPendingHost(friendlyName, machineID, apiID, string(apiKeyHash))
-	host.ComplianceEnabled = complianceEnabled
-	host.ComplianceOnDemandOnly = complianceOnDemandOnly
+	host.ExpectedPlatform = expectedPlatform
+	host.ComplianceEnabled, host.ComplianceOnDemandOnly = true, true
 	if tokenID != "" {
 		host.EnrolmentTokenID = &tokenID
 	}
 	if usable {
 		host.EnrolmentMachineID = &machineID
 	}
-	if err := h.hosts.Create(ctx, host); err != nil {
+	var groups []string
+	var check store.PolicyWriteCheck
+	if defaultGroupID != nil && *defaultGroupID != "" {
+		if host.ID == "" {
+			host.ID = uuid.New().String()
+		}
+		groups, check = []string{*defaultGroupID}, h.guard.ApprovalsOnly(ctx, hostsOf(host.ID))
+	}
+	if err := h.hosts.CreateWithGroups(ctx, host, groups, check); err != nil {
+		if errors.Is(err, store.ErrEnrolmentTokenUnusable) {
+			JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid or inactive token"})
+			return nil, "", false
+		}
+		if errors.Is(err, store.ErrEnrolmentDailyLimit) {
+			writeEnrolmentDailyLimit(w)
+			return nil, "", false
+		}
+		var pe *policyPermissionError
+		if errors.As(err, &pe) {
+			if pe.record != nil {
+				pe.record()
+			}
+			JSON(w, http.StatusForbidden, map[string]any{"code": pe.code,
+				"error": "This token's default group would remove the second approver requirement that applies to new hosts; someone with the can_manage_approval_rules permission must change the group's policy or the token"})
+			return nil, "", false
+		}
+		if ref, ok := license.AsRefusal(err); ok {
+			license.WriteRefusal(w, ref)
+			return nil, "", false
+		}
+		if errors.Is(err, license.ErrUnavailable) {
+			Error(w, http.StatusServiceUnavailable, "The licence check could not be completed. Try again shortly.")
+			return nil, "", false
+		}
 		if h.log != nil {
 			h.log.Error("auto-enrollment create host failed", "error", err)
 		}
@@ -732,10 +894,27 @@ func (h *AutoEnrollmentHandler) createEnrolledHost(ctx context.Context, w http.R
 		return nil, "", false
 	}
 
-	if defaultGroupID != nil && *defaultGroupID != "" {
-		_ = h.hosts.SetHostGroups(ctx, host.ID, []string{*defaultGroupID})
+	if len(groups) > 0 {
+		h.loopNotes.Note(ctx, "", groups)
+	}
+	if _, err := policy.SettleNewHost(ctx, hostctx.DBFromContext(ctx), host.ID, policy.NewHostCompliance{Mode: "on_demand"}); err != nil && h.log != nil {
+		h.log.Warn("auto-enrollment: could not give the host its policy's integrations", "host_id", host.ID, "error", err)
 	}
 	return host, apiKey, true
+}
+
+func enrolPlatform(metadata json.RawMessage) *string {
+	var meta struct {
+		OSInfo string `json:"os_info"`
+	}
+	if len(metadata) == 0 || json.Unmarshal(metadata, &meta) != nil {
+		return nil
+	}
+	if store.IsMacOSHost(nil, meta.OSInfo) {
+		p := "darwin"
+		return &p
+	}
+	return nil
 }
 
 func mustRand(n int) []byte {
@@ -758,42 +937,7 @@ func clientIPFromRequest(r *http.Request) string {
 }
 
 func ipAllowed(clientIP string, allowedRanges []string) bool {
-	if clientIP == "" {
-		return false
-	}
-	client := net.ParseIP(clientIP)
-	if client == nil {
-		return false
-	}
-	clientV4 := client.To4()
-	if clientV4 == nil {
-		clientV4 = client
-	}
-	for _, rng := range allowedRanges {
-		rng = strings.TrimSpace(rng)
-		if rng == "" {
-			continue
-		}
-		if _, network, err := net.ParseCIDR(rng); err == nil {
-			if network.Contains(client) {
-				return true
-			}
-			continue
-		}
-		if allowed := net.ParseIP(rng); allowed != nil {
-			allowedV4 := allowed.To4()
-			if allowedV4 == nil {
-				allowedV4 = allowed
-			}
-			if clientV4 != nil && allowedV4 != nil && clientV4.Equal(allowedV4) {
-				return true
-			}
-			if client.Equal(allowed) {
-				return true
-			}
-		}
-	}
-	return false
+	return middleware.IPAllowed(clientIP, allowedRanges)
 }
 
 // ServeScript handles GET /auto-enrollment/script?type=direct-host|proxmox-lxc&token_key=...&token_secret=...
@@ -834,6 +978,10 @@ func (h *AutoEnrollmentHandler) ServeScript(w http.ResponseWriter, r *http.Reque
 
 	ctx := r.Context()
 	token, err := h.tokens.GetByKey(ctx, tokenKey)
+	if authfail.Outage(err) {
+		authfail.WriteUnavailable(w, "auto-enrollment token", err)
+		return
+	}
 	if err != nil {
 		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid or inactive token"})
 		return
@@ -846,24 +994,26 @@ func (h *AutoEnrollmentHandler) ServeScript(w http.ResponseWriter, r *http.Reque
 		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid token secret"})
 		return
 	}
+	if h.refuseIntegrationToken(ctx, w, token) {
+		return
+	}
 	if token.ExpiresAt.Valid && token.ExpiresAt.Time.Before(time.Now()) {
 		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Token expired"})
 		return
 	}
 
-	serverURL := "http://localhost:3001"
+	storedURL := ""
 	curlFlags := "-s"
 	forceInstall := r.URL.Query().Get("force") == "true" || r.URL.Query().Get("force") == "1"
 	if h.settings != nil {
 		if s, _ := h.settings.GetFirst(ctx); s != nil {
-			if s.ServerURL != "" {
-				serverURL = s.ServerURL
-			}
+			storedURL = s.ServerURL
 			if s.IgnoreSSLSelfSigned {
 				curlFlags = "-sk"
 			}
 		}
 	}
+	serverURL := EffectiveServerURL(r, storedURL)
 
 	out := bytes.Buffer{}
 	out.WriteString(buildEnrollmentScript(script, scriptType, enrollmentScriptEnv{
@@ -912,8 +1062,8 @@ func buildEnrollmentScript(script []byte, scriptType string, env enrollmentScrip
 
 	envBlock := shebang + "\n# PatchMon Auto-Enrollment Configuration (Auto-generated)\n" +
 		"export PATCHMON_URL=\"" + env.ServerURL + "\"\n" +
-		"export AUTO_ENROLLMENT_KEY=\"" + env.TokenKey + "\"\n" +
-		"export AUTO_ENROLLMENT_SECRET=\"" + env.TokenSecret + "\"\n" +
+		"AUTO_ENROLLMENT_KEY=\"" + env.TokenKey + "\"\n" +
+		"AUTO_ENROLLMENT_SECRET=\"" + env.TokenSecret + "\"\n" +
 		"export CURL_FLAGS=\"" + env.CurlFlags + "\"\n" +
 		"export FORCE_INSTALL=\"" + forceInstall + "\"\n\n"
 
@@ -952,25 +1102,11 @@ func generateEnrollmentCredentials() (tokenKey, tokenSecret, hashedSecret string
 	return tokenKey, tokenSecret, string(hash), nil
 }
 
-func validateScopes(raw json.RawMessage) error {
-	var scopes map[string]interface{}
-	if err := json.Unmarshal(raw, &scopes); err != nil {
-		return &scopeError{"Scopes must be an object"}
-	}
-	for resource, actions := range scopes {
-		arr, ok := actions.([]interface{})
-		if !ok {
-			return &scopeError{"Scopes for resource \"" + resource + "\" must be an array of actions"}
-		}
-		for _, a := range arr {
-			if _, ok := a.(string); !ok {
-				return &scopeError{"All actions in scopes must be strings"}
-			}
-		}
-	}
-	return nil
-}
-
 type scopeError struct{ msg string }
 
 func (e *scopeError) Error() string { return e.msg }
+
+func groupGone(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23503" && strings.Contains(pgErr.ConstraintName, "host_group")
+}

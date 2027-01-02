@@ -3,11 +3,15 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/apiscope"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
@@ -16,6 +20,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/hibiken/asynq"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -26,6 +31,34 @@ type ApiHostsHandler struct {
 	db         database.DBProvider
 	dashboard  *store.DashboardStore
 	inspector  *asynq.Inspector
+	refused    func(w http.ResponseWriter, r *http.Request, resource, action string) bool
+}
+
+// WithScopeCheck gives the handler the check for the scope that include=compliance needs. It answers a request that lacks it.
+func (h *ApiHostsHandler) WithScopeCheck(refused func(w http.ResponseWriter, r *http.Request, resource, action string) bool) *ApiHostsHandler {
+	h.refused = refused
+	return h
+}
+
+// shownGroups leaves out the groups that a limited credential does not reach.
+func shownGroups(ctx context.Context, groups []models.HostGroup) []models.HostGroup {
+	allowed := apiscope.Groups(ctx)
+	if allowed == nil {
+		return groups
+	}
+	return slices.DeleteFunc(slices.Clone(groups), func(g models.HostGroup) bool { return !slices.Contains(allowed, g.ID) })
+}
+
+// hostCompliance is the latest scan of each profile, by host.
+func (h *ApiHostsHandler) hostCompliance(r *http.Request, ids []string) (map[string][]map[string]any, error) {
+	rows, err := APIAnswer{h.db}.Rows(r, store.APIHostCompliance(r.Context(), ids))
+	out := map[string][]map[string]any{}
+	for _, row := range rows {
+		id, _ := row["host_id"].(string)
+		delete(row, "host_id")
+		out[id] = append(out[id], row)
+	}
+	return out, err
 }
 
 // NewApiHostsHandler creates a new scoped API hosts handler.
@@ -76,33 +109,42 @@ func computeUpdateState(updatesCount, securityUpdatesCount int) string {
 	}
 }
 
+const maxHostGroupFilter = 100
+
+var errTooManyHostGroups = errors.New("too many host groups")
+
 // resolveHostGroupParam returns group IDs from comma-separated names or UUIDs.
-func (h *ApiHostsHandler) resolveHostGroupParam(ctx context.Context, hostgroup string) ([]string, []string) {
-	if hostgroup == "" {
-		return nil, nil
-	}
-	values := strings.Split(hostgroup, ",")
-	var ids []string
-	var filteredBy []string
-	for _, v := range values {
-		v = strings.TrimSpace(v)
-		if v == "" {
+func (h *ApiHostsHandler) resolveHostGroupParam(ctx context.Context, hostgroup string) (ids, filteredBy []string, err error) {
+	names := false
+	for v := range strings.SplitSeq(hostgroup, ",") {
+		if v = strings.TrimSpace(v); v == "" {
 			continue
 		}
-		filteredBy = append(filteredBy, v)
-		if isUUID(v) {
-			ids = append(ids, v)
-		} else {
-			groups, _ := h.hostGroups.List(ctx)
-			for _, g := range groups {
-				if g.Name == v {
-					ids = append(ids, g.ID)
-					break
-				}
+		if filteredBy = append(filteredBy, v); len(filteredBy) > maxHostGroupFilter {
+			return nil, nil, errTooManyHostGroups
+		}
+		names = names || !isUUID(v)
+	}
+	byName := map[string]string{}
+	if names {
+		groups, err := h.hostGroups.List(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, g := range groups {
+			if _, known := byName[g.Name]; !known {
+				byName[g.Name] = g.ID
 			}
 		}
 	}
-	return ids, filteredBy
+	for _, v := range filteredBy {
+		if isUUID(v) {
+			ids = append(ids, v)
+		} else if id := byName[v]; id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids, filteredBy, nil
 }
 
 // ListHosts handles GET /api/v1/api/hosts.
@@ -110,24 +152,39 @@ func (h *ApiHostsHandler) ListHosts(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	hostgroup := r.URL.Query().Get("hostgroup")
 	include := r.URL.Query().Get("include")
-	includeStats := false
-	if include != "" {
-		for _, s := range strings.Split(include, ",") {
-			if strings.TrimSpace(strings.ToLower(s)) == "stats" {
-				includeStats = true
-				break
-			}
+	includeStats, includeCompliance := false, false
+	for _, s := range strings.Split(include, ",") {
+		switch strings.TrimSpace(strings.ToLower(s)) {
+		case "stats":
+			includeStats = true
+		case "compliance":
+			includeCompliance = true
 		}
 	}
+	if includeCompliance && (h.refused == nil || h.refused(w, r, "compliance", "get")) {
+		return
+	}
 
-	groupIDs, filteredBy := h.resolveHostGroupParam(ctx, hostgroup)
+	groupIDs, filteredBy, err := h.resolveHostGroupParam(ctx, hostgroup)
+	if errors.Is(err, errTooManyHostGroups) {
+		Error(w, http.StatusBadRequest, "hostgroup takes at most 100 names or IDs of host groups")
+		return
+	}
+	if err != nil {
+		slog.Error("scoped api: could not read the host groups", "error", err)
+		Error(w, http.StatusInternalServerError, "Failed to fetch hosts")
+		return
+	}
+	if allowed := apiscope.Groups(ctx); allowed != nil {
+		groupIDs = slices.DeleteFunc(groupIDs, func(id string) bool { return !slices.Contains(allowed, id) })
+	}
 	if len(filteredBy) > 0 && len(groupIDs) == 0 {
 		// hostgroup was provided but no valid groups found (Node parity)
 		resp := map[string]interface{}{"hosts": []interface{}{}, "total": 0, "filtered_by_groups": filteredBy}
 		JSON(w, http.StatusOK, resp)
 		return
 	}
-	hosts, groupsMap, statsMap, err := h.hosts.ListForScopedApi(ctx, groupIDs, includeStats)
+	hosts, groupsMap, statsMap, err := h.hosts.ListForScopedApi(ctx, groupIDs, apiscope.Groups(ctx), includeStats)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to fetch hosts")
 		return
@@ -144,9 +201,22 @@ func (h *ApiHostsHandler) ListHosts(w http.ResponseWriter, r *http.Request) {
 	overdueCutoff := now.Add(-time.Duration(updateIntervalMinutes) * time.Minute)
 	staleCutoff := store.StaleCutoff(now, updateIntervalMinutes)
 
+	var compliance map[string][]map[string]any
+	if includeCompliance {
+		ids := make([]string, len(hosts))
+		for i := range hosts {
+			ids[i] = hosts[i].ID
+		}
+		if compliance, err = h.hostCompliance(r, ids); err != nil {
+			slog.Error("scoped api: could not read the compliance of the hosts", "error", err)
+			Error(w, http.StatusInternalServerError, "Failed to fetch hosts")
+			return
+		}
+	}
+
 	out := make([]map[string]interface{}, len(hosts))
 	for i, host := range hosts {
-		groups := groupsMap[host.ID]
+		groups := shownGroups(ctx, groupsMap[host.ID])
 		if groups == nil {
 			groups = []models.HostGroup{}
 		}
@@ -187,6 +257,13 @@ func (h *ApiHostsHandler) ListHosts(w http.ResponseWriter, r *http.Request) {
 			// byte-identical for back-compat.
 			item["reporting_state"] = computeReportingState(host.LastUpdate, overdueCutoff, staleCutoff)
 			item["update_state"] = computeUpdateState(st.Outdated, st.Security)
+		}
+		if includeCompliance {
+			scans := compliance[host.ID]
+			if scans == nil {
+				scans = []map[string]any{}
+			}
+			item["compliance"] = map[string]any{"enabled": host.ComplianceEnabled, "latest_scans": scans}
 		}
 		out[i] = item
 	}
@@ -242,6 +319,7 @@ func (h *ApiHostsHandler) GetHostInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	groups, _ := h.hosts.GetHostGroups(ctx, id)
+	groups = shownGroups(ctx, groups)
 	hg := make([]map[string]string, len(groups))
 	for i, g := range groups {
 		hg[i] = map[string]string{"id": g.ID, "name": g.Name}
@@ -284,7 +362,12 @@ func (h *ApiHostsHandler) GetHostInfo(w http.ResponseWriter, r *http.Request) {
 func (h *ApiHostsHandler) GetHostNetwork(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	id := chi.URLParam(r, "id")
-	host, err := h.hosts.GetByID(ctx, id)
+	place := placeForHost(w, r, h.hosts, id)
+	if place == nil {
+		return
+	}
+	defer place.done()
+	host, err := h.hosts.GetWithInventory(ctx, id)
 	if err != nil || host == nil {
 		Error(w, http.StatusNotFound, "Host not found")
 		return
@@ -301,11 +384,11 @@ func (h *ApiHostsHandler) GetHostNetwork(w http.ResponseWriter, r *http.Request)
 	if len(host.DNSServers) > 0 {
 		_ = json.Unmarshal(host.DNSServers, &dnsServers)
 	}
-	networkInterfaces := []interface{}{}
-	if len(host.NetworkInterfaces) > 0 {
-		_ = json.Unmarshal(host.NetworkInterfaces, &networkInterfaces)
+	networkInterfaces := store.StoredList(host.NetworkInterfaces)
+	if networkInterfaces == nil {
+		networkInterfaces = json.RawMessage("[]")
 	}
-	JSON(w, http.StatusOK, map[string]interface{}{
+	place.json(map[string]interface{}{
 		"id":                 host.ID,
 		"ip":                 ip,
 		"gateway_ip":         gateway,
@@ -318,7 +401,12 @@ func (h *ApiHostsHandler) GetHostNetwork(w http.ResponseWriter, r *http.Request)
 func (h *ApiHostsHandler) GetHostSystem(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	id := chi.URLParam(r, "id")
-	host, err := h.hosts.GetByID(ctx, id)
+	place := placeForHost(w, r, h.hosts, id)
+	if place == nil {
+		return
+	}
+	defer place.done()
+	host, err := h.hosts.GetWithInventory(ctx, id)
 	if err != nil || host == nil {
 		Error(w, http.StatusNotFound, "Host not found")
 		return
@@ -363,9 +451,9 @@ func (h *ApiHostsHandler) GetHostSystem(w http.ResponseWriter, r *http.Request) 
 	if len(host.LoadAverage) > 0 {
 		_ = json.Unmarshal(host.LoadAverage, &loadAvg)
 	}
-	diskDetails := []interface{}{}
-	if len(host.DiskDetails) > 0 {
-		_ = json.Unmarshal(host.DiskDetails, &diskDetails)
+	diskDetails := store.StoredList(host.DiskDetails)
+	if diskDetails == nil {
+		diskDetails = json.RawMessage("[]")
 	}
 	needsReboot := false
 	if host.NeedsReboot != nil {
@@ -375,7 +463,7 @@ func (h *ApiHostsHandler) GetHostSystem(w http.ResponseWriter, r *http.Request) 
 	if host.RebootReason != nil {
 		rebootReason = *host.RebootReason
 	}
-	JSON(w, http.StatusOK, map[string]interface{}{
+	place.json(map[string]interface{}{
 		"id":                       host.ID,
 		"architecture":             arch,
 		"kernel_version":           kernelVersion,
@@ -406,6 +494,12 @@ func (h *ApiHostsHandler) GetHostPackages(w http.ResponseWriter, r *http.Request
 		Error(w, http.StatusNotFound, "Host not found")
 		return
 	}
+	size, err := d.Queries.GetHostPackagesReadSize(ctx, id)
+	place := placeToRead(w, r, readListRow*size.RowCount+readTextBytes*size.TextBytes, err)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	rows, err := d.Queries.GetHostPackagesForScopedApi(ctx, id)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to fetch packages")
@@ -424,10 +518,6 @@ func (h *ApiHostsHandler) GetHostPackages(w http.ResponseWriter, r *http.Request
 		if row.LastChecked.Valid {
 			lastChecked = row.LastChecked.Time.Format(time.RFC3339)
 		}
-		desc := ""
-		if row.PkgDescription != nil {
-			desc = *row.PkgDescription
-		}
 		category := ""
 		if row.PkgCategory != nil {
 			category = *row.PkgCategory
@@ -435,7 +525,7 @@ func (h *ApiHostsHandler) GetHostPackages(w http.ResponseWriter, r *http.Request
 		packages = append(packages, map[string]interface{}{
 			"id":                 row.ID,
 			"name":               row.PkgName,
-			"description":        desc,
+			"description":        row.PkgDescription,
 			"category":           category,
 			"current_version":    row.CurrentVersion,
 			"available_version":  row.AvailableVersion,
@@ -444,7 +534,7 @@ func (h *ApiHostsHandler) GetHostPackages(w http.ResponseWriter, r *http.Request
 			"last_checked":       lastChecked,
 		})
 	}
-	JSON(w, http.StatusOK, map[string]interface{}{
+	place.json(map[string]interface{}{
 		"host": map[string]interface{}{
 			"id":            host.ID,
 			"hostname":      hostname,
@@ -640,7 +730,12 @@ func (h *ApiHostsHandler) DeleteHost(w http.ResponseWriter, r *http.Request) {
 	if host.Hostname != nil {
 		hostname = *host.Hostname
 	}
-	if err := h.hosts.Delete(ctx, id); err != nil {
+	err = h.hosts.DeleteWithin(ctx, id, apiscope.Groups(ctx))
+	if errors.Is(err, store.ErrOutsideHostGroups) || errors.Is(err, pgx.ErrNoRows) {
+		Error(w, http.StatusNotFound, "Host not found")
+		return
+	}
+	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to delete host")
 		return
 	}

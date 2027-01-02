@@ -11,6 +11,26 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const claimScheduledReportRun = `-- name: ClaimScheduledReportRun :execrows
+INSERT INTO scheduled_report_runs (id, scheduled_report_id, run_at, status, summary_hash, created_at)
+VALUES ($1, $2, NOW(), 'sending', $3, NOW())
+ON CONFLICT (id) DO NOTHING
+`
+
+type ClaimScheduledReportRunParams struct {
+	ID                string  `json:"id"`
+	ScheduledReportID string  `json:"scheduled_report_id"`
+	SummaryHash       *string `json:"summary_hash"`
+}
+
+func (q *Queries) ClaimScheduledReportRun(ctx context.Context, arg ClaimScheduledReportRunParams) (int64, error) {
+	result, err := q.db.Exec(ctx, claimScheduledReportRun, arg.ID, arg.ScheduledReportID, arg.SummaryHash)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const createNotificationDestination = `-- name: CreateNotificationDestination :one
 INSERT INTO notification_destinations (id, channel_type, display_name, config_encrypted, enabled, created_at, updated_at)
 VALUES ($1, $2, $3, $4, $5, NOW(), NOW())
@@ -161,6 +181,21 @@ DELETE FROM scheduled_reports WHERE id = $1
 
 func (q *Queries) DeleteScheduledReport(ctx context.Context, id string) error {
 	_, err := q.db.Exec(ctx, deleteScheduledReport, id)
+	return err
+}
+
+const finishScheduledReportRun = `-- name: FinishScheduledReportRun :exec
+UPDATE scheduled_report_runs SET status = $2, error_message = $3 WHERE id = $1 AND status = 'sending'
+`
+
+type FinishScheduledReportRunParams struct {
+	ID           string  `json:"id"`
+	Status       string  `json:"status"`
+	ErrorMessage *string `json:"error_message"`
+}
+
+func (q *Queries) FinishScheduledReportRun(ctx context.Context, arg FinishScheduledReportRunParams) error {
+	_, err := q.db.Exec(ctx, finishScheduledReportRun, arg.ID, arg.Status, arg.ErrorMessage)
 	return err
 }
 
@@ -315,7 +350,9 @@ func (q *Queries) InsertScheduledReportRun(ctx context.Context, arg InsertSchedu
 }
 
 const listNotificationDeliveryLog = `-- name: ListNotificationDeliveryLog :many
-SELECT id, event_fingerprint, reference_type, reference_id, destination_id, event_type, status, error_message, attempt_count, provider_message_id, created_at, updated_at FROM notification_delivery_log ORDER BY created_at DESC LIMIT $1 OFFSET $2
+SELECT id, event_fingerprint, reference_type, reference_id, destination_id, event_type, status, COALESCE(left(error_message, 1024), '')::text AS error_message,
+    attempt_count, provider_message_id, created_at, updated_at
+FROM notification_delivery_log ORDER BY created_at DESC LIMIT $1 OFFSET $2
 `
 
 type ListNotificationDeliveryLogParams struct {
@@ -323,15 +360,30 @@ type ListNotificationDeliveryLogParams struct {
 	Offset int32 `json:"offset"`
 }
 
-func (q *Queries) ListNotificationDeliveryLog(ctx context.Context, arg ListNotificationDeliveryLogParams) ([]NotificationDeliveryLog, error) {
+type ListNotificationDeliveryLogRow struct {
+	ID                string           `json:"id"`
+	EventFingerprint  string           `json:"event_fingerprint"`
+	ReferenceType     string           `json:"reference_type"`
+	ReferenceID       string           `json:"reference_id"`
+	DestinationID     string           `json:"destination_id"`
+	EventType         string           `json:"event_type"`
+	Status            string           `json:"status"`
+	ErrorMessage      string           `json:"error_message"`
+	AttemptCount      int32            `json:"attempt_count"`
+	ProviderMessageID *string          `json:"provider_message_id"`
+	CreatedAt         pgtype.Timestamp `json:"created_at"`
+	UpdatedAt         pgtype.Timestamp `json:"updated_at"`
+}
+
+func (q *Queries) ListNotificationDeliveryLog(ctx context.Context, arg ListNotificationDeliveryLogParams) ([]ListNotificationDeliveryLogRow, error) {
 	rows, err := q.db.Query(ctx, listNotificationDeliveryLog, arg.Limit, arg.Offset)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []NotificationDeliveryLog
+	var items []ListNotificationDeliveryLogRow
 	for rows.Next() {
-		var i NotificationDeliveryLog
+		var i ListNotificationDeliveryLogRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.EventFingerprint,
@@ -343,6 +395,50 @@ func (q *Queries) ListNotificationDeliveryLog(ctx context.Context, arg ListNotif
 			&i.ErrorMessage,
 			&i.AttemptCount,
 			&i.ProviderMessageID,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listNotificationDestinationNames = `-- name: ListNotificationDestinationNames :many
+SELECT id, channel_type, display_name, enabled, (config_encrypted <> '')::boolean AS has_secret, created_at, updated_at
+FROM notification_destinations ORDER BY display_name
+`
+
+type ListNotificationDestinationNamesRow struct {
+	ID          string           `json:"id"`
+	ChannelType string           `json:"channel_type"`
+	DisplayName string           `json:"display_name"`
+	Enabled     bool             `json:"enabled"`
+	HasSecret   bool             `json:"has_secret"`
+	CreatedAt   pgtype.Timestamp `json:"created_at"`
+	UpdatedAt   pgtype.Timestamp `json:"updated_at"`
+}
+
+// Without the configuration, which can have 64 KB.
+func (q *Queries) ListNotificationDestinationNames(ctx context.Context) ([]ListNotificationDestinationNamesRow, error) {
+	rows, err := q.db.Query(ctx, listNotificationDestinationNames)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListNotificationDestinationNamesRow
+	for rows.Next() {
+		var i ListNotificationDestinationNamesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ChannelType,
+			&i.DisplayName,
+			&i.Enabled,
+			&i.HasSecret,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {
@@ -392,10 +488,10 @@ const listNotificationRoutes = `-- name: ListNotificationRoutes :many
 SELECT
     r.id, r.destination_id, r.event_types, r.min_severity, r.host_group_ids, r.host_ids, r.match_rules, r.enabled AS route_enabled,
     r.created_at, r.updated_at,
-    d.channel_type, d.display_name AS destination_display_name
+    d.channel_type, left(d.display_name, 255)::text AS destination_display_name
 FROM notification_routes r
 JOIN notification_destinations d ON d.id = r.destination_id
-ORDER BY d.display_name
+ORDER BY destination_display_name
 `
 
 type ListNotificationRoutesRow struct {
@@ -450,7 +546,7 @@ const listNotificationRoutesForEvent = `-- name: ListNotificationRoutesForEvent 
 SELECT
     r.id, r.destination_id, r.event_types, r.min_severity, r.host_group_ids, r.host_ids, r.match_rules, r.enabled AS route_enabled,
     r.created_at, r.updated_at,
-    d.channel_type, d.display_name AS destination_display_name, d.config_encrypted, d.enabled AS destination_enabled
+    d.channel_type, d.enabled AS destination_enabled
 FROM notification_routes r
 JOIN notification_destinations d ON d.id = r.destination_id
 WHERE r.enabled = true AND d.enabled = true
@@ -459,20 +555,18 @@ ORDER BY r.id
 `
 
 type ListNotificationRoutesForEventRow struct {
-	ID                     string           `json:"id"`
-	DestinationID          string           `json:"destination_id"`
-	EventTypes             []byte           `json:"event_types"`
-	MinSeverity            string           `json:"min_severity"`
-	HostGroupIds           []byte           `json:"host_group_ids"`
-	HostIds                []byte           `json:"host_ids"`
-	MatchRules             []byte           `json:"match_rules"`
-	RouteEnabled           bool             `json:"route_enabled"`
-	CreatedAt              pgtype.Timestamp `json:"created_at"`
-	UpdatedAt              pgtype.Timestamp `json:"updated_at"`
-	ChannelType            string           `json:"channel_type"`
-	DestinationDisplayName string           `json:"destination_display_name"`
-	ConfigEncrypted        string           `json:"config_encrypted"`
-	DestinationEnabled     bool             `json:"destination_enabled"`
+	ID                 string           `json:"id"`
+	DestinationID      string           `json:"destination_id"`
+	EventTypes         []byte           `json:"event_types"`
+	MinSeverity        string           `json:"min_severity"`
+	HostGroupIds       []byte           `json:"host_group_ids"`
+	HostIds            []byte           `json:"host_ids"`
+	MatchRules         []byte           `json:"match_rules"`
+	RouteEnabled       bool             `json:"route_enabled"`
+	CreatedAt          pgtype.Timestamp `json:"created_at"`
+	UpdatedAt          pgtype.Timestamp `json:"updated_at"`
+	ChannelType        string           `json:"channel_type"`
+	DestinationEnabled bool             `json:"destination_enabled"`
 }
 
 func (q *Queries) ListNotificationRoutesForEvent(ctx context.Context, dollar_1 string) ([]ListNotificationRoutesForEventRow, error) {
@@ -496,8 +590,6 @@ func (q *Queries) ListNotificationRoutesForEvent(ctx context.Context, dollar_1 s
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.ChannelType,
-			&i.DestinationDisplayName,
-			&i.ConfigEncrypted,
 			&i.DestinationEnabled,
 		); err != nil {
 			return nil, err
@@ -584,6 +676,36 @@ func (q *Queries) ListScheduledReportsDue(ctx context.Context, nextRunAt pgtype.
 	return items, nil
 }
 
+const lockScheduledReportDefinition = `-- name: LockScheduledReportDefinition :one
+SELECT definition FROM scheduled_reports WHERE id = $1 FOR UPDATE
+`
+
+func (q *Queries) LockScheduledReportDefinition(ctx context.Context, id string) ([]byte, error) {
+	row := q.db.QueryRow(ctx, lockScheduledReportDefinition, id)
+	var definition []byte
+	err := row.Scan(&definition)
+	return definition, err
+}
+
+const setScheduledReportClient = `-- name: SetScheduledReportClient :execrows
+UPDATE scheduled_reports SET definition = $1, updated_at = NOW() WHERE id = $2 AND definition = $3::jsonb
+`
+
+type SetScheduledReportClientParams struct {
+	Definition []byte `json:"definition"`
+	ID         string `json:"id"`
+	Was        []byte `json:"was"`
+}
+
+// Only while the definition is still the one the client was worked out from.
+func (q *Queries) SetScheduledReportClient(ctx context.Context, arg SetScheduledReportClientParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setScheduledReportClient, arg.Definition, arg.ID, arg.Was)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const updateNotificationDestination = `-- name: UpdateNotificationDestination :one
 UPDATE notification_destinations
 SET display_name = $2, config_encrypted = $3, enabled = $4, updated_at = NOW()
@@ -665,13 +787,14 @@ func (q *Queries) UpdateNotificationRoute(ctx context.Context, arg UpdateNotific
 
 const updateScheduledReport = `-- name: UpdateScheduledReport :one
 UPDATE scheduled_reports
-SET name = $2, cron_expr = $3, enabled = $4, definition = $5, destination_ids = $6, timezone = $7, next_run_at = $8, last_run_at = $9, updated_at = NOW()
-WHERE id = $1
+SET name = $1, cron_expr = $2, enabled = $3,
+    definition = COALESCE($4::jsonb, definition), destination_ids = $5,
+    timezone = $6, next_run_at = $7, last_run_at = $8, updated_at = NOW()
+WHERE id = $9
 RETURNING id, name, cron_expr, enabled, definition, destination_ids, timezone, next_run_at, last_run_at, created_at, updated_at
 `
 
 type UpdateScheduledReportParams struct {
-	ID             string           `json:"id"`
 	Name           string           `json:"name"`
 	CronExpr       string           `json:"cron_expr"`
 	Enabled        bool             `json:"enabled"`
@@ -680,11 +803,11 @@ type UpdateScheduledReportParams struct {
 	Timezone       string           `json:"timezone"`
 	NextRunAt      pgtype.Timestamp `json:"next_run_at"`
 	LastRunAt      pgtype.Timestamp `json:"last_run_at"`
+	ID             string           `json:"id"`
 }
 
 func (q *Queries) UpdateScheduledReport(ctx context.Context, arg UpdateScheduledReportParams) (ScheduledReport, error) {
 	row := q.db.QueryRow(ctx, updateScheduledReport,
-		arg.ID,
 		arg.Name,
 		arg.CronExpr,
 		arg.Enabled,
@@ -693,6 +816,7 @@ func (q *Queries) UpdateScheduledReport(ctx context.Context, arg UpdateScheduled
 		arg.Timezone,
 		arg.NextRunAt,
 		arg.LastRunAt,
+		arg.ID,
 	)
 	var i ScheduledReport
 	err := row.Scan(

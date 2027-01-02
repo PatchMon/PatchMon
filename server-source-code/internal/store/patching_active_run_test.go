@@ -165,7 +165,7 @@ func TestScheduledRunQueriesAreGuarded(t *testing.T) {
 		t.Errorf("SkipScheduledPatchRun must only touch scheduled rows, got:\n%s", skip)
 	}
 	expire := namedQuery(t, src, "MarkUndispatchedPatchRunsTimedOut")
-	if !strings.Contains(expire, "COALESCE(scheduled_at, created_at) <") || strings.Contains(expire, "updated_at <") {
+	if !regexp.MustCompile(`COALESCE\((patch_runs\.)?scheduled_at, (patch_runs\.)?created_at\) <`).MatchString(expire) || strings.Contains(expire, "updated_at <") {
 		t.Errorf("MarkUndispatchedPatchRunsTimedOut must key on when the run became due, got:\n%s", expire)
 	}
 	if strings.Contains(expire, "'running'") {

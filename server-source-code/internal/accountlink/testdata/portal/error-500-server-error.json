@@ -1,0 +1,7 @@
+{
+	"error": "server_error",
+	"error_description": "Something went wrong.",
+	"reason": null,
+	"fields": null,
+	"retry_after": null
+}

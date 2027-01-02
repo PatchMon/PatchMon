@@ -1,0 +1,25 @@
+{
+	"access_token": "pmla1_CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+	"token_type": "Bearer",
+	"expires_in": 600,
+	"refresh_token": "pmlr1_DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+	"refresh_expires_in": 5184000,
+	"scope": "plan tickets",
+	"grant_id": "gr_01kd1a2b3c4d5e6f7g8h9j0kmn",
+	"account": {
+		"company": "Example Ltd",
+		"contact": {
+			"name": "Sam Lee",
+			"email": "sam@example.com",
+			"scope": "support"
+		},
+		"roles": {
+			"billing": false
+		},
+		"scopes": ["plan", "tickets"],
+		"server": {
+			"status": "active",
+			"deployment": "cloud"
+		}
+	}
+}

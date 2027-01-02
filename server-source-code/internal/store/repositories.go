@@ -27,6 +27,7 @@ type RepoListParams struct {
 	Search string
 	Status string
 	Type   string
+	Stale  bool
 	Limit  int
 	Offset int
 	Sort   string
@@ -80,6 +81,9 @@ func (s *RepositoriesStore) List(ctx context.Context, params RepoListParams) (*R
 	if params.Type != "" {
 		arg.Type = &params.Type
 	}
+	if params.Stale {
+		arg.Stale = &params.Stale
+	}
 
 	countArg := db.CountRepositoriesForListParams{}
 	if params.HostID != "" {
@@ -93,6 +97,9 @@ func (s *RepositoriesStore) List(ctx context.Context, params RepoListParams) (*R
 	}
 	if params.Type != "" {
 		countArg.Type = &params.Type
+	}
+	if params.Stale {
+		countArg.Stale = &params.Stale
 	}
 	total, err := d.Queries.CountRepositoriesForList(ctx, countArg)
 	if err != nil {
@@ -430,6 +437,10 @@ func (s *RepositoriesStore) GetStats(ctx context.Context) (*RepositoryStats, err
 	if err != nil {
 		return nil, err
 	}
+	stale, err := d.Queries.CountStaleRepositories(ctx)
+	if err != nil {
+		return nil, err
+	}
 	securityPct := 0
 	if total > 0 {
 		securityPct = (int(secure) * 100) / int(total)
@@ -440,6 +451,7 @@ func (s *RepositoriesStore) GetStats(ctx context.Context) (*RepositoryStats, err
 		SecureRepositories:      int(secure),
 		EnabledHostRepositories: int(enabledHR),
 		SecurityPercentage:      securityPct,
+		StaleRepositories:       int(stale),
 	}, nil
 }
 
@@ -450,6 +462,7 @@ type RepositoryStats struct {
 	SecureRepositories      int `json:"secureRepositories"`
 	EnabledHostRepositories int `json:"enabledHostRepositories"`
 	SecurityPercentage      int `json:"securityPercentage"`
+	StaleRepositories       int `json:"staleRepositories"`
 }
 
 // Delete deletes a repository.

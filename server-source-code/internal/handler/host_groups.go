@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/go-chi/chi/v5"
@@ -13,6 +14,28 @@ import (
 type HostGroupsHandler struct {
 	hostGroups *store.HostGroupsStore
 	hosts      *store.HostsStore
+	vulnFlips  *VulnScanFlips
+	guard      *PolicyGuard
+	loopNotes  *CoordinationLoopNotifier
+}
+
+// WithCoordinationLoops queues a loop check when a group an after rule uses is deleted.
+func (h *HostGroupsHandler) WithCoordinationLoops(n *CoordinationLoopNotifier) *HostGroupsHandler {
+	h.loopNotes = n
+	return h
+}
+
+// WithPolicyGuard refuses deleting a group when its members would fall back to automatic, rebooting
+// patching that the caller may not set up.
+func (h *HostGroupsHandler) WithPolicyGuard(g *PolicyGuard) *HostGroupsHandler {
+	h.guard = g
+	return h
+}
+
+// WithVulnScanFlips starts a CVE scan on members whose scanning deleting their group turned on.
+func (h *HostGroupsHandler) WithVulnScanFlips(f *VulnScanFlips) *HostGroupsHandler {
+	h.vulnFlips = f
+	return h
 }
 
 // NewHostGroupsHandler creates a new host groups handler.
@@ -22,6 +45,11 @@ func NewHostGroupsHandler(hostGroups *store.HostGroupsStore, hosts *store.HostsS
 
 // List handles GET /host-groups.
 func (h *HostGroupsHandler) List(w http.ResponseWriter, r *http.Request) {
+	place := placeForRows(w, r, h.hostGroups, `SELECT name, description, color FROM host_groups`)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	rows, err := h.hostGroups.ListWithHostCount(r.Context())
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to load host groups")
@@ -51,7 +79,7 @@ func (h *HostGroupsHandler) List(w http.ResponseWriter, r *http.Request) {
 			"_count":      map[string]interface{}{"hosts": int(row.HostCount)},
 		}
 	}
-	JSON(w, http.StatusOK, data)
+	place.json(data)
 }
 
 // GetByID handles GET /host-groups/:id.
@@ -68,9 +96,9 @@ func (h *HostGroupsHandler) GetByID(w http.ResponseWriter, r *http.Request) {
 // Create handles POST /host-groups.
 func (h *HostGroupsHandler) Create(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Name        string  `json:"name"`
-		Description *string `json:"description"`
-		Color       *string `json:"color"`
+		Name        string  `json:"name" max:"255"`
+		Description *string `json:"description" max:"2000"`
+		Color       *string `json:"color" max:"50"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
@@ -90,6 +118,9 @@ func (h *HostGroupsHandler) Create(w http.ResponseWriter, r *http.Request) {
 		Color:       &color,
 	}
 	if err := h.hostGroups.Create(r.Context(), g); err != nil {
+		if writeNoRoom(w, err) {
+			return
+		}
 		Error(w, http.StatusInternalServerError, "Failed to create host group")
 		return
 	}
@@ -105,9 +136,9 @@ func (h *HostGroupsHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Name        *string `json:"name"`
-		Description *string `json:"description"`
-		Color       *string `json:"color"`
+		Name        *string `json:"name" max:"255"`
+		Description *string `json:"description" max:"2000"`
+		Color       *string `json:"color" max:"50"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
@@ -123,6 +154,9 @@ func (h *HostGroupsHandler) Update(w http.ResponseWriter, r *http.Request) {
 		group.Color = req.Color
 	}
 	if err := h.hostGroups.Update(r.Context(), group); err != nil {
+		if writeNoRoom(w, err) {
+			return
+		}
 		Error(w, http.StatusInternalServerError, "Failed to update host group")
 		return
 	}
@@ -137,10 +171,23 @@ func (h *HostGroupsHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusNotFound, "Host group not found")
 		return
 	}
-	if err := h.hostGroups.Delete(r.Context(), id); err != nil {
+	var before map[string]bool
+	if members, err := h.hostGroups.GetHostIDs(r.Context(), id); err == nil {
+		before = h.vulnFlips.Before(r.Context(), members)
+	}
+	ruled := h.loopNotes.Touches(r.Context(), []string{id}, nil)
+	if err := h.hostGroups.DeleteChecked(r.Context(), id, h.guard.ForGroupDelete(r, id)); err != nil {
+		if writePolicyPermissionError(w, err) {
+			return
+		}
 		Error(w, http.StatusInternalServerError, "Failed to delete host group")
 		return
 	}
+	if ruled {
+		actor, _ := r.Context().Value(middleware.UserIDKey).(string)
+		h.loopNotes.Recompute(r.Context(), actor)
+	}
+	h.vulnFlips.After(r, before)
 	JSON(w, http.StatusOK, map[string]string{"message": "Host group deleted successfully"})
 }
 
@@ -158,19 +205,13 @@ func (h *HostGroupsHandler) GetHosts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(hostIDs) == 0 {
-		JSON(w, http.StatusOK, []map[string]interface{}{})
+		JSON(w, http.StatusOK, []store.HostSummary{})
 		return
 	}
-	hostsList, _ := h.hosts.GetByIDs(r.Context(), hostIDs)
-	groupsByHost, _ := h.hosts.GetHostGroupsForHosts(r.Context(), hostIDs)
-	staleCutoff := h.hosts.StaleCutoff(r.Context())
-	hosts := make([]map[string]interface{}, 0, len(hostsList))
-	for _, host := range hostsList {
-		groups := groupsByHost[host.ID]
-		if groups == nil {
-			groups = []models.HostGroup{}
-		}
-		hosts = append(hosts, hostToResponse(&host, groups, staleCutoff))
+	hostsList, err := h.hosts.List(r.Context(), hostIDs...)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "Failed to load hosts")
+		return
 	}
-	JSON(w, http.StatusOK, hosts)
+	JSON(w, http.StatusOK, store.NewHostSummaries(hostsList))
 }

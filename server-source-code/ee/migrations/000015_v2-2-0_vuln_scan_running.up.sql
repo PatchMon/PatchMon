@@ -1,0 +1,1 @@
+ALTER TABLE vuln_scans ADD COLUMN IF NOT EXISTS running_since TIMESTAMPTZ;

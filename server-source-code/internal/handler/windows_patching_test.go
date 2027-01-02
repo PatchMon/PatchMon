@@ -256,7 +256,7 @@ func TestPackageNameRegexIsNotACharacterRange(t *testing.T) {
 			t.Errorf("%q rejected", ok)
 		}
 	}
-	for _, bad := range []string{"a,b", "a/b", "a:b", "a;b", "a<b", "a=b", "a>b", "a?b", "a@b", "a[b", "a\\b", "a]b", "a^b", "-a", "_a"} {
+	for _, bad := range []string{"a,b", "a/b", "a:b", "a;b", "a<b", "a=b", "a>b", "a?b", "a@b", "a[b", "a\\b", "a]b", "a^b", "-a", "_a", "curl-", "curl.-"} {
 		if isValidPackageName(bad) {
 			t.Errorf("%q accepted", bad)
 		}
@@ -308,5 +308,18 @@ func TestRevalidationItemsResetPatchAll(t *testing.T) {
 	}
 	if got := revalidationItems("patch_package", plan); len(got) != 1 {
 		t.Fatalf("patch_package retry must re-create its targets, got %+v", got)
+	}
+}
+
+func TestAptPackageNamesRefuseATrailingDash(t *testing.T) {
+	for _, bad := range []string{"openssh-server-", "curl.-", "libssl3-:i386", "libssl3:i386-"} {
+		if isValidAptPackageName(bad) {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	for _, ok := range []string{"openssh-server", "libssl3:i386", "g++"} {
+		if !isValidAptPackageName(ok) {
+			t.Errorf("%q rejected", ok)
+		}
 	}
 }

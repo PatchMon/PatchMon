@@ -10,8 +10,11 @@ import {
 	ChevronRight,
 	ChevronUp,
 	Clock,
+	ExternalLink,
 	Eye,
+	Info,
 	RefreshCw,
+	RotateCcw,
 	Send,
 	Server,
 	Shield,
@@ -29,14 +32,48 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { useAuthOptional } from "../contexts/AuthContext";
+import { useThemeOptional } from "../contexts/ThemeContext";
 import { useToast } from "../contexts/ToastContext";
-import { formatDate, packagesAPI } from "../utils/api";
 import {
+	DEFAULT_MACOS_SCOPE,
+	isMacOSScopeValid,
+	MACOS_SCOPE_OPTIONS,
+	macosPatchAllSummary,
+} from "../ee/macos/macosPatching";
+import { packagesAPI } from "../utils/api";
+import { approvalHint } from "../utils/approvalHint";
+import { isMacOSHost } from "../utils/hostPlatform";
+import {
+	effectivePolicyQueryKey,
+	hostPolicyAPI,
+	winningPolicyText,
+} from "../utils/hostPolicy";
+import { snapshotSkipText, snapshotWarningText } from "../utils/hypervisorText";
+import { failedToLoad } from "../utils/loadErrors";
+import { patchAllCountText } from "../utils/patchAllLeftOut";
+import {
+	awaitsSecondApprover,
+	FOUR_EYES_WAITING_LABEL,
 	patchingAPI,
 	pollDryRunUntilDone,
 	STILL_RUNNING_MESSAGE,
 } from "../utils/patchingApi";
-import { extraDependencies } from "../utils/patchRun";
+import { singleHostReviewApplies } from "../utils/patchReview";
+import {
+	extraDependencies,
+	LIVE_OUTPUT_LIMIT,
+	tailOutput,
+} from "../utils/patchRun";
+import { formatPlannedTime } from "../utils/plannedTime";
+import { scheduleSummary } from "../utils/policySettings";
+import {
+	isProxmox,
+	PROXMOX_PARTIAL_UPGRADE,
+	proxmoxRebootWarning,
+} from "../utils/proxmox";
+import { REBOOT_POLICY_OPTIONS } from "../utils/rebootApi";
+import { startSetBy, startText, TIMING_REFRESH_MS } from "../utils/startTiming";
 import {
 	DEFAULT_WINDOWS_SCOPE,
 	dryRunPackageLimit,
@@ -46,14 +83,34 @@ import {
 	isWindowsScopeValid,
 	partitionPatchableHosts,
 	patchErrorMessage,
-	RESTART_NOT_AUTOMATIC,
+	restartNote,
 	UNPATCHABLE_REASON_TEXT,
 	windowsPatchAllSummary,
 	windowsPatchInfo,
 } from "../utils/windowsPatching";
+import LoadError from "./LoadError";
+import FailedDryRunNotice, {
+	PatchAnywayRow,
+} from "./patching/FailedDryRunNotice";
+import OfflineHostsNotice from "./patching/OfflineHostsNotice";
+import PatchAllLeftOut from "./patching/PatchAllLeftOut";
+import RemovedPackagesNotice from "./patching/RemovedPackagesNotice";
+import SingleHostPatchReview from "./patching/SingleHostPatchReview";
+import ValidationOutput from "./patching/ValidationOutput";
 import ModalPortal from "./ui/ModalPortal";
+import TableShell from "./ui/TableShell";
+import { useDialogFocus } from "./ui/useDialogFocus";
 
 const VALIDATION_CONCURRENCY = 5;
+const DEFAULT_MAX_CONCURRENT = 5;
+const MAX_CONCURRENT_LIMIT = 50;
+const MAX_STAGGER_SECONDS = 3600;
+
+const clampInt = (value, min, max, fallback) => {
+	const n = Number.parseInt(value, 10);
+	if (!Number.isFinite(n)) return fallback;
+	return Math.min(Math.max(n, min), max);
+};
 
 // A timed-out validation is still pending_validation on the server, so it is
 // approved rather than re-triggered, which the one-active-run rule would refuse.
@@ -76,6 +133,15 @@ const stillRunningRow = (patchRunId) => ({
 	error: STILL_RUNNING_MESSAGE,
 	patch_run_id: patchRunId,
 });
+
+const notStartedRow = () => ({
+	status: "not_started",
+	packages_affected: [],
+	shell_output: "",
+	error: "Its dry run had not started when validation was stopped.",
+});
+
+const NOT_PASSED_STATUSES = ["failed", "not_started"];
 
 const isWindowsTarget = (target) => isWindowsOs(target?.osType);
 
@@ -101,6 +167,74 @@ async function runWithConcurrency(items, limit, worker) {
 	);
 	await Promise.all(workers);
 }
+
+const HostPolicyNote = ({ hostPolicy, effective, preview, immediate }) => {
+	if (!hostPolicy) return null;
+	const trigger = effective?.schedule?.trigger;
+	const automatic = Boolean(trigger) && trigger !== "manual";
+	const setBy = startSetBy(preview);
+	return (
+		<div className="mt-1 space-y-1 text-[11px] text-secondary-500 dark:text-secondary-400">
+			{automatic && !immediate && (
+				<p>
+					{hostPolicy.name} also patches on its own (
+					{scheduleSummary({ schedule: effective.schedule })}). A run you start
+					here does not wait for that schedule; it starts at the time shown
+					unless a coordination rule holds it.
+				</p>
+			)}
+			{setBy && !immediate && <p>Start time set {setBy}.</p>}
+			<p>
+				To use a different policy, assign one in{" "}
+				<a
+					href="/policies"
+					target="_blank"
+					rel="noopener noreferrer"
+					className="inline-flex items-center gap-0.5 font-medium text-primary-600 dark:text-primary-400 hover:underline"
+				>
+					Host Policies
+					<ExternalLink className="h-3 w-3" aria-hidden="true" />
+					<span className="sr-only">(opens in a new tab)</span>
+				</a>
+				.
+			</p>
+		</div>
+	);
+};
+
+const NoStartTime = ({ problem, onRunNow }) => (
+	<div
+		role="alert"
+		className="mt-3 flex flex-col gap-2 rounded-md border border-warning-200 bg-warning-50 p-3 text-xs text-warning-800 dark:border-warning-700 dark:bg-warning-900/30 dark:text-warning-200 sm:flex-row sm:items-center sm:justify-between"
+	>
+		<p>{problem}.</p>
+		<button
+			type="button"
+			onClick={onRunNow}
+			className="btn-outline shrink-0 px-3 text-xs min-h-[44px] sm:min-h-[32px]"
+		>
+			Run immediately
+		</button>
+	</div>
+);
+
+const sessionKeyFor = ({
+	mode = "trigger",
+	patchType = "patch_package",
+	packageNames,
+	lockHosts,
+	lockPackages,
+	presetHosts,
+	validationRunIds,
+	packagesByHost,
+}) =>
+	`${mode}|${patchType}|${lockHosts ? "LH" : ""}|${
+		lockPackages ? "LP" : ""
+	}|H:${(presetHosts || []).map((h) => h?.id || "").join(",")}|R:${(
+		validationRunIds || []
+	).join(",")}|P:${(packageNames || []).join("\n")}${
+		packagesByHost ? `|B:${JSON.stringify(packagesByHost)}` : ""
+	}`;
 
 /**
  * Unified patch wizard. Every place in the app that initiates patching funnels
@@ -155,18 +289,25 @@ async function runWithConcurrency(items, limit, worker) {
  *   packagesByRun      { [runId]: string[] } - optional, approve-mode bulk.
  *                      When provided, the Submit step renders the per-run
  *                      list from this map instead of the global packageNames.
+ *   packagesByHost     { [hostId]: string[] } - optional, trigger mode with
+ *                      lockHosts: what each host gets, out of packageNames.
  *   patchTypeByRun     { [runId]: "patch_all" | "patch_package" } - optional,
  *                      approve-mode bulk. Drives the per-run render in the
  *                      Submit step; patch_all rows show a summary instead of
  *                      a packages table.
+ *   macosScopeByRun    { [runId]: { formulae, casks, app_store, system_updates } }
+ *                      - optional, approve mode. Marks a patch_all run as macOS.
  *   windowsScopeByRun  { [runId]: { updates, apps } } - optional, approve mode.
  *                      Marks a patch_all run as Windows and carries its scope.
  *   packageMeta        { [name]: { source, featureUpgrade } } - optional,
  *                      Windows-only per-package details for lockHosts flows.
  *                      Host discovery fills the same map on its own.
  *   presetHosts[].os_type  optional; enables the Windows behaviour.
+ *   notice             string - optional informational banner shown on every step.
+ *   draft              choices carried over from the single-host review.
+ *   onUseReview        (draft) => void - optional; offers the way back to it.
  */
-export default function PatchWizard({
+function PatchWizardSteps({
 	isOpen,
 	onClose,
 	onSuccess,
@@ -180,12 +321,20 @@ export default function PatchWizard({
 	restrictHostIds,
 	initialStep = 0,
 	packagesByRun,
+	packagesByHost,
 	patchTypeByRun,
 	windowsScopeByRun,
+	macosScopeByRun,
 	packageMeta,
+	notice,
+	draft,
+	onUseReview,
 }) {
 	const queryClient = useQueryClient();
 	const { warning: toastWarning } = useToast();
+	const isGlass = Boolean(useThemeOptional()?.isGlass);
+	const auth = useAuthOptional();
+	const canRebootHosts = Boolean(auth?.canRebootHosts?.());
 	const isApprove = mode === "approve";
 	const isPatchAll = patchType === "patch_all";
 	// "Packages are fixed" means the Select Packages step has no useful
@@ -201,6 +350,14 @@ export default function PatchWizard({
 		(presetHosts || []).length > 0 &&
 		(presetHosts || []).every((h) => isWindowsOs(hostOsType(h)));
 	const windowsPatchAll = isPatchAll && !isApprove && presetAllWindows;
+	const presetAllMacOS =
+		lockHosts &&
+		(presetHosts || []).length > 0 &&
+		(presetHosts || []).every((h) =>
+			isMacOSHost({ ...h, os_type: hostOsType(h) }),
+		);
+	const macosPatchAll = isPatchAll && !isApprove && presetAllMacOS;
+	const dryRunPatchAll = windowsPatchAll || macosPatchAll;
 
 	// --- Stable session identity ------------------------------------------
 	// Callers very commonly pass inline array/object literals for presetHosts,
@@ -214,11 +371,16 @@ export default function PatchWizard({
 	// join and using it as a raw primitive dep is what makes the reset effect
 	// actually stable — a memoized object would still be re-created every
 	// render due to the same upstream identity thrash.
-	const sessionKey = `${mode}|${patchType}|${lockHosts ? "LH" : ""}|${
-		lockPackages ? "LP" : ""
-	}|H:${(presetHosts || []).map((h) => h?.id || "").join(",")}|R:${(
-		validationRunIds || []
-	).join(",")}|P:${(packageNames || []).join("\n")}`;
+	const sessionKey = sessionKeyFor({
+		mode,
+		patchType,
+		packageNames,
+		lockHosts,
+		lockPackages,
+		presetHosts,
+		validationRunIds,
+		packagesByHost,
+	});
 
 	// Build the list of enabled steps from props. We use string IDs so the
 	// render code can branch on them without relying on index math, which
@@ -241,8 +403,8 @@ export default function PatchWizard({
 				id: "validate",
 				label: "Validate",
 				// Approve mode already has a validation result on file.
-				// patch_all can only dry-run on Windows hosts.
-				hidden: isApprove || (isPatchAll && !windowsPatchAll),
+				// patch_all can only dry-run on Windows and macOS hosts.
+				hidden: isApprove || (isPatchAll && !dryRunPatchAll),
 			},
 			{ id: "timing", label: "Timing", hidden: false },
 			{
@@ -257,7 +419,7 @@ export default function PatchWizard({
 			},
 			{ id: "submit", label: "Submit", hidden: false },
 		],
-		[lockHosts, isApprove, isPatchAll, packagesAreFixed, windowsPatchAll],
+		[lockHosts, isApprove, isPatchAll, packagesAreFixed, dryRunPatchAll],
 	);
 	const steps = useMemo(() => allSteps.filter((s) => !s.hidden), [allSteps]);
 
@@ -282,6 +444,11 @@ export default function PatchWizard({
 	// matches the existing behaviour of Queue & patch.
 	const [approvalDecision, setApprovalDecision] = useState("approve_now");
 	const [windowsScope, setWindowsScope] = useState(DEFAULT_WINDOWS_SCOPE);
+	const [macosScope, setMacosScope] = useState(DEFAULT_MACOS_SCOPE);
+	const [chosenRebootPolicy, setRebootPolicy] = useState(null);
+	const rebootPolicy = (canRebootHosts && chosenRebootPolicy) || "never";
+	const [maxConcurrent, setMaxConcurrent] = useState(DEFAULT_MAX_CONCURRENT);
+	const [staggerSeconds, setStaggerSeconds] = useState(0);
 
 	// --- Host discovery (only used when !lockHosts) ---
 	// Fetch hosts for each package in parallel when we need to discover them.
@@ -429,17 +596,30 @@ export default function PatchWizard({
 	useEffect(() => {
 		hasInitialized.current = false;
 		setSelectedTargetIds(new Set());
-		setSelectedPackageNames(packageNames || []);
-		setStep(clampedInitialStep);
-		setValidationByTarget({});
+		setSelectedPackageNames(draft?.packageNames ?? packageNames ?? []);
+		setStep(draft?.step ?? clampedInitialStep);
+		setValidationByTarget(draft?.validationByTarget ?? {});
+		lastNotPassed.current = draft?.notPassed ?? null;
+		timingSeen.current = false;
 		setError(null);
 		setExpandedDepsByTarget({});
-		setPolicyOverrides({});
-		setApprovalDecision("approve_now");
+		setPolicyOverrides(
+			draft?.when === "now" && presetHosts?.[0]
+				? { [presetHosts[0].id]: "immediate" }
+				: {},
+		);
+		setPatchAnywayIds(new Set(draft?.patchAnywayIds));
+		setApprovalDecision(draft?.askApproval ? "submit" : "approve_now");
 		setWindowsScope(DEFAULT_WINDOWS_SCOPE);
+		setMacosScope(DEFAULT_MACOS_SCOPE);
+		setRebootPolicy(draft?.restart ?? null);
+		setMaxConcurrent(DEFAULT_MAX_CONCURRENT);
+		setStaggerSeconds(0);
 		setSubmitResultByTarget({});
 		setSubmitMode(null);
 		hasReported.current = false;
+		batchIdRef.current = null;
+		setBatchSettings(null);
 	}, [sessionKey, clampedInitialStep]);
 
 	// Pre-select everything we can — but only *once* per session. When hosts
@@ -480,8 +660,11 @@ export default function PatchWizard({
 	const [validationByTarget, setValidationByTarget] = useState({});
 	const [isValidating, setIsValidating] = useState(false);
 	const validationAbort = useRef(null);
-	// Rows whose dry run exists on the server become still_running; rows never
-	// triggered are dropped so Run/Re-run validation stays reachable.
+	const pollWakers = useRef({});
+	// Only a passed dry run clears it: a re-run that was stopped or timed out does not.
+	const lastNotPassed = useRef(null);
+	const timingSeen = useRef(false);
+	// Rows whose dry run exists on the server become still_running, the rest not_started.
 	const stopValidation = useCallback(() => {
 		if (!validationAbort.current || validationAbort.current.signal.aborted) {
 			return;
@@ -493,8 +676,10 @@ export default function PatchWizard({
 			for (const [id, v] of Object.entries(prev)) {
 				if (v.status !== "pending" && v.status !== "validating") {
 					next[id] = v;
-				} else if (v.patch_run_id) {
-					next[id] = stillRunningRow(v.patch_run_id);
+				} else {
+					next[id] = v.patch_run_id
+						? stillRunningRow(v.patch_run_id)
+						: notStartedRow();
 				}
 			}
 			return next;
@@ -507,6 +692,7 @@ export default function PatchWizard({
 	const [expandedOutput, setExpandedOutput] = useState(null);
 	// Per-target policy override: targetId -> "default" | policyId | "immediate"
 	const [policyOverrides, setPolicyOverrides] = useState({});
+	const [patchAnywayIds, setPatchAnywayIds] = useState(new Set());
 	// Per-target: which rows have dependencies expanded in the Submit step
 	const [expandedDepsByTarget, setExpandedDepsByTarget] = useState({});
 	// Per-target outcome of the submit attempts:
@@ -517,6 +703,8 @@ export default function PatchWizard({
 	const [submitResultByTarget, setSubmitResultByTarget] = useState({});
 	const [submitMode, setSubmitMode] = useState(null);
 	const hasReported = useRef(false);
+	const batchIdRef = useRef(null);
+	const [batchSettings, setBatchSettings] = useState(null);
 
 	const submittedRuns = useMemo(
 		() =>
@@ -526,6 +714,9 @@ export default function PatchWizard({
 					hostId: r.hostId,
 					runId: r.runId,
 					immediate: !!r.immediate,
+					...(r.awaitingApproval ? { awaitingApproval: true } : {}),
+					...(r.selfApproved ? { selfApproved: true } : {}),
+					...(r.agentOffline ? { agentOffline: true } : {}),
 				})),
 		[submitResultByTarget],
 	);
@@ -558,9 +749,15 @@ export default function PatchWizard({
 						hostId: r.hostId,
 						runId: r.runId,
 						immediate: !!r.immediate,
+						...(r.awaitingApproval ? { awaitingApproval: true } : {}),
+						...(r.selfApproved ? { selfApproved: true } : {}),
+						...(r.agentOffline ? { agentOffline: true } : {}),
 					}));
 				const reported = modeOverride || submitMode;
-				onSuccess?.(reported === "approval" ? "approval" : "patch", {
+				const sentForApproval =
+					reported === "approval" &&
+					(runs.length === 0 || runs.some((r) => !r.selfApproved));
+				onSuccess?.(sentForApproval ? "approval" : "patch", {
 					runs,
 					deferred,
 				});
@@ -586,6 +783,18 @@ export default function PatchWizard({
 	]);
 
 	const currentStepId = steps[step]?.id;
+	useEffect(() => {
+		if (currentStepId === "timing") timingSeen.current = true;
+	}, [currentStepId]);
+	useEffect(() => {
+		if (!onUseReview) return;
+		for (const v of Object.values(validationByTarget)) {
+			if (v.status === "validated") lastNotPassed.current = null;
+			else if ([...NOT_PASSED_STATUSES, "still_running"].includes(v.status)) {
+				lastNotPassed.current = v;
+			}
+		}
+	}, [onUseReview, validationByTarget]);
 	// Find the current interactive step's index within allSteps so the
 	// indicator can paint everything before it as "done" and everything
 	// after as "pending", while still drawing the auto-skipped steps in
@@ -641,20 +850,13 @@ export default function PatchWizard({
 		}
 	}, [steps.length, step]);
 
-	// Close on Escape, matching the rest of the app's modals. We intentionally
-	// ignore ESC while the user is mid-submit or mid-validate so they can't
-	// dismiss and miss a half-finished action.
-	useEffect(() => {
-		if (!isOpen) return;
-		const onKeyDown = (e) => {
-			if (e.key !== "Escape") return;
-			if (isPatching) return;
-			e.stopPropagation();
-			handleClose();
-		};
-		window.addEventListener("keydown", onKeyDown);
-		return () => window.removeEventListener("keydown", onKeyDown);
-	}, [isOpen, isPatching, handleClose]);
+	const panelRef = useRef(null);
+	useDialogFocus(panelRef, {
+		isOpen,
+		onClose: () => {
+			if (!isPatching) handleClose();
+		},
+	});
 
 	// --- Navigation helpers ----------------------------------------------
 	// goNext/goBack walk the step list, skipping past steps that are
@@ -687,33 +889,76 @@ export default function PatchWizard({
 		});
 	}, [steps, isStepInteractive]);
 
-	// The preview is a property of the host, and two approve targets can share
-	// one, so query distinct hosts and fan the result back out per target.
+	// A run a policy queued keeps its own delay, so an approve target is previewed by its run, not only its host.
+	const previewTargets = useMemo(
+		() =>
+			Array.from(
+				new Map(
+					selectedTargets.map((t) => [
+						`${t.hostId}|${t.runId || ""}`,
+						{ hostId: t.hostId, runId: t.runId },
+					]),
+				).entries(),
+			),
+		[selectedTargets],
+	);
 	const previewHostIds = useMemo(
 		() => Array.from(new Set(selectedTargets.map((t) => t.hostId))),
 		[selectedTargets],
 	);
 	const previewQueries = useQueries({
+		queries: previewTargets.map(([, { hostId, runId }]) => ({
+			queryKey: ["patching-preview-run", hostId, runId || null],
+			queryFn: () => patchingAPI.getPreviewRun(hostId, runId),
+			staleTime: TIMING_REFRESH_MS,
+			refetchInterval: TIMING_REFRESH_MS,
+			enabled:
+				needsPolicyData ||
+				(isOpen && windowsPatchAll && previewTargets.length === 1),
+		})),
+	});
+	const previewByTarget = useMemo(() => {
+		const byKey = {};
+		previewTargets.forEach(([key], i) => {
+			if (previewQueries[i]?.data) byKey[key] = previewQueries[i].data;
+		});
+		const map = {};
+		for (const t of selectedTargets) {
+			const preview = byKey[`${t.hostId}|${t.runId || ""}`];
+			if (preview) map[t.id] = preview;
+		}
+		return map;
+	}, [previewQueries, previewTargets, selectedTargets]);
+	const runNow = (target) =>
+		setPolicyOverrides((prev) => ({ ...prev, [target.id]: "immediate" }));
+	const needsSecondPerson = (target) =>
+		effectiveByHost[target.hostId]?.approval?.approver_must_differ === true;
+	const waitsForApprover = (target) =>
+		!isApprove && (approvalDecision === "submit" || needsSecondPerson(target));
+
+	const effectiveQueries = useQueries({
 		queries: previewHostIds.map((hostId) => ({
-			queryKey: ["patching-preview-run", hostId],
-			queryFn: () => patchingAPI.getPreviewRun(hostId),
+			queryKey: effectivePolicyQueryKey(hostId),
+			queryFn: () => hostPolicyAPI.getEffective(hostId),
 			staleTime: 30 * 1000,
 			enabled: needsPolicyData,
 		})),
 	});
-	const previewByTarget = useMemo(() => {
+	const effectiveByHost = useMemo(() => {
 		const byHost = {};
 		previewHostIds.forEach((hostId, i) => {
-			if (previewQueries[i]?.data) {
-				byHost[hostId] = previewQueries[i].data;
-			}
+			if (effectiveQueries[i]?.data) byHost[hostId] = effectiveQueries[i].data;
 		});
-		const map = {};
-		for (const t of selectedTargets) {
-			if (byHost[t.hostId]) map[t.id] = byHost[t.hostId];
-		}
-		return map;
-	}, [previewQueries, previewHostIds, selectedTargets]);
+		return byHost;
+	}, [effectiveQueries, previewHostIds]);
+
+	const offlineTargets = useMemo(
+		() =>
+			selectedTargets.filter(
+				(t) => previewByTarget[t.id]?.agent_connected === false,
+			),
+		[selectedTargets, previewByTarget],
+	);
 
 	// selectedPkgs is what the user actually wants to patch (after the Select
 	// Packages step has had a chance to trim the list). For callers that
@@ -755,11 +1000,13 @@ export default function PatchWizard({
 		(target) => {
 			const runPkgs = target?.runId ? packagesByRun?.[target.runId] : undefined;
 			if (runPkgs !== undefined) return runPkgs;
+			const hostPkgs = packagesByHost?.[target?.hostId];
+			if (hostPkgs) return hostPkgs;
 			const discovered = discoveredPackagesByHost?.[target?.hostId];
 			if (discovered) return discovered;
 			return selectedPkgs;
 		},
-		[packagesByRun, discoveredPackagesByHost, selectedPkgs],
+		[packagesByRun, packagesByHost, discoveredPackagesByHost, selectedPkgs],
 	);
 
 	const selectionKey = useCallback(
@@ -767,9 +1014,22 @@ export default function PatchWizard({
 			JSON.stringify({
 				patchType,
 				packages: isPatchAll ? null : [...packagesForTarget(target)].sort(),
-				scope: isPatchAll && isWindowsTarget(target) ? windowsScope : null,
+				scope: !isPatchAll
+					? null
+					: isWindowsTarget(target)
+						? windowsScope
+						: macosPatchAll
+							? macosScope
+							: null,
 			}),
-		[patchType, isPatchAll, packagesForTarget, windowsScope],
+		[
+			patchType,
+			isPatchAll,
+			packagesForTarget,
+			windowsScope,
+			macosPatchAll,
+			macosScope,
+		],
 	);
 
 	// Only a validation run for exactly the current selection may be approved.
@@ -785,10 +1045,14 @@ export default function PatchWizard({
 		[validationByTarget, selectionKey],
 	);
 
-	const approvableRunCount = useMemo(
-		() => selectedTargets.filter((t) => reusableRunId(t)).length,
-		[selectedTargets, reusableRunId],
+	const leavesDryRunWaiting = (target) =>
+		Boolean(reusableRunId(target)) && waitsForApprover(target);
+	const rebootMismatches = selectedTargets.filter(
+		(t) =>
+			leavesDryRunWaiting(t) &&
+			(validationByTarget[t.id]?.rebootPolicy || "never") !== rebootPolicy,
 	);
+	const rebootMismatchCount = rebootMismatches.length;
 
 	const stillValidatingIds = useMemo(
 		() =>
@@ -814,7 +1078,31 @@ export default function PatchWizard({
 				.map((t) => t.id),
 		[selectedTargets, validationByTarget, selectionKey],
 	);
-	const excludedFromSubmit = [...stillValidatingIds, ...staleValidationIds];
+	const notPassedTargets = selectedTargets.filter((t) =>
+		NOT_PASSED_STATUSES.includes(validationByTarget[t.id]?.status),
+	);
+	const notPassedLeftOutIds = notPassedTargets
+		.map((t) => t.id)
+		.filter((id) => !patchAnywayIds.has(id));
+	const togglePatchAnyway = (targetId) =>
+		setPatchAnywayIds((prev) => {
+			const next = new Set(prev);
+			if (!next.delete(targetId)) next.add(targetId);
+			return next;
+		});
+	const excludedFromSubmit = [
+		...stillValidatingIds,
+		...staleValidationIds,
+		...notPassedLeftOutIds,
+	];
+	const releaseHint = approvalHint(
+		approvalDecision,
+		selectedTargets.map((t) => ({
+			leftOut: excludedFromSubmit.includes(t.id),
+			dryRun: Boolean(reusableRunId(t)),
+			held: needsSecondPerson(t),
+		})),
+	);
 
 	// Windows hosts have no dependency resolution; an affected title that was
 	// not requested is never an extra package.
@@ -829,25 +1117,58 @@ export default function PatchWizard({
 		[isPatchAll],
 	);
 
+	const guestWarning = proxmoxRebootWarning(
+		selectedTargets.map((t) => t.osType),
+	);
+
 	const dryRunLimit = Math.min(
 		...selectedTargets.map((t) => dryRunPackageLimit(t.osType)),
 		...(selectedTargets.length === 0 ? [dryRunPackageLimit("")] : []),
 	);
 
-	const scopeValid = !windowsPatchAll || isWindowsScopeValid(windowsScope);
+	const scopeValid =
+		(!windowsPatchAll || isWindowsScopeValid(windowsScope)) &&
+		(!macosPatchAll || isMacOSScopeValid(macosScope));
 
 	const windowsScopeBody = (target) =>
 		isPatchAll && isWindowsTarget(target)
 			? { windows_scope: { ...windowsScope } }
-			: {};
+			: macosPatchAll
+				? { macos_scope: { ...macosScope } }
+				: {};
 
 	const featureUpgradesSelected = isPatchAll
 		? []
 		: selectedPkgs.filter((n) => effectivePackageMeta[n]?.featureUpgrade);
 
+	const forgetPassedValidations = () => {
+		setPatchAnywayIds(new Set());
+		setValidationByTarget((prev) =>
+			Object.fromEntries(
+				Object.entries(prev)
+					.filter(([, v]) => v.status !== "validated")
+					.map(([id, v]) => [
+						id,
+						v.status === "failed" && !v.earlier
+							? {
+									...v,
+									earlier: true,
+									error: `Its last dry run did not pass: ${v.error}`,
+								}
+							: v,
+					]),
+			),
+		);
+	};
+
 	const toggleScope = (key) => {
 		setWindowsScope((prev) => ({ ...prev, [key]: !prev[key] }));
-		setValidationByTarget({});
+		forgetPassedValidations();
+	};
+
+	const toggleMacosScope = (key) => {
+		setMacosScope((prev) => ({ ...prev, [key]: !prev[key] }));
+		forgetPassedValidations();
 	};
 
 	const handleValidate = async () => {
@@ -866,6 +1187,8 @@ export default function PatchWizard({
 			};
 		}
 		setValidationByTarget(seeded);
+		setPatchAnywayIds(new Set());
+		setExpandedOutput(selectedTargets[0].id);
 
 		await runWithConcurrency(
 			selectedTargets,
@@ -893,6 +1216,7 @@ export default function PatchWizard({
 								null,
 								{
 									dry_run: true,
+									reboot_policy: rebootPolicy,
 									...windowsScopeBody(target),
 								},
 							)
@@ -901,7 +1225,7 @@ export default function PatchWizard({
 								"patch_package",
 								null,
 								packagesForTarget(target),
-								{ dry_run: true },
+								{ dry_run: true, reboot_policy: rebootPolicy },
 							);
 					runId = res?.patch_run_id;
 					if (signal.aborted) {
@@ -931,11 +1255,15 @@ export default function PatchWizard({
 							...prev[target.id],
 							patch_run_id: runId,
 							selection,
+							rebootPolicy,
 						},
 					}));
+					const wake = new EventTarget();
+					pollWakers.current[target.id] = wake;
 					const result = await pollDryRunUntilDone(runId, {
 						signal,
-						onStatus: (status) =>
+						wake,
+						onStatus: (status, run) =>
 							setValidationByTarget((prev) =>
 								prev[target.id]?.status === "validating"
 									? {
@@ -943,6 +1271,10 @@ export default function PatchWizard({
 											[target.id]: {
 												...prev[target.id],
 												reconnecting: status === "agent_disconnected",
+												polled_output: tailOutput(
+													run?.shell_output || "",
+													LIVE_OUTPUT_LIMIT,
+												),
 											},
 										}
 									: prev,
@@ -951,7 +1283,12 @@ export default function PatchWizard({
 					if (!result) return;
 					setValidationByTarget((prev) => ({
 						...prev,
-						[target.id]: { ...result, patch_run_id: runId, selection },
+						[target.id]: {
+							...result,
+							patch_run_id: runId,
+							selection,
+							rebootPolicy,
+						},
 					}));
 				} catch (err) {
 					if (signal.aborted) return;
@@ -1003,127 +1340,255 @@ export default function PatchWizard({
 			return;
 		}
 
-		// One target, one request. Throws on failure so the caller records the
-		// target as failed and carries on with the rest of the batch.
-		const submitTarget = async (target) => {
+		const immediateFrom = (runAt, override) => {
+			const runAtMs = runAt ? Date.parse(runAt) : Number.NaN;
+			return Number.isFinite(runAtMs)
+				? runAtMs - Date.now() <= 5000
+				: override === "immediate";
+		};
+		const rebootOpts = isApprove ? {} : { reboot_policy: rebootPolicy };
+
+		const planTarget = (target) => {
 			if (userChoseSubmit) {
 				// Reuse an existing pending validation run when we have one —
 				// otherwise we'd leave two pending rows on the same host (one
 				// from validation, one from pending_approval).
 				if (reusableRunId(target)) {
 					return {
-						runId: reusableRunId(target),
-						immediate: false,
+						run: async () => ({
+							runId: reusableRunId(target),
+							immediate: false,
+						}),
 					};
 				}
-				// Fresh pending run. patch_all has no package list;
-				// patch_package needs the same package set that would have
-				// been sent on a normal trigger — scoped to the packages this
-				// specific host actually has outdated.
-				const response = await patchingAPI.trigger(
-					target.hostId,
-					patchType,
-					null,
-					isPatchAll ? null : packagesForTarget(target),
-					{ pending_approval: true, ...windowsScopeBody(target) },
-				);
-				if (!response?.patch_run_id) {
-					throw new Error("The server did not return a run for this host");
-				}
-				return { runId: response.patch_run_id, immediate: false };
+				return {
+					trigger: {
+						patchType,
+						packages: isPatchAll ? null : packagesForTarget(target),
+						opts: {
+							pending_approval: true,
+							...windowsScopeBody(target),
+							...rebootOpts,
+						},
+						override: null,
+					},
+				};
 			}
 
 			const override = policyOverrides[target.id];
-			// The backend currently only recognises "immediate" as a valid
-			// schedule_override; any other value (including "default" or a
-			// policy ID) is silently ignored. Only send the override on the
-			// wire when it actually does something — sending "default" was a
-			// no-op but looked like an instruction.
+			// Only "immediate" is honoured by the backend; do not send other values.
 			const overrideBody =
 				override === "immediate" ? { schedule_override: "immediate" } : {};
 
-			let response;
-			if (isApprove) {
-				// Approve mode: the target *is* an existing validation run.
-				// Approving creates a linked execution run on the backend.
-				if (!target.runId) {
-					throw new Error("No validation run on file for this host");
-				}
-				response = await patchingAPI.approveRun(target.runId, overrideBody);
-			} else if (isPatchAll && !reusableRunId(target)) {
-				response = await patchingAPI.trigger(
-					target.hostId,
-					"patch_all",
-					null,
-					null,
-					{ ...overrideBody, ...windowsScopeBody(target) },
-				);
-			} else {
-				// Trigger mode, package patch. If a validation run exists from
-				// Step 2 we approve it (this marks the validation as
-				// "approved" and links a new execution run). Otherwise we fire
-				// a fresh trigger.
-				const validationRunId = reusableRunId(target);
-				if (validationRunId) {
-					response = await patchingAPI.approveRun(
-						validationRunId,
-						overrideBody,
-					);
-				} else {
-					response = await patchingAPI.trigger(
-						target.hostId,
-						"patch_package",
-						null,
-						packagesForTarget(target),
-						overrideBody,
-					);
-				}
-			}
+			const approve = (runId) => ({
+				run: async () => {
+					const response = await patchingAPI.approveRun(runId, {
+						...overrideBody,
+						...rebootOpts,
+					});
+					if (!response?.patch_run_id) {
+						throw new Error("The server did not return a run for this host");
+					}
+					noteWarnings(response.snapshot_warnings);
+					return {
+						runId: response.patch_run_id,
+						immediate: immediateFrom(response.run_at, override),
+					};
+				},
+			});
 
+			if (isApprove) {
+				if (!target.runId) {
+					return {
+						run: async () => {
+							throw new Error("No validation run on file for this host");
+						},
+					};
+				}
+				return approve(target.runId);
+			}
+			const validationRunId = reusableRunId(target);
+			if (leavesDryRunWaiting(target)) {
+				return {
+					run: async () => ({
+						runId: validationRunId,
+						awaitingApproval: true,
+						immediate: false,
+					}),
+				};
+			}
+			if (validationRunId) return approve(validationRunId);
+			return {
+				trigger: {
+					patchType: isPatchAll ? "patch_all" : "patch_package",
+					packages: isPatchAll ? null : packagesForTarget(target),
+					opts: {
+						...overrideBody,
+						...windowsScopeBody(target),
+						...rebootOpts,
+					},
+					override,
+				},
+			};
+		};
+
+		const triggerOne = async (target, trigger) => {
+			const response = await patchingAPI.trigger(
+				target.hostId,
+				trigger.patchType,
+				null,
+				trigger.packages,
+				trigger.opts,
+			);
 			if (!response?.patch_run_id) {
 				throw new Error("The server did not return a run for this host");
 			}
-
-			// Derive "immediate" from the server's run_at: the backend is the
-			// source of truth for when the run will fire, regardless of
-			// policy/override negotiation on the frontend. If the response
-			// carries run_at within ~5s of now we treat it as immediate;
-			// otherwise it's scheduled.
-			const runAtMs = response.run_at
-				? Date.parse(response.run_at)
-				: Number.NaN;
-			const immediate = Number.isFinite(runAtMs)
-				? runAtMs - Date.now() <= 5000
-				: override === "immediate";
-			return { runId: response.patch_run_id, immediate };
+			noteWarnings(response.snapshot_warnings);
+			const awaitingApproval = awaitsSecondApprover(response);
+			const selfApproved = response.self_approved === true;
+			return {
+				runId: response.patch_run_id,
+				awaitingApproval,
+				selfApproved,
+				immediate:
+					(userChoseSubmit && !selfApproved) || awaitingApproval
+						? false
+						: immediateFrom(response.run_at, trigger.override),
+			};
 		};
 
 		setError(null);
 		setSubmitMode(nextSubmitMode);
 		setIsPatching(true);
 
+		const plans = pending.map((target) => ({
+			target,
+			plan: planTarget(target),
+		}));
+		const groups = new Map();
+		for (const entry of plans) {
+			if (!entry.plan.trigger) continue;
+			const { patchType: pt, packages, opts, override } = entry.plan.trigger;
+			const key = JSON.stringify([pt, packages, opts, override || null]);
+			entry.groupKey = key;
+			if (!groups.has(key)) groups.set(key, []);
+			groups.get(key).push(entry);
+		}
+
+		const warnings = [];
+		const noteWarnings = (list) => {
+			if (Array.isArray(list)) warnings.push(...list);
+		};
 		const attempt = {};
-		for (const target of pending) {
+		const failTarget = (target, err) => {
+			attempt[target.id] = {
+				status: "failed",
+				hostId: target.hostId,
+				error:
+					(!isApprove &&
+						validationByTarget[target.id]?.status === "timeout" &&
+						approveRefusedMessage(err)) ||
+					patchErrorMessage(err),
+			};
+		};
+
+		const submitBulk = async (members) => {
+			const { trigger } = members[0].plan;
 			try {
-				const result = await submitTarget(target);
+				const result = await patchingAPI.triggerBulk(
+					members.map((m) => m.target.hostId),
+					trigger.patchType,
+					trigger.packages,
+					{
+						...trigger.opts,
+						max_concurrent: maxConcurrent,
+						stagger_seconds: staggerSeconds,
+						...(batchIdRef.current ? { batch_id: batchIdRef.current } : {}),
+					},
+				);
+				if (result.batch_id && !batchIdRef.current) {
+					batchIdRef.current = result.batch_id;
+				}
+				if (
+					result.batch &&
+					(result.batch.max_concurrent !== maxConcurrent ||
+						result.batch.stagger_seconds !== staggerSeconds)
+				) {
+					setBatchSettings(result.batch);
+				}
+				const created = new Map(result.created.map((c) => [c.host_id, c]));
+				const skipped = new Map(result.skipped.map((c) => [c.host_id, c]));
+				for (const { target } of members) {
+					const row = created.get(target.hostId);
+					if (row?.patch_run_id) {
+						noteWarnings(row.snapshot_warnings);
+						const awaitingApproval = awaitsSecondApprover(row);
+						const selfApproved = row.self_approved === true;
+						attempt[target.id] = {
+							status: "success",
+							hostId: target.hostId,
+							runId: row.patch_run_id,
+							awaitingApproval,
+							selfApproved,
+							immediate:
+								(userChoseSubmit && !selfApproved) || awaitingApproval
+									? false
+									: immediateFrom(
+											row.run_at,
+											staggerSeconds > 0 ? null : trigger.override,
+										),
+						};
+					} else {
+						failTarget(
+							target,
+							new Error(
+								snapshotSkipText(skipped.get(target.hostId)) ||
+									skipped.get(target.hostId)?.reason ||
+									"The server did not return a run for this host",
+							),
+						);
+					}
+				}
+			} catch (err) {
+				for (const { target } of members) failTarget(target, err);
+			}
+		};
+
+		const triggerCount = plans.filter((e) => e.groupKey).length;
+		const useBulk = triggerCount > 1 || Boolean(batchIdRef.current);
+		const sentGroups = new Set();
+		for (const entry of plans) {
+			const { target, plan } = entry;
+			const members = entry.groupKey ? groups.get(entry.groupKey) : null;
+			if (members && useBulk) {
+				if (sentGroups.has(entry.groupKey)) continue;
+				sentGroups.add(entry.groupKey);
+				await submitBulk(members);
+				continue;
+			}
+			try {
+				const result = plan.run
+					? await plan.run()
+					: await triggerOne(target, plan.trigger);
 				attempt[target.id] = {
 					status: "success",
 					hostId: target.hostId,
 					...result,
 				};
 			} catch (err) {
-				attempt[target.id] = {
-					status: "failed",
-					hostId: target.hostId,
-					error:
-						(!isApprove &&
-							validationByTarget[target.id]?.status === "timeout" &&
-							approveRefusedMessage(err)) ||
-						patchErrorMessage(err),
-				};
+				failTarget(target, err);
 			}
 		}
 
+		const snapshotWarning = snapshotWarningText(warnings);
+		if (snapshotWarning) toastWarning(snapshotWarning);
+
+		const offlineHostIds = new Set(offlineTargets.map((t) => t.hostId));
+		for (const r of Object.values(attempt)) {
+			if (r.status === "success" && offlineHostIds.has(r.hostId)) {
+				r.agentOffline = true;
+			}
+		}
 		const merged = { ...submitResultByTarget, ...attempt };
 		setSubmitResultByTarget(merged);
 		setIsPatching(false);
@@ -1173,6 +1638,7 @@ export default function PatchWizard({
 		"failed",
 		"timeout",
 		"still_running",
+		"not_started",
 	];
 	// Derived from selectedTargets, the same source handleValidate seeds from.
 	// A selection id with no matching target would otherwise never be seeded.
@@ -1191,6 +1657,7 @@ export default function PatchWizard({
 			failed: 0,
 			offline: 0,
 			stillRunning: 0,
+			notStarted: 0,
 			pending: 0,
 			validating: 0,
 			done: 0,
@@ -1213,6 +1680,9 @@ export default function PatchWizard({
 			} else if (status === "still_running") {
 				counts.done += 1;
 				counts.stillRunning += 1;
+			} else if (status === "not_started") {
+				counts.done += 1;
+				counts.notStarted += 1;
 			} else if (status === "validating") {
 				counts.validating += 1;
 			} else {
@@ -1223,6 +1693,25 @@ export default function PatchWizard({
 	}, [selectedTargets, validationByTarget, selectedPkgs, extraDepsFor]);
 
 	if (!isOpen) return null;
+
+	const canLeaveOfflineOut =
+		offlineTargets.length > 0 &&
+		offlineTargets.length < selectedTargets.length &&
+		!isPatching &&
+		Object.keys(submitResultByTarget).length === 0;
+	const leaveOfflineOut = () => {
+		const offlineIds = new Set(offlineTargets.map((t) => t.id));
+		setSelectedTargetIds(
+			(prev) => new Set([...prev].filter((id) => !offlineIds.has(id))),
+		);
+	};
+	const offlineNotice = (
+		<OfflineHostsNotice
+			targets={offlineTargets}
+			total={selectedTargets.length}
+			onLeaveOut={canLeaveOfflineOut ? leaveOfflineOut : undefined}
+		/>
+	);
 
 	// Derive header copy from mode + patchType + current selection so every
 	// entry point shows something accurate without callers having to pass a
@@ -1248,6 +1737,31 @@ export default function PatchWizard({
 						selectedPkgs.length === 1 ? "" : "s"
 					} on ${singleLockedHostLabel}`
 				: "Patch packages on hosts";
+
+	const canUseReview =
+		Boolean(onUseReview) &&
+		submittedRuns.length === 0 &&
+		(isPatchAll || selectedPackageNames.length > 0);
+	const useReview = () => {
+		const target = targets[0];
+		const v = validationByTarget[target.id];
+		onUseReview({
+			packageNames: isPatchAll ? undefined : selectedPackageNames,
+			restart: chosenRebootPolicy || timingSeen.current ? rebootPolicy : null,
+			when: policyOverrides[target.id] === "immediate" ? "now" : "window",
+			askApproval: approvalDecision === "submit",
+			step,
+			validationByTarget,
+			patchAnywayIds: [...patchAnywayIds],
+			notPassed: lastNotPassed.current,
+			passedDryRun:
+				v?.status === "validated" &&
+				v.patch_run_id &&
+				v.selection === selectionKey(target)
+					? v
+					: null,
+		});
+	};
 
 	const submitVerb = submitVerbFor(submitMode);
 
@@ -1333,6 +1847,16 @@ export default function PatchWizard({
 			</div>
 		) : null;
 
+	const patchAllNote = (preview, scope) =>
+		preview?.patch_all ? (
+			<div className="mt-2 space-y-1">
+				<p className="text-sm text-secondary-700 dark:text-secondary-200">
+					{patchAllCountText(preview.patch_all, scope)}
+				</p>
+				<PatchAllLeftOut leftOut={preview.patch_all.left_out} />
+			</div>
+		) : null;
+
 	const windowsScopePicker = (
 		<div className="mb-4 space-y-2">
 			<p className="text-sm font-medium text-secondary-700 dark:text-white">
@@ -1368,7 +1892,52 @@ export default function PatchWizard({
 			</div>
 			<p className="text-xs text-secondary-600 dark:text-secondary-400">
 				{windowsPatchAllSummary(windowsScope)}
-				{scopeValid ? ` ${RESTART_NOT_AUTOMATIC}` : ""}
+				{scopeValid ? ` ${restartNote(rebootPolicy)}` : ""}
+			</p>
+			{selectedTargets.length === 1 &&
+				patchAllNote(previewByTarget[selectedTargets[0].id], windowsScope)}
+		</div>
+	);
+
+	const macosScopePicker = (
+		<div className="mb-4 space-y-2">
+			<p className="text-sm font-medium text-secondary-700 dark:text-white">
+				Include
+			</p>
+			<div className="grid sm:grid-cols-2 gap-2">
+				{MACOS_SCOPE_OPTIONS.map(({ key, label, hint }) => (
+					<button
+						key={key}
+						type="button"
+						aria-pressed={macosScope[key]}
+						onClick={() => toggleMacosScope(key)}
+						disabled={isValidating}
+						className={`flex items-start gap-3 p-3 border-2 rounded-lg w-full text-left min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed ${
+							macosScope[key]
+								? "border-primary-500 bg-primary-50 dark:bg-primary-900/30"
+								: "border-secondary-300 dark:border-secondary-600 bg-white dark:bg-secondary-700"
+						}`}
+					>
+						{macosScope[key] ? (
+							<CheckSquare className="h-5 w-5 text-primary-600 shrink-0" />
+						) : (
+							<Square className="h-5 w-5 text-secondary-400 shrink-0" />
+						)}
+						<span>
+							<span className="block text-sm font-medium text-secondary-900 dark:text-white">
+								{label}
+							</span>
+							{hint && (
+								<span className="block text-xs text-secondary-500 dark:text-secondary-300">
+									{hint}
+								</span>
+							)}
+						</span>
+					</button>
+				))}
+			</div>
+			<p className="text-xs text-secondary-600 dark:text-secondary-400">
+				{macosPatchAllSummary(macosScope)}
 			</p>
 		</div>
 	);
@@ -1381,7 +1950,13 @@ export default function PatchWizard({
 				className="fixed inset-0 cursor-default"
 				aria-label="Close modal"
 			/>
-			<div className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-2xl w-full mx-4 max-h-[92vh] flex flex-col relative z-10">
+			<div
+				ref={panelRef}
+				role="dialog"
+				aria-modal="true"
+				aria-labelledby="patch-wizard-title"
+				className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-2xl w-full mx-4 max-h-[92vh] flex flex-col relative z-10"
+			>
 				{/* Header */}
 				<div className="px-6 py-4 border-b border-secondary-200 dark:border-secondary-600 shrink-0">
 					<div
@@ -1389,13 +1964,17 @@ export default function PatchWizard({
 							showStepIndicator ? "mb-3" : ""
 						}`}
 					>
-						<h3 className="text-lg font-medium text-secondary-900 dark:text-white flex items-center gap-2">
+						<h3
+							id="patch-wizard-title"
+							className="text-lg font-medium text-secondary-900 dark:text-white flex items-center gap-2"
+						>
 							<Wrench className="h-5 w-5 text-primary-600" />
 							{headerTitle}
 						</h3>
 						<button
 							type="button"
 							onClick={() => !isPatching && handleClose()}
+							aria-label="Close"
 							className="p-1 rounded hover:bg-secondary-100 dark:hover:bg-secondary-700 text-secondary-400 hover:text-secondary-600"
 						>
 							<X className="h-5 w-5" />
@@ -1423,9 +2002,7 @@ export default function PatchWizard({
 									<div
 										key={s.id}
 										className="flex items-center gap-1"
-										title={
-											isHidden ? `${s.label} — not required here` : s.label
-										}
+										title={isHidden ? `${s.label}: not required here` : s.label}
 									>
 										<div
 											className={`flex items-center gap-1 px-2 py-0.5 rounded font-medium ${cls}`}
@@ -1448,7 +2025,10 @@ export default function PatchWizard({
 				</div>
 
 				{/* Body */}
-				<div className="px-6 py-4 overflow-y-auto flex-1 min-h-0">
+				<div
+					key={isGlass ? currentStepId : undefined}
+					className="px-6 py-4 overflow-y-auto flex-1 min-h-0 motion-rise"
+				>
 					{/* Mode banner. A tiny, persistent hint so the user never loses
 					    track of what "kind" of wizard they're in — especially in
 					    approve mode, which reuses almost all the same chrome as a
@@ -1464,6 +2044,15 @@ export default function PatchWizard({
 						</div>
 					)}
 
+					{notice && (
+						<div className="mb-3 flex items-start gap-2 rounded-lg bg-secondary-50 dark:bg-secondary-700/50 border border-secondary-200 dark:border-secondary-600 px-3 py-2">
+							<Info className="h-4 w-4 text-secondary-500 dark:text-secondary-300 mt-0.5 shrink-0" />
+							<p className="text-xs text-secondary-700 dark:text-secondary-200">
+								{notice}
+							</p>
+						</div>
+					)}
+
 					{/* Step 1: Select hosts */}
 					{currentStepId === "hosts" &&
 						(isLoading ? (
@@ -1471,6 +2060,11 @@ export default function PatchWizard({
 								<RefreshCw className="h-4 w-4 animate-spin shrink-0" />
 								Loading hosts…
 							</div>
+						) : targets.length === 0 && failedToLoad(...hostQueries) ? (
+							<LoadError
+								query={hostQueries}
+								what="the hosts with these updates"
+							/>
 						) : targets.length === 0 ? (
 							<>
 								<p className="text-sm text-secondary-600 dark:text-secondary-400 py-4">
@@ -1484,6 +2078,12 @@ export default function PatchWizard({
 							</>
 						) : (
 							<>
+								<LoadError
+									query={hostQueries}
+									what="the hosts of every package"
+									note="Hosts can be missing from this list."
+									compact
+								/>
 								<p className="text-sm text-secondary-600 dark:text-secondary-400 mb-3">
 									Select the hosts you want to deploy{" "}
 									<strong>{packageNames?.length || 0}</strong> package
@@ -1516,12 +2116,12 @@ export default function PatchWizard({
 										{selectedTargetIds.size} of {targets.length} selected
 									</span>
 								</div>
-								<div className="border border-secondary-200 dark:border-secondary-600 rounded-lg overflow-hidden max-h-64 overflow-y-auto mb-4">
+								<div className="border border-secondary-200 dark:border-secondary-600 rounded-xl overflow-hidden max-h-64 overflow-y-auto mb-4">
 									<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 										<thead className="bg-secondary-50 dark:bg-secondary-700 sticky top-0">
 											<tr>
 												<th className="w-10 px-3 py-2" />
-												<th className="px-3 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+												<th className="px-3 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
 													Host
 												</th>
 											</tr>
@@ -1579,10 +2179,13 @@ export default function PatchWizard({
 					{currentStepId === "validate" && (
 						<>
 							{windowsPatchAll && windowsScopePicker}
+							{macosPatchAll && macosScopePicker}
 							<p className="text-sm text-secondary-600 dark:text-secondary-400 mb-4">
 								{windowsPatchAll
 									? "Run a dry-run validation to see which updates and apps would be installed. Nothing is downloaded or installed."
-									: "Run a dry-run validation to see exactly which packages will be updated on each host before committing."}
+									: macosPatchAll
+										? "Run a dry-run validation to see which Homebrew packages and macOS updates would be installed. Nothing is installed."
+										: "Run a dry-run validation to see exactly which packages will be updated on each host before committing."}
 							</p>
 							{!isValidating &&
 								Object.keys(validationByTarget).length === 0 && (
@@ -1674,6 +2277,16 @@ export default function PatchWizard({
 													</span>
 												</>
 											)}
+											{validationProgress.notStarted > 0 && (
+												<>
+													<span className="text-secondary-500 dark:text-secondary-400">
+														·
+													</span>
+													<span className="text-secondary-600 dark:text-secondary-400">
+														{validationProgress.notStarted} not started
+													</span>
+												</>
+											)}
 											{validationProgress.validating > 0 && (
 												<>
 													<span className="text-secondary-500 dark:text-secondary-400">
@@ -1730,6 +2343,11 @@ export default function PatchWizard({
 											v.status,
 										);
 
+										const isRunning =
+											v.status === "validating" && Boolean(v.patch_run_id);
+										const hasOutput =
+											isRunning || (isTerminal && Boolean(v.shell_output));
+
 										const borderClass =
 											v.status === "pending"
 												? "border-secondary-200 dark:border-secondary-700"
@@ -1740,7 +2358,8 @@ export default function PatchWizard({
 														? "border-amber-300 dark:border-amber-600"
 														: v.status === "validated"
 															? "border-green-200 dark:border-green-700"
-															: v.status === "timeout"
+															: v.status === "timeout" ||
+																	v.status === "not_started"
 																? "border-secondary-200 dark:border-secondary-700"
 																: "border-red-200 dark:border-red-700";
 										const headerBgClass =
@@ -1753,7 +2372,8 @@ export default function PatchWizard({
 														? "bg-amber-50 dark:bg-amber-900/30"
 														: v.status === "validated"
 															? "bg-green-50 dark:bg-green-900/20"
-															: v.status === "timeout"
+															: v.status === "timeout" ||
+																	v.status === "not_started"
 																? "bg-secondary-100 dark:bg-secondary-800/60"
 																: "bg-red-50 dark:bg-red-900/20";
 
@@ -1791,7 +2411,9 @@ export default function PatchWizard({
 														</span>
 													)}
 													{v.status === "validated" &&
-														extraDeps.length === 0 && (
+														extraDeps.length === 0 &&
+														!v.packages_removed?.length &&
+														!v.packages_removed_truncated && (
 															<span className="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded bg-green-100 text-green-700 dark:bg-green-800 dark:text-green-200">
 																<Check className="h-3 w-3" />
 																Clean
@@ -1807,6 +2429,11 @@ export default function PatchWizard({
 															Offline
 														</span>
 													)}
+													{v.status === "not_started" && (
+														<span className="text-xs px-2 py-0.5 rounded bg-secondary-100 text-secondary-600 dark:bg-secondary-700 dark:text-secondary-300">
+															Not started
+														</span>
+													)}
 													{v.status === "still_running" && (
 														<span className="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded bg-primary-100 text-primary-700 dark:bg-primary-800 dark:text-primary-200">
 															<Clock className="h-3 w-3" />
@@ -1814,77 +2441,96 @@ export default function PatchWizard({
 														</span>
 													)}
 												</div>
-												{isTerminal && (
+												{(isTerminal || hasOutput) && (
 													<div className="px-3 py-2 bg-white dark:bg-secondary-800">
-														{v.status === "validated" && v.skip_note && (
-															<div
-																role="status"
-																className="mb-2 p-2 rounded border border-secondary-200 dark:border-secondary-600 bg-secondary-50 dark:bg-secondary-700/40 text-secondary-700 dark:text-secondary-200"
-															>
-																<p className="text-xs font-medium">
-																	Validated with skipped items
-																</p>
-																<p className="text-xs mt-0.5 break-words">
-																	{v.skip_note}
-																</p>
-															</div>
-														)}
-														{v.error ? (
-															<p className="text-amber-600 dark:text-amber-400 text-xs">
-																{v.error}
-															</p>
-														) : v.packages_affected?.length > 0 ? (
+														{isTerminal && (
 															<>
-																<p className="text-secondary-600 dark:text-secondary-300 text-xs mb-1">
-																	{v.packages_affected.length} package
-																	{v.packages_affected.length !== 1 ? "s" : ""}{" "}
-																	will be updated:
-																</p>
-																<ul className="text-xs text-secondary-600 dark:text-secondary-400 list-disc list-inside space-y-0.5 max-h-48 overflow-y-auto scrollbar-thin">
-																	{v.packages_affected.map((p) => (
-																		<li
-																			key={p}
-																			className={
-																				extraSet.has(p.toLowerCase())
-																					? "text-amber-600 dark:text-amber-400 font-medium"
-																					: ""
-																			}
-																		>
-																			{p}
-																			{extraSet.has(p.toLowerCase()) && (
-																				<span className="ml-1 text-amber-500 dark:text-amber-400">
-																					(dependency)
-																				</span>
-																			)}
-																		</li>
-																	))}
-																</ul>
+																{v.status === "validated" && v.skip_note && (
+																	<div
+																		role="status"
+																		className="mb-2 p-2 rounded border border-secondary-200 dark:border-secondary-600 bg-secondary-50 dark:bg-secondary-700/40 text-secondary-700 dark:text-secondary-200"
+																	>
+																		<p className="text-xs font-medium">
+																			Validated with skipped items
+																		</p>
+																		<p className="text-xs mt-0.5 break-words">
+																			{v.skip_note}
+																		</p>
+																	</div>
+																)}
+																<RemovedPackagesNotice run={v} compact />
+																{v.error ? (
+																	<p className="text-amber-600 dark:text-amber-400 text-xs">
+																		{v.error}
+																	</p>
+																) : v.packages_affected?.length > 0 ? (
+																	<>
+																		<p className="text-secondary-600 dark:text-secondary-300 text-xs mb-1">
+																			{v.packages_affected.length} package
+																			{v.packages_affected.length !== 1
+																				? "s"
+																				: ""}{" "}
+																			will be updated:
+																		</p>
+																		<ul className="text-xs text-secondary-600 dark:text-secondary-400 list-disc list-inside space-y-0.5 max-h-48 overflow-y-auto scrollbar-thin">
+																			{v.packages_affected.map((p) => (
+																				<li
+																					key={p}
+																					className={
+																						extraSet.has(p.toLowerCase())
+																							? "text-amber-600 dark:text-amber-400 font-medium"
+																							: ""
+																					}
+																				>
+																					{p}
+																					{extraSet.has(p.toLowerCase()) && (
+																						<span className="ml-1 text-amber-500 dark:text-amber-400">
+																							(dependency)
+																						</span>
+																					)}
+																				</li>
+																			))}
+																		</ul>
+																	</>
+																) : (
+																	<p className="text-xs text-secondary-500 dark:text-secondary-400">
+																		{isPatchAll
+																			? "Nothing to install."
+																			: "No additional packages."}
+																	</p>
+																)}
 															</>
-														) : (
-															<p className="text-xs text-secondary-500 dark:text-secondary-400">
-																{isPatchAll
-																	? "Nothing to install."
-																	: "No additional packages."}
-															</p>
 														)}
-														{v.shell_output && (
+														{hasOutput && (
 															<button
 																type="button"
+																aria-expanded={isExpanded}
 																onClick={() =>
 																	setExpandedOutput(
 																		isExpanded ? null : target.id,
 																	)
 																}
-																className="mt-2 text-xs text-primary-600 dark:text-primary-400 hover:underline inline-flex items-center gap-1"
+																className="text-xs text-primary-600 dark:text-primary-400 hover:underline inline-flex items-center gap-1 min-h-[44px] sm:min-h-0 sm:mt-2"
 															>
 																<Terminal className="h-3 w-3" />
-																{isExpanded ? "Hide" : "Show"} validation output
+																{isExpanded ? "Hide" : "Show"}{" "}
+																{isRunning ? "live" : "validation"} output
 															</button>
 														)}
-														{isExpanded && v.shell_output && (
-															<pre className="mt-2 p-2 rounded bg-[#0d1117] text-[#e6edf3] text-[11px] font-mono max-h-48 overflow-auto whitespace-pre-wrap break-words">
-																{v.shell_output}
-															</pre>
+														{isExpanded && hasOutput && (
+															<ValidationOutput
+																runId={v.patch_run_id}
+																hostLabel={hostLabel}
+																running={isRunning}
+																reconnecting={v.reconnecting}
+																polledOutput={v.polled_output}
+																finalOutput={v.shell_output}
+																onDone={() =>
+																	pollWakers.current[target.id]?.dispatchEvent(
+																		new Event("wake"),
+																	)
+																}
+															/>
 														)}
 													</div>
 												)}
@@ -1935,7 +2581,7 @@ export default function PatchWizard({
 									selected
 								</span>
 							</div>
-							<div className="border border-secondary-200 dark:border-secondary-600 rounded-lg overflow-hidden max-h-64 overflow-y-auto">
+							<div className="border border-secondary-200 dark:border-secondary-600 rounded-xl overflow-hidden max-h-64 overflow-y-auto">
 								<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 									<tbody className="bg-white dark:bg-secondary-800 divide-y divide-secondary-100 dark:divide-secondary-700">
 										{(packageNames || []).map((name) => {
@@ -1989,6 +2635,7 @@ export default function PatchWizard({
 					    "when" not "what". */}
 					{currentStepId === "timing" && (
 						<div className="space-y-4">
+							{offlineNotice}
 							<p className="text-sm text-secondary-600 dark:text-secondary-400">
 								Choose when this patch should run on each host. By default each
 								host follows its assigned policy; you can override to run
@@ -2009,7 +2656,7 @@ export default function PatchWizard({
 											for (const t of selectedTargets) next[t.id] = "default";
 											setPolicyOverrides(next);
 										}}
-										className="text-xs px-2 py-1 rounded border border-secondary-300 dark:border-secondary-600 hover:bg-white dark:hover:bg-secondary-700"
+										className="btn-outline text-xs px-2 py-1"
 									>
 										Use host policy
 									</button>
@@ -2020,24 +2667,114 @@ export default function PatchWizard({
 											for (const t of selectedTargets) next[t.id] = "immediate";
 											setPolicyOverrides(next);
 										}}
-										className="text-xs px-2 py-1 rounded border border-secondary-300 dark:border-secondary-600 hover:bg-white dark:hover:bg-secondary-700"
+										className="btn-outline text-xs px-2 py-1"
 									>
 										Run immediately
 									</button>
 								</div>
 							)}
 
+							{!isApprove && (
+								<div className="rounded-lg border border-secondary-200 dark:border-secondary-600 px-4 py-3 bg-white dark:bg-secondary-800 space-y-3">
+									<div>
+										<label
+											htmlFor="patch-wizard-reboot-policy"
+											className="block text-xs font-medium text-secondary-500 dark:text-secondary-400 mb-1"
+										>
+											Reboot after patching
+										</label>
+										<select
+											id="patch-wizard-reboot-policy"
+											value={rebootPolicy}
+											onChange={(e) => setRebootPolicy(e.target.value)}
+											disabled={!canRebootHosts}
+											className="disabled:opacity-50 disabled:cursor-not-allowed w-full text-sm rounded border border-secondary-300 dark:border-secondary-600 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white py-1 px-2 min-h-[44px] sm:min-h-0"
+										>
+											{REBOOT_POLICY_OPTIONS.map((o) => (
+												<option key={o.value} value={o.value}>
+													{o.label}
+												</option>
+											))}
+										</select>
+										<p className="mt-1 text-[11px] text-secondary-500 dark:text-secondary-400">
+											{!canRebootHosts
+												? "Rebooting after patching needs the Reboot Hosts permission."
+												: rebootPolicy === "never"
+													? "Hosts are not rebooted by this run."
+													: "A successful run reboots the host one minute after it finishes. Hosts whose policy.yaml disallows reboots are left running. Dry runs and failed runs never reboot."}
+										</p>
+									</div>
+									{selectedTargets.filter((t) => !reusableRunId(t)).length >
+										1 && (
+										<div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+											<div>
+												<label
+													htmlFor="patch-wizard-max-concurrent"
+													className="block text-xs font-medium text-secondary-500 dark:text-secondary-400 mb-1"
+												>
+													Hosts patching at once
+												</label>
+												<input
+													id="patch-wizard-max-concurrent"
+													type="number"
+													min={1}
+													max={MAX_CONCURRENT_LIMIT}
+													value={maxConcurrent}
+													onChange={(e) =>
+														setMaxConcurrent(
+															clampInt(
+																e.target.value,
+																1,
+																MAX_CONCURRENT_LIMIT,
+																DEFAULT_MAX_CONCURRENT,
+															),
+														)
+													}
+													className="w-full text-sm rounded border border-secondary-300 dark:border-secondary-600 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white py-1 px-2 min-h-[44px] sm:min-h-0"
+												/>
+											</div>
+											<div>
+												<label
+													htmlFor="patch-wizard-stagger"
+													className="block text-xs font-medium text-secondary-500 dark:text-secondary-400 mb-1"
+												>
+													Seconds between host starts
+												</label>
+												<input
+													id="patch-wizard-stagger"
+													type="number"
+													min={0}
+													max={MAX_STAGGER_SECONDS}
+													value={staggerSeconds}
+													onChange={(e) =>
+														setStaggerSeconds(
+															clampInt(
+																e.target.value,
+																0,
+																MAX_STAGGER_SECONDS,
+																0,
+															),
+														)
+													}
+													className="w-full text-sm rounded border border-secondary-300 dark:border-secondary-600 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white py-1 px-2 min-h-[44px] sm:min-h-0"
+												/>
+											</div>
+										</div>
+									)}
+								</div>
+							)}
+
 							{selectedTargets.map((target) => {
 								const preview = previewByTarget[target.id];
+								const effective = effectiveByHost[target.hostId];
+								const hostPolicy = winningPolicyText(effective?.winning_policy);
 								const override = policyOverrides[target.id] || "default";
-								const scheduledAt =
-									override === "immediate"
-										? "Now"
-										: preview?.run_at_iso
-											? formatDate(preview.run_at_iso)
-											: preview
-												? "Immediately"
-												: "\u2014";
+								const scheduledAt = startText(preview, {
+									immediate: override === "immediate",
+									formatTime: formatPlannedTime,
+								});
+								const problem =
+									override !== "immediate" ? preview?.timing_error : null;
 								const hostLabel =
 									target.friendly_name || target.hostname || target.hostId;
 								return (
@@ -2056,16 +2793,9 @@ export default function PatchWizard({
 												<div className="flex-1 min-w-0">
 													<p className="text-xs font-medium text-secondary-500 dark:text-secondary-400 mb-1 flex items-center gap-1">
 														<Shield className="h-3 w-3" />
-														Patch policy
+														Host policy
 													</p>
-													{/*
-													 * Only two options are truly honoured by the backend
-													 * right now: keep the host's assigned policy, or
-													 * override to "immediate". Surfacing arbitrary
-													 * policy IDs here would silently no-op and create
-													 * a "I picked Policy X but it ran on the default"
-													 * bug, so we intentionally keep the choice binary.
-													 */}
+													{/* The server honours only default and immediate; any other policy ID would silently no-op. */}
 													<select
 														value={override}
 														onChange={(e) =>
@@ -2074,23 +2804,24 @@ export default function PatchWizard({
 																[target.id]: e.target.value,
 															}))
 														}
-														className="w-full text-sm rounded border border-secondary-300 dark:border-secondary-600 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white py-1 px-2"
+														aria-label={`Host policy for ${hostLabel}`}
+														className="w-full text-sm rounded border border-secondary-300 dark:border-secondary-600 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white py-1 px-2 min-h-[44px] sm:min-h-0"
 													>
 														<option value="default">
-															{preview?.policy_name
-																? `Use host policy (${preview.policy_name})`
-																: "Use host policy (Default)"}
+															{hostPolicy
+																? `Use host policy (${hostPolicy.name})`
+																: "Use host policy"}
 														</option>
 														<option value="immediate">
 															Override: Run immediately
 														</option>
 													</select>
-													{preview?.policy_name && (
-														<p className="mt-1 text-[11px] text-secondary-500 dark:text-secondary-400">
-															To use a different policy, change the host's
-															assigned policy in Patching → Policies.
-														</p>
-													)}
+													<HostPolicyNote
+														hostPolicy={hostPolicy}
+														effective={effective}
+														preview={preview}
+														immediate={override === "immediate"}
+													/>
 												</div>
 												<div className="shrink-0">
 													<p className="text-xs font-medium text-secondary-500 dark:text-secondary-400 mb-1 flex items-center gap-1">
@@ -2109,6 +2840,12 @@ export default function PatchWizard({
 													</div>
 												</div>
 											</div>
+											{problem && (
+												<NoStartTime
+													problem={problem}
+													onRunNow={() => runNow(target)}
+												/>
+											)}
 										</div>
 									</div>
 								);
@@ -2127,24 +2864,23 @@ export default function PatchWizard({
 							<p className="text-sm text-secondary-600 dark:text-secondary-400">
 								How should this patch be released?
 							</p>
-							{/* Helpful context for the submit-for-approval choice:
-							    tell the user how many of the selected hosts have
-							    already been validated, since that changes whether
-							    we reuse an existing pending run or create one. */}
-							{!isPatchAll && selectedTargetIds.size > 0 && (
-								<div className="text-xs text-secondary-500 dark:text-secondary-400">
-									{approvableRunCount === selectedTargetIds.size
-										? "All selected hosts have a pending validation run — submit will reuse them."
-										: approvableRunCount > 0
-											? `${approvableRunCount} of ${selectedTargetIds.size} selected hosts already validated; the remaining ${selectedTargetIds.size - approvableRunCount} will be queued as pending approval.`
-											: "No validation was run — submit will create pending approval runs directly."}
-								</div>
+							{releaseHint && (
+								<p className="text-xs text-secondary-500 dark:text-secondary-400">
+									{releaseHint}
+								</p>
 							)}
-							{isPatchAll && !windowsPatchAll && (
-								<div className="text-xs text-secondary-500 dark:text-secondary-400">
-									Patch All doesn't use dry-run validation, so submit will
-									create a pending approval run per host for a second approver
-									to release later.
+							{rebootMismatchCount > 0 && (
+								<div className="flex items-start gap-2 p-3 rounded-lg bg-warning-50 dark:bg-warning-900/30 border border-warning-200 dark:border-warning-700 text-sm text-warning-800 dark:text-warning-200">
+									<AlertTriangle className="h-4 w-4 text-warning-600 dark:text-warning-400 mt-0.5 shrink-0" />
+									<p>
+										{rebootMismatchCount === 1
+											? "1 validated host keeps the reboot choice it was validated with."
+											: `${rebootMismatchCount} validated hosts keep the reboot choice they were validated with.`}{" "}
+										Re-run validation to change it
+										{!rebootMismatches.some(needsSecondPerson) &&
+											", or choose Approve now"}
+										.
+									</p>
 								</div>
 							)}
 							<div className="grid sm:grid-cols-2 gap-3">
@@ -2202,7 +2938,7 @@ export default function PatchWizard({
 										className="text-xs text-secondary-600 dark:text-secondary-400"
 									>
 										{canSubmitForApproval
-											? "Create a pending run for a second approver. Review and release later from Runs & History."
+											? "Create a run that waits for approval. Review and approve it later from Runs & History."
 											: selectedTargetIds.size === 0
 												? "Select at least one host first."
 												: "Not available in approve mode."}
@@ -2215,6 +2951,25 @@ export default function PatchWizard({
 					{/* Submit step: final per-host summary + fire button. */}
 					{currentStepId === "submit" && (
 						<div className="space-y-4">
+							{offlineNotice}
+							{batchSettings && (
+								<p className="text-xs text-secondary-600 dark:text-secondary-400">
+									This batch runs {batchSettings.max_concurrent} at once with{" "}
+									{batchSettings.stagger_seconds}s between host starts, as set
+									when it was created.
+								</p>
+							)}
+							{!isApprove && rebootPolicy !== "never" && (
+								<div className="flex items-start gap-2 p-3 rounded-lg bg-warning-50 dark:bg-warning-900/30 border border-warning-200 dark:border-warning-700">
+									<RotateCcw className="h-4 w-4 text-warning-600 dark:text-warning-400 mt-0.5 shrink-0" />
+									<p className="text-sm text-warning-800 dark:text-warning-200">
+										{rebootPolicy === "always"
+											? "Each host reboots after a successful patch run."
+											: "Each host reboots after a successful patch run if it reports that a reboot is required."}
+										{guestWarning && <> {guestWarning}</>}
+									</p>
+								</div>
+							)}
 							{/* Partial-failure outcome. Successful runs already exist on
 							    the backend, so we say so explicitly rather than showing a
 							    single error banner that implies nothing happened. */}
@@ -2280,6 +3035,8 @@ export default function PatchWizard({
 											!staleValidationIds.includes(t.id),
 									);
 									if (offline.length === 0) return null;
+									const many = offline.length !== 1;
+									const waiting = offline.filter(leavesDryRunWaiting).length;
 									return (
 										<div className="flex items-start gap-2 p-3 rounded-lg bg-secondary-50 dark:bg-secondary-700/40 border border-secondary-200 dark:border-secondary-600">
 											<AlertTriangle className="h-4 w-4 text-secondary-500 dark:text-secondary-300 mt-0.5 shrink-0" />
@@ -2289,13 +3046,26 @@ export default function PatchWizard({
 													{offline.length !== 1 ? "s" : ""}
 												</strong>{" "}
 												did not respond to validation and may be offline.{" "}
-												{offline.length !== 1
-													? "They will patch without validation once the hosts are back online."
-													: "It will patch without validation once the host is back online."}
+												{waiting === offline.length
+													? many
+														? "They wait for approval. Those approved before their host is back online are patched without validation."
+														: "It waits for approval. If it is approved before the host is back online, it is patched without validation."
+													: many
+														? "They will patch without validation once the hosts are back online."
+														: "It will patch without validation once the host is back online."}
+												{waiting > 0 &&
+													waiting < offline.length &&
+													` ${waiting} of them ${waiting === 1 ? "waits" : "wait"} for approval first.`}
 											</p>
 										</div>
 									);
 								})()}
+
+							<FailedDryRunNotice
+								targets={notPassedTargets}
+								leftOut={notPassedLeftOutIds.length}
+								total={selectedTargets.length}
+							/>
 
 							{!isApprove && stillValidatingIds.length > 0 && (
 								<div className="flex items-start gap-2 p-3 rounded-lg bg-primary-50 dark:bg-primary-900/20 border border-primary-200 dark:border-primary-700">
@@ -2358,6 +3128,16 @@ export default function PatchWizard({
 								</div>
 							)}
 
+							{!isPatchAll &&
+								selectedTargets.some((t) => isProxmox(t.osType)) && (
+									<div className="flex items-start gap-2 p-3 rounded-lg bg-warning-50 dark:bg-warning-900/30 border border-warning-200 dark:border-warning-700">
+										<AlertTriangle className="h-4 w-4 text-warning-600 dark:text-warning-400 mt-0.5 shrink-0" />
+										<p className="text-sm text-warning-800 dark:text-warning-200">
+											{PROXMOX_PARTIAL_UPGRADE}
+										</p>
+									</div>
+								)}
+
 							{lockPackages && selectedPkgs.length > 0 && !isPatchAll && (
 								<p className="text-xs text-secondary-500 dark:text-secondary-400 italic">
 									Packages are fixed for this action and cannot be edited here.
@@ -2365,6 +3145,14 @@ export default function PatchWizard({
 							)}
 
 							{/* One table per selected target */}
+							{!isApprove &&
+								staggerSeconds > 0 &&
+								selectedTargets.length > 1 && (
+									<p className="text-xs text-secondary-600 dark:text-secondary-400">
+										Hosts start {staggerSeconds} seconds apart: each one starts
+										that much after the one before it, on top of the time shown.
+									</p>
+								)}
 							{selectedTargets.map((target) => {
 								const v = validationByTarget[target.id];
 								const submitResult = submitResultByTarget[target.id];
@@ -2388,6 +3176,13 @@ export default function PatchWizard({
 										: isWindowsTarget(target) && !isApprove
 											? windowsScope
 											: null;
+								const runMacosScope = !hostIsPatchAll
+									? null
+									: target.runId && macosScopeByRun?.[target.runId]
+										? macosScopeByRun[target.runId]
+										: macosPatchAll && !isApprove
+											? macosScope
+											: null;
 								const packageGroups = groupPackagesForTarget(target, hostPkgs);
 
 								// Build package rows: requested packages first, then extra deps.
@@ -2405,14 +3200,19 @@ export default function PatchWizard({
 								// override from a previous session and collapses to
 								// "default" for display purposes.
 								const override = policyOverrides[target.id] || "default";
-								const scheduledAt =
-									override === "immediate"
-										? "Now"
-										: preview?.run_at_iso
-											? formatDate(preview.run_at_iso)
-											: preview
-												? "Immediately"
-												: "\u2014";
+								const submitHostPolicy = winningPolicyText(
+									effectiveByHost[target.hostId]?.winning_policy,
+								);
+								const needsApproval = waitsForApprover(target);
+								const scheduledAt = startText(preview, {
+									immediate: override === "immediate",
+									needsApproval,
+									formatTime: formatPlannedTime,
+								});
+								const problem =
+									override !== "immediate" && !needsApproval
+										? preview?.timing_error
+										: null;
 
 								const hostLabel =
 									target.friendly_name || target.hostname || target.hostId;
@@ -2447,7 +3247,7 @@ export default function PatchWizard({
 											{!isApprove && !validationDone && !hostIsPatchAll && (
 												<span
 													className="text-xs text-secondary-400 dark:text-secondary-300"
-													title="Validation was skipped — dependency preview unavailable"
+													title="Validation was skipped, so no dependency preview is available"
 												>
 													Validation skipped
 												</span>
@@ -2455,20 +3255,40 @@ export default function PatchWizard({
 											{v?.status === "timeout" &&
 												!staleValidationIds.includes(target.id) && (
 													<span className="text-xs px-2 py-0.5 rounded bg-secondary-100 text-secondary-600 dark:bg-secondary-600 dark:text-secondary-300">
-														Host offline, will patch without validation
+														{leavesDryRunWaiting(target)
+															? "Host offline, waits for approval"
+															: "Host offline, will patch without validation"}
 													</span>
 												)}
+											{NOT_PASSED_STATUSES.includes(v?.status) && (
+												<span className="badge-warning">
+													{v.status === "not_started"
+														? "Dry run not started"
+														: v.declined
+															? "Dry run declined"
+															: "Dry run failed"}
+												</span>
+											)}
 											{v?.status === "still_running" && (
 												<span className="text-xs px-2 py-0.5 rounded bg-primary-100 text-primary-700 dark:bg-primary-800 dark:text-primary-200">
 													Still validating
 												</span>
 											)}
-											{submitResult?.status === "success" && (
-												<span className="inline-flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200">
-													<Check className="h-3 w-3" />
-													{submitMode === "approval" ? "Submitted" : "Queued"}
-												</span>
-											)}
+											{submitResult?.status === "success" &&
+												(submitResult.awaitingApproval ? (
+													<span className="badge-warning gap-1">
+														<Clock className="h-3 w-3" />
+														{FOUR_EYES_WAITING_LABEL}
+													</span>
+												) : (
+													<span className="inline-flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200">
+														<Check className="h-3 w-3" />
+														{submitMode === "approval" &&
+														!submitResult.selfApproved
+															? "Submitted"
+															: "Queued"}
+													</span>
+												))}
 											{submitResult?.status === "failed" && (
 												<span className="inline-flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded bg-danger-100 text-danger-800 dark:bg-danger-900 dark:text-danger-200">
 													<AlertTriangle className="h-3 w-3" />
@@ -2477,119 +3297,136 @@ export default function PatchWizard({
 											)}
 										</div>
 
+										{NOT_PASSED_STATUSES.includes(v?.status) &&
+											submitResult?.status !== "success" && (
+												<PatchAnywayRow
+													hostLabel={hostLabel}
+													reason={v.error}
+													checked={patchAnywayIds.has(target.id)}
+													onToggle={() => togglePatchAnyway(target.id)}
+													disabled={isPatching}
+												/>
+											)}
+
 										{/* Packages table or summary */}
 										{hostIsPatchAll ? (
 											<div className="px-4 py-3 bg-white dark:bg-secondary-800 text-sm text-secondary-700 dark:text-secondary-300">
 												{runWindowsScope
-													? `${windowsPatchAllSummary(runWindowsScope)} ${RESTART_NOT_AUTOMATIC}`
-													: "All pending system package updates on this host will be installed."}
+													? `${windowsPatchAllSummary(runWindowsScope)} ${restartNote(isApprove ? null : rebootPolicy)}`
+													: runMacosScope
+														? macosPatchAllSummary(runMacosScope)
+														: "All pending system package updates on this host will be installed."}
+												{runWindowsScope &&
+													patchAllNote(preview, runWindowsScope)}
 											</div>
 										) : (
-											<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
-												<thead className="bg-secondary-50/50 dark:bg-secondary-700/50">
-													<tr>
-														<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-secondary-400 uppercase tracking-wider w-1/2">
-															Package
-														</th>
-														<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-secondary-400 uppercase tracking-wider">
-															Type
-														</th>
-													</tr>
-												</thead>
-												<tbody className="bg-white dark:bg-secondary-800 divide-y divide-secondary-100 dark:divide-secondary-700">
-													{packageGroups.map((group) => (
-														<Fragment key={group.key}>
-															{group.label && (
-																<tr className="bg-secondary-50 dark:bg-secondary-700/60">
-																	<td
-																		colSpan={2}
-																		className="px-4 py-1.5 text-xs font-medium text-secondary-600 dark:text-secondary-300"
-																	>
-																		{group.label} ({group.names.length})
-																	</td>
-																</tr>
-															)}
-															{group.names.map((pkg) => (
-																<tr key={pkg}>
-																	<td className="px-4 py-1.5 text-sm font-mono text-secondary-800 dark:text-secondary-200">
-																		{pkg}
-																	</td>
-																	<td className="px-4 py-1.5">
-																		{effectivePackageMeta[pkg]
-																			?.featureUpgrade ? (
-																			<span className="badge-warning whitespace-nowrap">
-																				Feature upgrade
-																			</span>
-																		) : (
-																			<span className="text-xs text-secondary-500 dark:text-secondary-400">
-																				Requested
-																			</span>
-																		)}
-																	</td>
-																</tr>
-															))}
-														</Fragment>
-													))}
-													{/* Dependencies: expandable when many */}
-													{extraDeps.length > 0 && (
-														<>
-															<tr className="bg-amber-50/40 dark:bg-amber-900/10">
-																<td colSpan={2} className="px-4 py-0">
-																	<button
-																		type="button"
-																		onClick={() =>
-																			setExpandedDepsByTarget((prev) => ({
-																				...prev,
-																				[target.id]: !prev[target.id],
-																			}))
-																		}
-																		className="w-full flex items-center gap-2 py-2 text-left text-sm text-amber-700 dark:text-amber-300 hover:bg-amber-100/50 dark:hover:bg-amber-900/20 transition-colors"
-																	>
-																		{expandedDepsByTarget[target.id] ? (
-																			<ChevronUp className="h-4 w-4 shrink-0" />
-																		) : (
-																			<ChevronDown className="h-4 w-4 shrink-0" />
-																		)}
-																		<AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-																		{extraDeps.length} additional dependenc
-																		{extraDeps.length !== 1 ? "ies" : "y"}
-																	</button>
-																</td>
-															</tr>
-															{expandedDepsByTarget[target.id] &&
-																extraDeps.map((pkg) => (
-																	<tr
-																		key={pkg}
-																		className="bg-amber-50/40 dark:bg-amber-900/10"
-																	>
-																		<td className="px-4 py-1.5 pl-8 text-sm font-mono text-amber-700 dark:text-amber-300">
+											<TableShell unbounded>
+												<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
+													<thead className="bg-secondary-50/50 dark:bg-secondary-700/50">
+														<tr>
+															<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-secondary-400 w-1/2">
+																Package
+															</th>
+															<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-secondary-400">
+																Type
+															</th>
+														</tr>
+													</thead>
+													<tbody className="bg-white dark:bg-secondary-800 divide-y divide-secondary-100 dark:divide-secondary-700">
+														{packageGroups.map((group) => (
+															<Fragment key={group.key}>
+																{group.label && (
+																	<tr className="bg-secondary-50 dark:bg-secondary-700/60">
+																		<td
+																			colSpan={2}
+																			className="px-4 py-1.5 text-xs font-medium text-secondary-600 dark:text-secondary-300"
+																		>
+																			{group.label} ({group.names.length})
+																		</td>
+																	</tr>
+																)}
+																{group.names.map((pkg) => (
+																	<tr key={pkg}>
+																		<td className="px-4 py-1.5 text-sm font-mono text-secondary-800 dark:text-secondary-200">
 																			{pkg}
 																		</td>
 																		<td className="px-4 py-1.5">
-																			<span className="inline-flex items-center gap-1 text-xs text-amber-600 dark:text-amber-400">
-																				<AlertTriangle className="h-3 w-3" />
-																				Dependency
-																			</span>
+																			{effectivePackageMeta[pkg]
+																				?.featureUpgrade ? (
+																				<span className="badge-warning whitespace-nowrap">
+																					Feature upgrade
+																				</span>
+																			) : (
+																				<span className="text-xs text-secondary-500 dark:text-secondary-400">
+																					Requested
+																				</span>
+																			)}
 																		</td>
 																	</tr>
 																))}
-														</>
-													)}
-													{/* No validation: show requested only */}
-													{!validationDone &&
-														requestedPackages.length === 0 && (
-															<tr>
-																<td
-																	colSpan={2}
-																	className="px-4 py-2 text-sm text-secondary-500 dark:text-secondary-400"
-																>
-																	Validation was skipped — dependencies will be
-																	resolved at run time.
-																</td>
-															</tr>
+															</Fragment>
+														))}
+														{/* Dependencies: expandable when many */}
+														{extraDeps.length > 0 && (
+															<>
+																<tr className="bg-amber-50/40 dark:bg-amber-900/10">
+																	<td colSpan={2} className="px-4 py-0">
+																		<button
+																			type="button"
+																			onClick={() =>
+																				setExpandedDepsByTarget((prev) => ({
+																					...prev,
+																					[target.id]: !prev[target.id],
+																				}))
+																			}
+																			className="w-full flex items-center gap-2 py-2 text-left text-sm text-amber-700 dark:text-amber-300 hover:bg-amber-100/50 dark:hover:bg-amber-900/20 transition-colors"
+																		>
+																			{expandedDepsByTarget[target.id] ? (
+																				<ChevronUp className="h-4 w-4 shrink-0" />
+																			) : (
+																				<ChevronDown className="h-4 w-4 shrink-0" />
+																			)}
+																			<AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+																			{extraDeps.length} additional dependenc
+																			{extraDeps.length !== 1 ? "ies" : "y"}
+																		</button>
+																	</td>
+																</tr>
+																{expandedDepsByTarget[target.id] &&
+																	extraDeps.map((pkg) => (
+																		<tr
+																			key={pkg}
+																			className="bg-amber-50/40 dark:bg-amber-900/10"
+																		>
+																			<td className="px-4 py-1.5 pl-8 text-sm font-mono text-amber-700 dark:text-amber-300">
+																				{pkg}
+																			</td>
+																			<td className="px-4 py-1.5">
+																				<span className="inline-flex items-center gap-1 text-xs text-amber-600 dark:text-amber-400">
+																					<AlertTriangle className="h-3 w-3" />
+																					Dependency
+																				</span>
+																			</td>
+																		</tr>
+																	))}
+															</>
 														)}
-												</tbody>
-											</table>
+														{/* No validation: show requested only */}
+														{!validationDone &&
+															requestedPackages.length === 0 && (
+																<tr>
+																	<td
+																		colSpan={2}
+																		className="px-4 py-2 text-sm text-secondary-500 dark:text-secondary-400"
+																	>
+																		Validation was skipped, so dependencies will
+																		be resolved at run time.
+																	</td>
+																</tr>
+															)}
+													</tbody>
+												</table>
+											</TableShell>
 										)}
 
 										{/* Policy & schedule row. Read-only in the Submit step -
@@ -2600,14 +3437,14 @@ export default function PatchWizard({
 												<div className="flex-1 min-w-0">
 													<p className="text-xs font-medium text-secondary-500 dark:text-secondary-400 mb-1 flex items-center gap-1">
 														<Shield className="h-3 w-3" />
-														Patch policy
+														Host policy
 													</p>
 													<p className="text-sm text-secondary-800 dark:text-secondary-200">
 														{override === "immediate"
 															? "Run immediately (override)"
-															: preview?.policy_name
-																? `Host policy: ${preview.policy_name}`
-																: "Host policy: Default"}
+															: submitHostPolicy
+																? `Host policy: ${submitHostPolicy.name}`
+																: "Host policy"}
 													</p>
 												</div>
 												<div className="shrink-0">
@@ -2617,7 +3454,7 @@ export default function PatchWizard({
 													</p>
 													<div className="flex items-center gap-1 text-sm text-secondary-700 dark:text-secondary-300">
 														<Clock className="h-3.5 w-3.5 text-secondary-400" />
-														{override === "immediate" ? (
+														{override === "immediate" && !needsApproval ? (
 															<span className="text-green-600 dark:text-green-400 font-medium">
 																Immediately
 															</span>
@@ -2627,6 +3464,12 @@ export default function PatchWizard({
 													</div>
 												</div>
 											</div>
+											{problem && (
+												<NoStartTime
+													problem={problem}
+													onRunNow={() => runNow(target)}
+												/>
+											)}
 										</div>
 										{submitResult?.status === "failed" && (
 											<div className="border-t border-danger-200 dark:border-danger-700 bg-danger-50 dark:bg-danger-900/30 px-4 py-2">
@@ -2649,7 +3492,7 @@ export default function PatchWizard({
 				</div>
 
 				{/* Footer */}
-				<div className="px-6 py-4 border-t border-secondary-200 dark:border-secondary-600 flex justify-between items-center shrink-0">
+				<div className="px-6 py-4 border-t border-secondary-200 dark:border-secondary-600 flex flex-wrap gap-y-2 justify-between items-center shrink-0">
 					<div className="flex gap-2">
 						{step > 0 && (
 							<button
@@ -2797,10 +3640,83 @@ export default function PatchWizard({
 							</button>
 						)}
 					</div>
+					{canUseReview && (
+						<div className="basis-full">
+							<button
+								type="button"
+								onClick={useReview}
+								disabled={isPatching || isValidating}
+								className="text-sm text-primary-600 dark:text-primary-400 hover:underline inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-0 disabled:opacity-50 disabled:cursor-not-allowed"
+							>
+								<Zap className="h-4 w-4" />
+								Use the quick review
+							</button>
+						</div>
+					)}
 				</div>
 			</div>
 		</div>
 	);
 
 	return <ModalPortal>{modal}</ModalPortal>;
+}
+
+export default function PatchWizard({ stepped = false, ...props }) {
+	const queryClient = useQueryClient();
+	const [useSteps, setUseSteps] = useState(stepped);
+	const [osOverride, setOsOverride] = useState(null);
+	const [savedDraft, setSavedDraft] = useState(null);
+	const { isOpen } = props;
+	useEffect(() => {
+		if (!isOpen) {
+			setUseSteps(stepped);
+			setOsOverride(null);
+			setSavedDraft(null);
+		}
+	}, [isOpen, stepped]);
+
+	const sessionKey = sessionKeyFor(props);
+	const draft = savedDraft?.sessionKey === sessionKey ? savedDraft : null;
+	const reviewApplies = !osOverride && singleHostReviewApplies(props);
+	const onUnsupportedOs = useCallback((osType) => {
+		setOsOverride(osType);
+		setUseSteps(true);
+	}, []);
+
+	if (isOpen && !useSteps && reviewApplies) {
+		return (
+			<SingleHostPatchReview
+				{...props}
+				packageNames={draft?.packageNames ?? props.packageNames}
+				draft={draft}
+				onUnsupportedOs={onUnsupportedOs}
+				onUseWizard={(choices) => {
+					setSavedDraft({ ...draft, ...choices, sessionKey });
+					setUseSteps(true);
+				}}
+			/>
+		);
+	}
+	const presetHosts =
+		osOverride && props.presetHosts
+			? props.presetHosts.map((h) => ({ ...h, os_type: osOverride }))
+			: props.presetHosts;
+	return (
+		<PatchWizardSteps
+			{...props}
+			presetHosts={presetHosts}
+			draft={draft}
+			onUseReview={
+				reviewApplies
+					? (choices) => {
+							queryClient.invalidateQueries({
+								queryKey: ["patching-preflight", props.presetHosts[0].id],
+							});
+							setSavedDraft({ ...choices, sessionKey });
+							setUseSteps(false);
+						}
+					: undefined
+			}
+		/>
+	);
 }

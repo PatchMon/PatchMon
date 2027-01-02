@@ -1,20 +1,23 @@
 import { Code, Image, Server } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
+import PageHeader, { HeaderTabs } from "../../components/layout/PageHeader";
 import BrandingTab from "../../components/settings/BrandingTab";
 import ProtocolUrlTab from "../../components/settings/ProtocolUrlTab";
 import VersionUpdateTab from "../../components/settings/VersionUpdateTab";
 import { useSettings } from "../../contexts/SettingsContext";
+import { useInWorkspace } from "../../ee/msp/workspaces/useInWorkspace";
 
 const SettingsServerConfig = () => {
 	const location = useLocation();
 	const navigate = useNavigate();
 	const { settings: publicSettings } = useSettings();
-	const isAdminMode = publicSettings?.admin_mode;
+	const inWorkspace = useInWorkspace();
+	const runByOthers = publicSettings?.admin_mode || inWorkspace;
 
 	const allTabs = useMemo(() => {
 		const tabs = [];
-		if (!isAdminMode) {
+		if (!runByOthers) {
 			tabs.push({
 				id: "protocol",
 				name: "Server URL",
@@ -28,7 +31,7 @@ const SettingsServerConfig = () => {
 			icon: Image,
 			href: "/settings/branding",
 		});
-		if (!isAdminMode) {
+		if (!runByOthers) {
 			tabs.push({
 				id: "version",
 				name: "Server Version",
@@ -37,12 +40,12 @@ const SettingsServerConfig = () => {
 			});
 		}
 		return tabs;
-	}, [isAdminMode]);
+	}, [runByOthers]);
 
 	// Determine initial tab from route, falling back to first available tab.
 	const resolveTab = useCallback(
 		(pathname) => {
-			if (!isAdminMode) {
+			if (!runByOthers) {
 				if (
 					pathname === "/settings/server-version" ||
 					pathname === "/settings/server-config/version"
@@ -57,7 +60,7 @@ const SettingsServerConfig = () => {
 			if (pathname === "/settings/branding") return "branding";
 			return allTabs[0]?.id ?? "branding";
 		},
-		[isAdminMode, allTabs],
+		[runByOthers, allTabs],
 	);
 
 	const [activeTab, setActiveTab] = useState(() =>
@@ -82,39 +85,32 @@ const SettingsServerConfig = () => {
 		}
 	};
 
-	return (
-		<div className="space-y-6">
-			{/* Tab Navigation */}
-			<div className="border-b border-secondary-200 dark:border-secondary-600">
-				<nav className="-mb-px flex space-x-8">
-					{allTabs.map((tab) => {
-						const Icon = tab.icon;
-						return (
-							<button
-								type="button"
-								key={tab.id}
-								onClick={() => {
-									setActiveTab(tab.id);
-									navigate(tab.href);
-								}}
-								className={`py-4 px-1 border-b-2 font-medium text-sm flex items-center gap-2 ${
-									activeTab === tab.id
-										? "border-primary-500 text-primary-600 dark:text-primary-400"
-										: "border-transparent text-secondary-500 hover:text-secondary-700 hover:border-secondary-300 dark:text-white dark:hover:text-primary-400"
-								}`}
-								title={tab.name}
-							>
-								<Icon className="h-4 w-4" />
-								{tab.name}
-							</button>
-						);
-					})}
-				</nav>
-			</div>
+	const handleTabChange = (id) => {
+		const tab = allTabs.find((t) => t.id === id);
+		setActiveTab(id);
+		if (tab) navigate(tab.href);
+	};
 
-			{/* Tab Content */}
-			<div className="mt-6">{renderTabContent()}</div>
-		</div>
+	return (
+		<>
+			<PageHeader
+				tabs={
+					allTabs.length > 1 ? (
+						<HeaderTabs
+							tabs={allTabs.map((t) => ({
+								id: t.id,
+								label: t.name,
+								icon: t.icon,
+							}))}
+							active={activeTab}
+							onChange={handleTabChange}
+							label="Server sections"
+						/>
+					) : null
+				}
+			/>
+			{renderTabContent()}
+		</>
 	);
 };
 

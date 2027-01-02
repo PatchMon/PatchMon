@@ -3,7 +3,6 @@ package commands
 import (
 	"context"
 	"crypto/tls"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,12 +15,13 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"patchmon-agent/ee/macpackages"
+	"patchmon-agent/ee/vulnscan"
 	"patchmon-agent/internal/client"
 	"patchmon-agent/internal/config"
 	"patchmon-agent/internal/integrations"
@@ -30,6 +30,9 @@ import (
 	"patchmon-agent/internal/logutil"
 	"patchmon-agent/internal/packages"
 	"patchmon-agent/internal/pkgversion"
+	"patchmon-agent/internal/privileged"
+	"patchmon-agent/internal/procgroup"
+	"patchmon-agent/internal/proxmox"
 	"patchmon-agent/internal/system"
 	"patchmon-agent/internal/utils"
 	"patchmon-agent/internal/winsec"
@@ -43,10 +46,14 @@ import (
 
 // serveCmd runs the agent as a long-lived service
 var serveCmd = &cobra.Command{
-	Use:   "serve",
-	Short: "Run the agent as a service with async updates",
+	Use:          "serve",
+	Short:        "Run the agent as a service with async updates",
+	SilenceUsage: true,
 	RunE: func(_ *cobra.Command, _ []string) error {
-		if err := checkRoot(); err != nil {
+		if err := checkPrivilege(); err != nil {
+			return err
+		}
+		if err := refuseRootOnConvertedHost(true); err != nil {
 			return err
 		}
 		return runAsService()
@@ -97,7 +104,7 @@ func ensureAgentKnownHostsFile(path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("create known_hosts dir: %w", err)
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o600)
+	f, err := openOwnedNoFollow(path, os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return fmt.Errorf("create known_hosts file: %w", err)
 	}
@@ -107,7 +114,7 @@ func ensureAgentKnownHostsFile(path string) error {
 func appendAgentKnownHost(path, hostname string, key ssh.PublicKey) error {
 	agentKnownHostsAppendMu.Lock()
 	defer agentKnownHostsAppendMu.Unlock()
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	f, err := openOwnedNoFollow(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
@@ -115,6 +122,10 @@ func appendAgentKnownHost(path, hostname string, key ssh.PublicKey) error {
 	_, err = f.WriteString(knownhosts.Line([]string{knownhosts.Normalize(hostname)}, key) + "\n")
 	return err
 }
+
+// syncedIntegrations are the integrations the server may switch. Every other key under integrations,
+// ssh-proxy-enabled above all, is set on the host only.
+var syncedIntegrations = map[string]bool{"docker": true, "compliance": true}
 
 // syncIntegrationStatus reconciles config.yml with the integration state the
 // server reports at startup.
@@ -132,6 +143,10 @@ func syncIntegrationStatus(integrationResp *models.IntegrationStatusResponse) {
 	}
 
 	for integrationName, serverEnabled := range integrationResp.Integrations {
+		if !syncedIntegrations[integrationName] {
+			logger.WithField("integration", logutil.Sanitize(integrationName)).Warn("Ignored an integration the server may not change")
+			continue
+		}
 		// The boolean cannot express on-demand, so compliance is left to the
 		// mode whenever the server sends one. A mode that failed to parse is
 		// skipped here too: falling back to the boolean would write the
@@ -217,17 +232,35 @@ func syncIntegrationStatus(integrationResp *models.IntegrationStatusResponse) {
 
 // runServiceLoop is the main service loop. stopCh signals shutdown (nil = run forever on Unix)
 func runServiceLoop(stopCh <-chan struct{}) error {
+	if runtime.GOOS == "darwin" {
+		launchdMigratePlist()
+		startMacOSStatus(stopCh)
+		if !waitForMacOSEnrolment(stopCh) {
+			return nil
+		}
+	}
+
 	// Starting on defaults when the file is present but unparseable means an
 	// empty patchmon_server, so every call fails and the agent reports nothing.
 	// Fail visibly instead of running blind.
 	if err := cfgManager.LoadError(); err != nil {
+		statusRecordLinkDown(false, errConfigUnreadable)
 		return fmt.Errorf("config file %s could not be read, refusing to start on defaults: %w", cfgManager.GetConfigFile(), err)
 	}
 
-	// Re-lock the Windows data directory on every start so installs that predate
-	// the ACL hardening stop exposing credentials. A no-op off Windows.
 	if err := winsec.EnsureDataDir(); err != nil {
-		logger.WithError(err).Error("Failed to secure agent data directory")
+		var u *winsec.UntrustedError
+		if errors.As(err, &u) {
+			logger.WithField("path", u.Path).WithField("reason", u.Reason).Error("Refusing to start: the agent data directory is not one only SYSTEM and Administrators control. " +
+				"Run the PatchMon install command again: it moves the directory aside and rebuilds it. Moving it aside discards credentials.yml, so use an install command from PatchMon, which carries a new enrolment token")
+			return fmt.Errorf("refusing to start with an untrusted data directory: %w", err)
+		}
+		logger.WithError(err).Error("Refusing to start: the agent data directory could not be opened or checked")
+		return fmt.Errorf("could not check the agent data directory: %w", err)
+	}
+	if labelled, err := winsec.DataDirLabelled(); err == nil && !labelled {
+		logger.Warn("The agent data directory was created by an older installer and has no integrity label, so the agent cannot tell whether a local user created it first. " +
+			"Run the PatchMon install command again to rebuild it")
 	}
 
 	// When running as Windows service, allow a brief delay for system initialization
@@ -257,7 +290,40 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 	}
 
 	httpClient := client.New(cfgManager, logger)
+	loadLeftRuns(httpClient)
 	ctx := context.Background()
+	recoveryCtx, stopRecovery := context.WithCancel(ctx)
+	defer stopRecovery()
+	go func() {
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for {
+			replayCtx, cancel := context.WithTimeout(recoveryCtx, 25*time.Second)
+			sent, err := httpClient.FlushPatchResults(replayCtx)
+			cancel()
+			if err != nil {
+				logger.WithError(err).Warn("Pending patch results could not all be delivered")
+			}
+			if sent > 0 {
+				logger.WithField("count", sent).Info("Recovered pending patch results")
+				if err := sendReport(false); err != nil {
+					logger.WithError(err).Warn("Inventory refresh after patch result recovery failed")
+				}
+			}
+			select {
+			case <-recoveryCtx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+
+	if runtime.GOOS == "darwin" {
+		if w := installWarning(); w != nil && *w != "" {
+			logger.WithField("warning", logutil.Sanitize(*w)).Warn("The agent's install path is not root-only")
+		}
+		startMacToolsInstaller(ctx)
+	}
 
 	// Get api_id for offset calculation
 	apiID := cfgManager.GetCredentials().APIID
@@ -290,6 +356,7 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 		applyAptDisableRetries(resp.AptDisableRetries)
 	} else if err != nil {
 		logger.WithError(err).Warn("Failed to fetch interval from server, using config value")
+		statusRecordLinkDown(false, err)
 	}
 
 	// Fetch integration status from server and sync with config.yml
@@ -332,10 +399,7 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 
 	// Send startup ping to notify server that agent has started
 	logger.Info("Agent starting up, notifying server...")
-	// Startup ping uses nil request body — no hashes available yet (collectors
-	// haven't run), and metrics will ride on the first tick's check-in.
-	// Server treats this empty-body ping as a legacy heartbeat.
-	if resp, err := httpClient.Ping(ctx, nil); err != nil {
+	if resp, err := httpClient.Ping(ctx, startupPing(system.New(logger).BootTime())); err != nil {
 		logger.WithError(err).Warn("startup ping failed, will retry")
 	} else {
 		recordServerCapabilities(resp)
@@ -364,7 +428,7 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 	go func() {
 		logger.Info("Sending initial report on startup (background)...")
 		if err := sendReport(false); err != nil {
-			logger.WithError(err).Warn("initial report failed")
+			warnUnlessStopping(err, "initial report failed")
 		} else {
 			logger.Info("Initial report sent successfully")
 		}
@@ -401,6 +465,9 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 	if effectiveStopCh == nil {
 		effectiveStopCh = make(chan struct{}) // never closed
 	}
+	vulnScanner().Start(effectiveStopCh, apiID)
+	startGuestInventory(effectiveStopCh)
+	removeGuestProof("")
 
 	for {
 		select {
@@ -427,7 +494,7 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 			if offsetPassed {
 				tickCount++
 				if err := runCheckIn(ctx, shouldForceFullReport(tickCount)); err != nil {
-					logger.WithError(err).Warn("periodic check-in failed")
+					warnUnlessStopping(err, "periodic check-in failed")
 				}
 			}
 		case m := <-messages:
@@ -488,12 +555,15 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 				}
 				applyAptDisableRetries(m.aptDisableRetries)
 			case "report_now":
+				client.RetryLicenceNow()
 				if err := sendReport(false); err != nil {
-					logger.WithError(err).Warn("report_now failed")
+					warnUnlessStopping(err, "report_now failed")
 				}
 			case "update_agent":
-				if _, err := updateAgentUnlessPatching(); err != nil {
-					logger.WithError(err).Warn("update_agent failed")
+				if _, err := updateAgentUnlessPatching(); errors.Is(err, errUpdateSkipped) {
+					logger.WithField("reason", err.Error()).Info("update_agent: update not applied")
+				} else if err != nil {
+					logger.WithError(err).Warn("update_agent failed; the agent keeps running its current version")
 				}
 			case "refresh_integration_status":
 				logger.Info("Refreshing integration status on server request...")
@@ -501,23 +571,23 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 			case "docker_inventory_refresh":
 				logger.Info("Refreshing Docker inventory on server request...")
 				go refreshDockerInventory(ctx)
+			case "vuln_scan":
+				logger.Info("Running vulnerability inventory scan on server request...")
+				go vulnScanner().Run("server request", false)
 			case "docker_image_check":
 				logger.Info("Running Docker image update check on server request...")
 				go triggerDockerImageCheck(ctx)
 			case "run_patch":
 				endPatchRun, ok := beginPatchRun()
 				if !ok {
-					go rejectPatchRun(m.patchRunID, msgAgentUpdating)
+					go rejectPatchRun(m.patchRunID, patchRunRefusal())
 					break
 				}
 				go func(msg wsMsg) {
 					defer endPatchRun()
-					var err error
-					if runtime.GOOS == "windows" {
-						err = runPatchWindows(msg.patchRunID, msg.windowsPatch, msg.patchParseError)
-					} else {
-						err = runPatch(msg.patchRunID, msg.patchType, msg.packageNames, msg.dryRun)
-					}
+					nodeWork.RLock()
+					defer nodeWork.RUnlock()
+					err := runNotedPatch(msg)
 					switch {
 					case errors.Is(err, errPatchRunStopped):
 						logger.Info("Patch run stopped by user")
@@ -539,6 +609,7 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 				complianceScanQueued[queued] = struct{}{}
 				complianceScanCancelMu.Unlock()
 				go func(msg wsMsg, ctx context.Context, cancel context.CancelFunc) {
+					defer requestedScans.Add(-1)
 					complianceScanCancelMu.Lock()
 					if complianceScanSource == "scheduled" && complianceScanCancel != nil {
 						complianceScanCancel()
@@ -629,6 +700,12 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 				} else {
 					logger.Debug("Compliance scan cancel requested but no scan is running")
 				}
+			case "reboot_host":
+				if ctx, ok := registerReboot(m.rebootID); ok {
+					go handleRebootHost(ctx, m.rebootID, m.rebootDelaySeconds)
+				}
+			case "reboot_cancel":
+				handleRebootCancel(m.rebootID)
 			case "patch_run_stop":
 				if v, ok := patchRunCancels.Load(m.patchRunID); ok {
 					if cancelFn, ok := v.(context.CancelFunc); ok && cancelFn != nil {
@@ -691,7 +768,7 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 				if err := applyConfig(m.applyConfig); err != nil {
 					logger.WithError(err).Warn("apply_config failed")
 				} else {
-					logger.Info("apply_config completed, service will restart")
+					logger.Info("apply_config completed")
 				}
 			case "ssh_proxy":
 				logger.WithField("session_id", logutil.Sanitize(m.sshProxySessionID)).Info("Handling SSH proxy connection request")
@@ -722,28 +799,6 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 				if wsConn != nil {
 					handleSSHProxyDisconnect(m, wsConn)
 				}
-			case "rdp_proxy":
-				logger.WithField("session_id", logutil.Sanitize(m.rdpProxySessionID)).Info("Handling RDP proxy connection request")
-				globalWsConnMu.RLock()
-				wsConn := globalWsConn
-				globalWsConnMu.RUnlock()
-				if wsConn != nil {
-					handleRDPProxy(m, wsConn)
-				}
-			case "rdp_proxy_input":
-				globalWsConnMu.RLock()
-				wsConn := globalWsConn
-				globalWsConnMu.RUnlock()
-				if wsConn != nil {
-					handleRDPProxyInput(m, wsConn)
-				}
-			case "rdp_proxy_disconnect":
-				globalWsConnMu.RLock()
-				wsConn := globalWsConn
-				globalWsConnMu.RUnlock()
-				if wsConn != nil {
-					handleRDPProxyDisconnect(m, wsConn)
-				}
 			}
 		}
 	}
@@ -751,7 +806,13 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 
 // ssgClientAdapter adapts the agent HTTP client to the SSGContentDownloader interface.
 type ssgClientAdapter struct {
-	c *client.Client
+	c          *client.Client
+	signatures map[string]string
+	force      bool
+}
+
+func (a *ssgClientAdapter) ForceSSGInstall() bool {
+	return a.force
 }
 
 func (a *ssgClientAdapter) GetSSGVersion(ctx context.Context) (string, []string, error) {
@@ -759,7 +820,12 @@ func (a *ssgClientAdapter) GetSSGVersion(ctx context.Context) (string, []string,
 	if err != nil {
 		return "", nil, err
 	}
+	a.signatures = resp.Signatures
 	return resp.Version, resp.Files, nil
+}
+
+func (a *ssgClientAdapter) SSGSignature(filename string) string {
+	return a.signatures[filename]
 }
 
 func (a *ssgClientAdapter) DownloadSSGContent(ctx context.Context, filename, destPath string) error {
@@ -772,10 +838,18 @@ func (a *ssgClientAdapter) DownloadSSGContent(ctx context.Context, filename, des
 // A server with no content is reported as a failure rather than worked around,
 // so the operator sees it in the UI instead of the fleet silently drifting.
 func upgradeSSGContent(targetVersion string) error {
+	return upgradeSSGContentWith(targetVersion, false)
+}
+
+func upgradeSSGContentWith(targetVersion string, force bool) error {
+	if s, _, _ := builtInBenchmark(); s != nil {
+		logger.Info("SSG content is not used on this platform; ignoring upgrade_ssg")
+		return nil
+	}
 	httpClient := client.New(cfgManager, logger)
 	complianceInteg := compliance.New(logger)
 
-	downloader := &ssgClientAdapter{c: httpClient}
+	downloader := &ssgClientAdapter{c: httpClient, force: force}
 	if err := complianceInteg.UpgradeSSGContentFromServer(downloader, targetVersion); err != nil {
 		logger.WithError(err).Warn("SSG content upgrade from the PatchMon server failed")
 		sendComplianceSetupStatus(httpClient, "failed", fmt.Sprintf("SSG content upgrade failed: %v", err))
@@ -904,6 +978,9 @@ const installRefusedMessage = "Compliance is disabled on this host; scanner inst
 // runInstallScanner installs OpenSCAP and SSG content (apt/dnf install, update SSG) and reports status via HTTP
 // Sends granular install events so the frontend can display real-time progress.
 func runInstallScanner() error {
+	if s, name, step := builtInBenchmark(); s != nil {
+		return runInstallBuiltIn(s, name, step)
+	}
 	httpClient := client.New(cfgManager, logger)
 	ctx := context.Background()
 	enabled := cfgManager.IsIntegrationEnabled("compliance")
@@ -1174,7 +1251,11 @@ func reportIntegrationStatus(ctx context.Context) {
 	httpClient := client.New(cfgManager, logger)
 
 	// Report compliance integration status if enabled
-	if cfgManager.IsIntegrationEnabled("compliance") {
+	complianceOn := cfgManager.IsIntegrationEnabled("compliance")
+	builtIn, _, _ := builtInBenchmark()
+	if complianceOn && builtIn != nil {
+		reportBuiltInIntegrationStatus(ctx, httpClient, builtIn)
+	} else if complianceOn {
 		// Create scanners to check actual availability
 		openscapScanner := compliance.NewOpenSCAPScanner(logger)
 		dockerBenchScanner := compliance.NewDockerBenchScanner(logger)
@@ -1273,21 +1354,12 @@ func reportIntegrationStatus(ctx context.Context) {
 		}
 	}
 
-	// Report docker integration status if enabled
 	if cfgManager.IsIntegrationEnabled("docker") {
-		dockerInteg := docker.New(logger)
-		if dockerInteg.IsAvailable() {
-			if err := httpClient.SendIntegrationSetupStatus(ctx, &models.IntegrationSetupStatus{
-				Integration: "docker",
-				Enabled:     true,
-				Status:      "ready",
-				Message:     "Docker monitoring ready",
-			}); err != nil {
-				logger.WithError(err).Warn("Failed to report docker status on startup")
-			} else {
-				logger.Info("Docker integration status reported")
-			}
+		if !useHelper() && docker.New(logger).IsAvailable() {
+			noteDockerAccess(dockerAccessReady, "Docker monitoring ready")
 		}
+		forceDockerAccessReport()
+		flushDockerAccess(ctx)
 	}
 }
 
@@ -1425,36 +1497,45 @@ type wsMsg struct {
 	sshProxyCols       int    // Terminal columns
 	sshProxyRows       int    // Terminal rows
 	// run_patch fields
-	patchRunID      string
-	patchType       string
-	packageNames    []string
-	dryRun          bool
-	windowsPatch    packages.WindowsPatchRequest
-	patchParseError string
-	sshProxyData    string // SSH input data
-	// RDP proxy fields
-	rdpProxySessionID string // Unique session ID for RDP proxy
-	rdpProxyHost      string // RDP target host (default localhost)
-	rdpProxyPort      int    // RDP target port (default 3389)
-	rdpProxyData      string // RDP input data (base64)
+	patchRunID         string
+	patchType          string
+	packageNames       []string
+	dryRun             bool
+	windowsPatch       packages.WindowsPatchRequest
+	macosScope         macpackages.MacOSPatchScope
+	runOptions         *runOptions
+	packageVersions    map[string]string
+	patchParseError    string
+	sshProxyData       string // SSH input data
+	rebootID           string
+	rebootDelaySeconds int
 }
 
 // Input validation patterns for WebSocket message fields
 // These prevent command injection by ensuring only safe characters are allowed
 var (
 	// Profile IDs: alphanumeric, underscores, dots, hyphens (e.g., xccdf_org.ssgproject.content_profile_level1_server)
-	validProfileIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_.\-]+$`)
+	validProfileIDPattern = privileged.ProfileIDPattern
 	// Rule IDs: same as profile IDs (e.g., xccdf_org.ssgproject.content_rule_audit_rules_...)
-	validRuleIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_.\-]+$`)
+	validRuleIDPattern = privileged.RuleIDPattern
 	// APT package names. The hyphen must stay escaped: unescaped between two
 	// characters it becomes a RANGE and admits / \ ; : and more, which apt
 	// would read as a path to a local .deb.
-	validAptPackagePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._+\-]*$`)
+	validAptPackagePattern = privileged.PackageNamePattern
 	// Docker image names: alphanumeric, slashes, colons, dots, hyphens, underscores (e.g., ubuntu:22.04, myregistry.io/app:v1)
 	validDockerImagePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.\-/:@]*$`)
 	// Docker container names: alphanumeric, underscores, hyphens (e.g., my-container, container_1)
 	validDockerContainerPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_\-]*$`)
 )
+
+// validPatchPackageName keeps the apt pattern for every platform except macOS,
+// whose Homebrew names and softwareupdate labels need a separate validator.
+func validPatchPackageName(name string) bool {
+	if runtime.GOOS == "darwin" {
+		return macpackages.ValidMacOSPackageName(name)
+	}
+	return validAptPackagePattern.MatchString(name) || privileged.ValidPackageName("apt", name)
+}
 
 // validateProfileID validates a compliance profile ID to prevent command injection
 func validateProfileID(profileID string) error {
@@ -1530,6 +1611,9 @@ var globalWsConnMu sync.RWMutex
 var globalWsWriteMu sync.Mutex
 
 var complianceScanRunning atomic.Bool
+
+// requestedScans counts the scans the server asked for, from their arrival until their results are uploaded or given up.
+var requestedScans atomic.Int32
 var complianceScanCancel context.CancelFunc
 
 type queuedComplianceScan struct{ cancel context.CancelFunc }
@@ -1623,13 +1707,11 @@ func (cs *complianceScheduler) loop() {
 	}
 }
 
-const (
-	wsPingPeriod = 30 * time.Second
-	wsWriteWait  = 5 * time.Second
-)
+const wsWriteWait = 5 * time.Second
 
 // Overridable so tests can exercise the timeout paths without real waits.
 var (
+	wsPingPeriod       = 30 * time.Second
 	wsHandshakeTimeout = 45 * time.Second
 	wsPongWait         = 90 * time.Second
 	wsDispatchWait     = 5 * time.Second
@@ -1662,6 +1744,15 @@ func newWSDialer(skipSSLVerify bool) *websocket.Dialer {
 type wsControlWriter interface {
 	WriteControl(messageType int, data []byte, deadline time.Time) error
 	Close() error
+}
+
+// startupPing carries the boot time, so that a reboot is confirmed without waiting for the first report, which can hang on a
+// slow package mirror. Without one it is nil, the empty heartbeat.
+func startupPing(bootTime *time.Time) *models.PingRequest {
+	if bootTime == nil {
+		return nil
+	}
+	return &models.PingRequest{Metrics: models.PingMetrics{BootTime: bootTime}}
 }
 
 // runWSPingLoop proves liveness to the server and, via the pong it elicits,
@@ -1749,32 +1840,33 @@ func applyAptDisableRetries(v *bool) {
 // on an attempted read, so an unbounded send disables the connection watchdog
 // for as long as the service loop is busy. The service loop runs check-ins and
 // reports inline, and proxy input frames fill the buffer in milliseconds.
-func dispatchWSMessage(out chan<- wsMsg, m wsMsg) {
+func dispatchWSMessage(out chan<- wsMsg, m wsMsg) bool {
 	timer := time.NewTimer(wsDispatchWait)
 	defer timer.Stop()
 	select {
 	case out <- m:
+		return true
 	case <-timer.C:
 		logger.WithField("type", logutil.Sanitize(m.kind)).Warn("Service loop busy; dropping WebSocket message")
+		return false
 	}
 }
 
 func wsLoop(out chan<- wsMsg) {
-	backoff := time.Second
+	backoff := wsBackoffBase
 	for {
-		// connectOnce resets backoff to 1s on successful dial so a long-lived
-		// agent that drops its WS (e.g. Windows bouncing TermService/firewall
-		// when RDP settings change) reconnects fast instead of waiting out the
-		// escalated backoff from its prior drops.
+		// connectOnce resets backoff to 1s on a successful dial so a long-lived
+		// agent reconnects fast instead of waiting out the escalated backoff.
+		prev, dialled := backoff, time.Now()
 		connected, err := connectOnce(out, &backoff)
 		if err != nil {
 			logger.WithError(err).Warn("ws disconnected; retrying")
 		}
-		sleepFor := backoff
-		if !connected && backoff < 30*time.Second {
-			backoff *= 2
-		}
-		time.Sleep(sleepFor)
+		statusRecordLinkDown(connected, err)
+		var ceiling time.Duration
+		ceiling, backoff = wsReconnectCeiling(prev, connected, time.Since(dialled))
+		time.Sleep(wsReconnectDelay(ceiling))
+		waitOutLicenceHold(client.LicenceHoldRemaining, time.Sleep)
 	}
 }
 
@@ -1807,6 +1899,24 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 	header := http.Header{}
 	header.Set("X-API-ID", apiID)
 	header.Set("X-API-KEY", apiKey)
+	caps := []string{capabilityPatchRunOptions, capabilityPinnedVersions, capabilitySSHProxyOwnAddress, capabilityGuestProof}
+	if runtime.GOOS == "darwin" {
+		caps = append(caps, capabilityMacOSConfirmedUpdates)
+	}
+	vulnAnnounced := vulnscan.Capable()
+	if vulnAnnounced {
+		caps = append(caps, "vuln-inventory")
+	}
+	if isHypervisorNode() {
+		caps = append(caps, capabilityGuestInventory, capabilityGuestJobs)
+	}
+	header.Set("X-Agent-Capabilities", strings.Join(caps, ","))
+
+	requestedScan := "none"
+	if requestedScans.Load() > 0 {
+		requestedScan = "running"
+	}
+	header.Set("X-Agent-Compliance-Scan", requestedScan)
 
 	skipSSLVerify := cfgManager.GetConfig().SkipSSLVerify || client.IsSkipSSLVerifyEnvSet()
 	if skipSSLVerify {
@@ -1814,9 +1924,9 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 	}
 	dialer := newWSDialer(skipSSLVerify)
 
-	conn, _, err := dialer.Dial(wsURL, header)
+	conn, resp, err := dialer.Dial(wsURL, header)
 	if err != nil {
-		return false, err
+		return false, wsDialError(resp, err)
 	}
 	// Reset reconnect backoff now that the session is live. Without this, a
 	// long-lived agent that has escalated backoff from earlier drops would wait
@@ -1829,12 +1939,18 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 	done := make(chan struct{})
 	defer func() {
 		close(done) // Signal all goroutines to stop
-		if err := conn.Close(); err != nil {
+		if err := conn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
 			logger.WithError(err).Warn("Failed to close WebSocket connection")
 		}
 	}()
 
 	go runWSPingLoop(conn, wsPingPeriod, done)
+	go reportLeftRuns(done)
+	if vulnscan.Supported() {
+		go vulnScanner().WatchCapability(vulnAnnounced, time.Minute, vulnscan.Capable, func() {
+			closeWhenIdle(func() { _ = conn.Close() }, done)
+		}, done)
+	}
 
 	configureWSDeadlines(conn)
 
@@ -1842,16 +1958,18 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 	conn.SetReadLimit(64 * 1024)
 
 	logger.WithField("url", logutil.Sanitize(wsURL)).Info("WebSocket connected")
+	requestGuestInventory()
 
 	// Store connection globally for SSH proxy handlers
 	globalWsConnMu.Lock()
 	globalWsConn = conn
 	globalWsConnMu.Unlock()
+	statusSetConnected(true)
 	defer func() {
 		globalWsConnMu.Lock()
 		globalWsConn = nil
 		globalWsConnMu.Unlock()
-		closeRDPProxySessionsForConn(conn)
+		statusSetConnected(false)
 	}()
 
 	// Create a goroutine to send compliance scan progress updates through WebSocket
@@ -1935,14 +2053,20 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 			Rows       int    `json:"rows"`        // Terminal rows
 			Data       string `json:"data"`        // SSH input data
 			// run_patch fields
-			PatchRunID     string                        `json:"patch_run_id"`
-			PatchType      string                        `json:"patch_type"`
-			PackageName    string                        `json:"package_name"`
-			PackageNames   []string                      `json:"package_names"`
-			DryRun         bool                          `json:"dry_run"`
-			Targets        []packages.WindowsPatchTarget `json:"targets"`
-			IncludeUpdates *bool                         `json:"include_updates"`
-			IncludeApps    *bool                         `json:"include_apps"`
+			PatchRunID      string                           `json:"patch_run_id"`
+			PatchType       string                           `json:"patch_type"`
+			PackageName     string                           `json:"package_name"`
+			PackageNames    []string                         `json:"package_names"`
+			DryRun          bool                             `json:"dry_run"`
+			Targets         []packages.WindowsPatchTarget    `json:"targets"`
+			IncludeUpdates  *bool                            `json:"include_updates"`
+			MacOSScope      *macpackages.MacOSPatchScopeJSON `json:"macos_scope"`
+			RunOptions      *runOptions                      `json:"run_options"`
+			PackageVersions map[string]string                `json:"package_versions"`
+			IncludeApps     *bool                            `json:"include_apps"`
+			RebootID        string                           `json:"reboot_id"`
+			DelaySeconds    int                              `json:"delay_seconds"`
+			Reason          string                           `json:"reason"`
 		}
 		if err := json.Unmarshal(data, &payload); err != nil {
 			logger.WithError(err).WithField("message_bytes", len(data)).Warn("Failed to parse WebSocket message")
@@ -1965,6 +2089,9 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 		case "docker_inventory_refresh":
 			logger.Info("docker_inventory_refresh received")
 			dispatchWSMessage(out, wsMsg{kind: "docker_inventory_refresh"})
+		case "vuln_scan":
+			logger.Info("vuln_scan received")
+			dispatchWSMessage(out, wsMsg{kind: "vuln_scan"})
 		case "docker_image_check":
 			logger.Info("docker_image_check received")
 			dispatchWSMessage(out, wsMsg{kind: "docker_image_check"})
@@ -2011,7 +2138,7 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 			var packageNames []string
 			if len(payload.PackageNames) > 0 {
 				for _, n := range payload.PackageNames {
-					if validAptPackagePattern.MatchString(n) {
+					if validPatchPackageName(n) {
 						packageNames = append(packageNames, n)
 					} else {
 						logger.WithError(fmt.Errorf("invalid package name")).WithField("package_name", logutil.Sanitize(n)).Warn("Invalid package name in run_patch package_names")
@@ -2022,7 +2149,7 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 					continue
 				}
 			} else if payload.PackageName != "" {
-				if validAptPackagePattern.MatchString(payload.PackageName) {
+				if validPatchPackageName(payload.PackageName) {
 					packageNames = []string{payload.PackageName}
 				} else {
 					logger.WithError(fmt.Errorf("invalid package name")).WithField("package_name", logutil.Sanitize(payload.PackageName)).Warn("Invalid package_name in run_patch")
@@ -2039,11 +2166,14 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 				"dry_run":       payload.DryRun,
 			})).Info("run_patch received")
 			dispatchWSMessage(out, wsMsg{
-				kind:         "run_patch",
-				patchRunID:   payload.PatchRunID,
-				patchType:    patchType,
-				packageNames: packageNames,
-				dryRun:       payload.DryRun,
+				kind:            "run_patch",
+				patchRunID:      payload.PatchRunID,
+				patchType:       patchType,
+				packageNames:    packageNames,
+				dryRun:          payload.DryRun,
+				macosScope:      payload.MacOSScope.Scope(),
+				runOptions:      payload.RunOptions,
+				packageVersions: payload.PackageVersions,
 			})
 		case "compliance_scan":
 			// Validate profile ID to prevent command injection
@@ -2060,7 +2190,8 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 				"profile_id":         payload.ProfileID,
 				"enable_remediation": payload.EnableRemediation,
 			})).Info("compliance_scan received")
-			dispatchWSMessage(out, wsMsg{
+			requestedScans.Add(1)
+			if !dispatchWSMessage(out, wsMsg{
 				kind:                 "compliance_scan",
 				profileType:          profileType,
 				profileID:            payload.ProfileID,
@@ -2068,10 +2199,35 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 				fetchRemoteResources: payload.FetchRemoteResources,
 				openscapEnabled:      payload.OpenSCAPEnabled,
 				dockerBenchEnabled:   payload.DockerBenchEnabled,
-			})
+			}) {
+				requestedScans.Add(-1)
+			}
 		case "compliance_scan_cancel":
 			logger.Info("compliance_scan_cancel received")
 			dispatchWSMessage(out, wsMsg{kind: "compliance_scan_cancel"})
+		case "reboot_host":
+			if !rebootIDPattern.MatchString(payload.RebootID) {
+				logger.Warn("reboot_host missing or invalid reboot_id")
+				continue
+			}
+			logger.WithFields(logutil.SanitizeMap(map[string]interface{}{
+				"reboot_id": payload.RebootID,
+				"reason":    payload.Reason,
+			})).Info("reboot_host received")
+			dispatchWSMessage(out, wsMsg{kind: "reboot_host", rebootID: payload.RebootID, rebootDelaySeconds: payload.DelaySeconds})
+		case "guest_job":
+			if isHypervisorNode() {
+				guestJobs().handle(data)
+			}
+		case "guest_proof":
+			handleGuestProof(data)
+		case "reboot_cancel":
+			if !rebootIDPattern.MatchString(payload.RebootID) {
+				logger.Warn("reboot_cancel missing or invalid reboot_id")
+				continue
+			}
+			logger.WithField("reboot_id", logutil.Sanitize(payload.RebootID)).Info("reboot_cancel received")
+			dispatchWSMessage(out, wsMsg{kind: "reboot_cancel", rebootID: payload.RebootID})
 		case "patch_run_stop":
 			if payload.PatchRunID == "" {
 				logger.Warn("patch_run_stop missing patch_run_id")
@@ -2218,76 +2374,6 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 				kind:              "ssh_proxy_disconnect",
 				sshProxySessionID: payload.SessionID,
 			})
-		case "rdp_proxy":
-			if !cfgManager.IsIntegrationEnabled("rdp-proxy-enabled") {
-				logger.Warn("RDP proxy requested but not enabled in config.yml")
-				globalWsConnMu.RLock()
-				wsConn := globalWsConn
-				globalWsConnMu.RUnlock()
-				if wsConn != nil {
-					// Resolve the config path per-OS so Windows hosts see
-					// C:\ProgramData\PatchMon\config.yml, not the Linux path.
-					errorMsg := "RDP proxy is not enabled.\n\n" +
-						"To enable RDP proxy, edit the file " + cfgManager.GetConfigFile() + " and add:\n\n" +
-						"integrations:\n" +
-						"    rdp-proxy-enabled: true\n\n" +
-						"Note: This cannot be pushed from the server and requires manual configuration for security."
-					sendRDPProxyError(wsConn, payload.SessionID, errorMsg)
-				}
-				continue
-			}
-			if payload.SessionID == "" {
-				logger.Warn("rdp_proxy request missing session_id")
-				continue
-			}
-			rdpHost := payload.Host
-			if rdpHost == "" {
-				rdpHost = "localhost"
-			}
-			if err := validateSSHProxyHost(rdpHost); err != nil {
-				logger.WithError(err).WithField("host", logutil.Sanitize(payload.Host)).Warn("Invalid RDP proxy host")
-				globalWsConnMu.RLock()
-				wsConn := globalWsConn
-				globalWsConnMu.RUnlock()
-				if wsConn != nil {
-					sendRDPProxyError(wsConn, payload.SessionID, fmt.Sprintf("Invalid host: %v", err))
-				}
-				continue
-			}
-			port := payload.Port
-			if port < 1 || port > 65535 {
-				port = 3389
-			}
-			logger.WithFields(logutil.SanitizeMap(map[string]interface{}{
-				"session_id": payload.SessionID,
-				"host":       rdpHost,
-				"port":       port,
-			})).Info("rdp_proxy received")
-			dispatchWSMessage(out, wsMsg{
-				kind:              "rdp_proxy",
-				rdpProxySessionID: payload.SessionID,
-				rdpProxyHost:      rdpHost,
-				rdpProxyPort:      port,
-			})
-		case "rdp_proxy_input":
-			if payload.SessionID == "" {
-				logger.Warn("rdp_proxy_input missing session_id")
-				continue
-			}
-			dispatchWSMessage(out, wsMsg{
-				kind:              "rdp_proxy_input",
-				rdpProxySessionID: payload.SessionID,
-				rdpProxyData:      payload.Data,
-			})
-		case "rdp_proxy_disconnect":
-			if payload.SessionID == "" {
-				logger.Warn("rdp_proxy_disconnect missing session_id")
-				continue
-			}
-			dispatchWSMessage(out, wsMsg{
-				kind:              "rdp_proxy_disconnect",
-				rdpProxySessionID: payload.SessionID,
-			})
 		default:
 			if payload.Type != "" && payload.Type != "connected" {
 				logger.WithField("type", logutil.Sanitize(payload.Type)).Warn("Unknown WebSocket message type")
@@ -2410,147 +2496,36 @@ func formatCmd(name string, args ...string) string {
 	return "$ " + strings.Join(parts, " ") + "\n"
 }
 
-// streamSink accumulates stdout+stderr bytes from streaming patch-run commands,
-// appends them to a fullOutput builder, and periodically POSTs stage="progress"
-// chunks to the server so the UI can render live output.
-//
-// Flushes happen on: (a) buffer reaching 1 KiB, (b) 250ms since last flush,
-// (c) explicit Flush() call (e.g. at command boundaries).
-type streamSink struct {
-	client     *client.Client
-	patchRunID string
-
-	mu         sync.Mutex
-	full       *strings.Builder
-	pending    strings.Builder
-	lastFlush  time.Time
-	flushEvery time.Duration
-	flushBytes int
-}
-
-func newStreamSink(httpClient *client.Client, patchRunID string, full *strings.Builder) *streamSink {
-	return &streamSink{
-		client:     httpClient,
-		patchRunID: patchRunID,
-		full:       full,
-		lastFlush:  time.Now(),
-		flushEvery: 250 * time.Millisecond,
-		flushBytes: 1024,
-	}
-}
-
-// Write records bytes into both the fullOutput builder and the pending flush
-// buffer. It triggers a flush when thresholds are reached.
-func (s *streamSink) Write(p []byte) (int, error) {
-	s.mu.Lock()
-	s.full.Write(p)
-	s.pending.Write(p)
-	shouldFlush := s.pending.Len() >= s.flushBytes || time.Since(s.lastFlush) >= s.flushEvery
-	s.mu.Unlock()
-	if shouldFlush {
-		s.Flush()
-	}
-	return len(p), nil
-}
-
-// WriteString is a convenience wrapper for appending a string.
-func (s *streamSink) WriteString(str string) {
-	_, _ = s.Write([]byte(str))
-}
-
-// Flush sends any buffered bytes to the server as a stage="progress" chunk.
-// Uses a background context so a cancelled parent ctx does not prevent the
-// final chunk from being sent.
-func (s *streamSink) Flush() {
-	s.mu.Lock()
-	if s.pending.Len() == 0 {
-		s.lastFlush = time.Now()
-		s.mu.Unlock()
-		return
-	}
-	chunk := s.pending.String()
-	s.pending.Reset()
-	s.lastFlush = time.Now()
-	s.mu.Unlock()
-
-	// A sink with no client only accumulates.
-	if s.client == nil {
-		return
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if err := s.client.SendPatchOutput(ctx, s.patchRunID, "progress", chunk, ""); err != nil {
-		logger.WithError(err).WithField("patch_run_id", logutil.Sanitize(s.patchRunID)).Debug("Failed to send patch progress chunk")
-	}
-}
-
-// patchStepWaitDelay is how long a step allows for the process to exit and then
-// for its pipes to close. A flush in flight can still outlast it. Set by tests.
+// patchStepWaitDelay is how long an ended step waits for its pipes to close. Set by tests.
 var patchStepWaitDelay = 30 * time.Second
 
 // runStreamingPatchStep executes a command, streaming its stdout+stderr into
-// the provided sink. On context cancellation it sends SIGINT and allows
-// WaitDelay for the process to clean up (rollbacks etc.) before forcing a kill.
+// the provided sink. On context cancellation it sends SIGINT and waits until
+// the package manager has finished what it had begun.
 //
 // It also returns the step's own output, stdout then stderr, each kept whole
 // rather than interleaved chronologically. The sink mixes both pipes at
 // arbitrary byte boundaries, which is fine for a terminal view but splices
 // lines together, so anything parsing the result must read this copy.
-func runStreamingPatchStep(ctx context.Context, sink *streamSink, env []string, name string, args ...string) (string, error) {
+func runStreamingPatchStep(ctx context.Context, sink patchSink, env []string, name string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Env = env
-	cmd.Cancel = func() error {
-		if cmd.Process == nil {
-			return nil
-		}
-		// SIGINT on Unix. Windows rejects any signal but Kill, so there the
-		// process dies when WaitDelay elapses instead.
-		return cmd.Process.Signal(os.Interrupt)
-	}
-	cmd.WaitDelay = patchStepWaitDelay
-
-	// exec must own the pipes: WaitDelay cannot close one returned by StdoutPipe.
-	outStream := &stepStream{sink: sink}
-	errStream := &stepStream{sink: sink}
-	cmd.Stdout = outStream
-	cmd.Stderr = errStream
-	if err := cmd.Start(); err != nil {
-		return "", fmt.Errorf("start: %w", err)
-	}
-
-	waitErr := cmd.Wait()
-	// The command exited cleanly and only its pipes outlived it, so this is not a
-	// step failure. The tail of the output is lost though, and a caller may be
-	// parsing it, so say so where an operator will see it. The notice goes to the
-	// sink rather than the returned copy, which is what gets parsed.
-	if errors.Is(waitErr, exec.ErrWaitDelay) {
-		sink.WriteString("\n[patchmon] gave up reading output: a child process is still holding it open\n")
-		waitErr = nil
-	}
-	sink.Flush()
-	return outStream.captured() + "\n" + errStream.captured(), waitErr
+	return runStreamingPatchCmd(sink, cmd)
 }
 
-// stepStream tees one of a command's output streams into the shared sink and
-// into a buffer of its own. exec gives each stream its own goroutine, so a
-// buffer has one writer and its lines stay whole even though the sink
-// interleaves the two streams.
-type stepStream struct {
-	sink *streamSink
-	buf  strings.Builder
+// runStreamingPatchCmd is runStreamingPatchStep for a command the caller has
+// already built with exec.CommandContext, environment and credentials set.
+func runStreamingPatchCmd(sink patchSink, cmd *exec.Cmd) (string, error) {
+	stdout, stderr, err := runStreamingPatchCmdStreams(sink, cmd)
+	return stdout + "\n" + stderr, err
 }
 
-func (s *stepStream) Write(p []byte) (int, error) {
-	_, _ = s.sink.Write(p)
-	s.buf.Write(p)
-	return len(p), nil
-}
-
-// captured is safe to call once cmd.Wait has returned, which joins the copy
-// goroutines on every path including the WaitDelay one.
-func (s *stepStream) captured() string {
-	return s.buf.String()
+// runStreamingPatchStepStdout is runStreamingPatchStep returning only what the command wrote to stdout.
+func runStreamingPatchStepStdout(ctx context.Context, sink patchSink, env []string, name string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Env = env
+	stdout, _, err := runStreamingPatchCmdStreams(sink, cmd)
+	return stdout, err
 }
 
 // patchRunTrailer returns a short human-readable trailer the agent appends to
@@ -2581,16 +2556,24 @@ var dpkgConfOptions = []string{
 
 var aptRetriesOff = []string{"-o", "Acquire::Retries=0"}
 
-// aptUpgradeArgs builds the apt-get arguments for a full upgrade.
-func aptUpgradeArgs(dryRun, disableRetries bool) []string {
+// aptUpgradeVerb is the apt-get upgrade command, without options that depend on the run.
+func aptUpgradeVerb(full bool) []string {
+	if full {
+		return []string{"dist-upgrade"}
+	}
+	return []string{"--with-new-pkgs", "upgrade"}
+}
+
+// aptUpgradeArgs builds the apt-get arguments for upgrading every package.
+func aptUpgradeArgs(dryRun, disableRetries, full bool) []string {
 	if dryRun {
-		return []string{"-s", "--with-new-pkgs", "upgrade"}
+		return append([]string{"-s"}, aptUpgradeVerb(full)...)
 	}
 	args := slices.Clone(dpkgConfOptions)
 	if disableRetries {
 		args = append(args, aptRetriesOff...)
 	}
-	return append(args, "--with-new-pkgs", "upgrade", "-y")
+	return append(append(args, aptUpgradeVerb(full)...), "-y")
 }
 
 // ucsUpgradeArgs keeps univention-upgrade to the installed release: no App Center app updates
@@ -2610,17 +2593,20 @@ func ucsUpgradeRefusal(release string) string {
 	return ""
 }
 
-// aptOnlyUpgradeArgs builds the apt-get arguments for upgrading named packages.
-func aptOnlyUpgradeArgs(dryRun, disableRetries bool, packageNames []string) []string {
+// aptOnlyUpgradeArgs builds the apt-get arguments for upgrading named packages. Nothing may be appended to them: apt reads all that follows "--" as names.
+func aptOnlyUpgradeArgs(dryRun, disableRetries, noRemove bool, packageNames []string) []string {
 	if dryRun {
-		return append([]string{"-s", "--only-upgrade", "install"}, packageNames...)
+		return append([]string{"-s", "--only-upgrade", "install", "--"}, packageNames...)
 	}
 	args := slices.Clone(dpkgConfOptions)
 	if disableRetries {
 		args = append(args, aptRetriesOff...)
 	}
 	args = append(args, "--only-upgrade", "install", "-y")
-	return append(args, packageNames...)
+	if noRemove {
+		args = append(args, "--no-remove")
+	}
+	return append(append(args, "--"), packageNames...)
 }
 
 // pacmanSelectedPatchUnsupported must match the server's message for the same refusal.
@@ -2646,102 +2632,40 @@ func patchTypeRefusal(pkgManager, patchType string, dryRun bool) string {
 // runPatch runs package manager update and upgrade (patch_all) or install (patch_package).
 // Supports apt-get (Debian/Ubuntu), dnf, yum (RHEL-based), pkg (FreeBSD), pacman (Arch),
 // apk (Alpine) and zypper (openSUSE, SLES). When dryRun is true, simulates and sends dry_run_completed instead of completed.
-func runPatch(patchRunID, patchType string, packageNames []string, dryRun bool) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-	defer cancel()
-
-	// Register cancel fn so the server can request an interrupt via "patch_run_stop".
-	patchRunCancels.Store(patchRunID, cancel)
-	defer patchRunCancels.Delete(patchRunID)
-
+func runPatch(patchRunID, patchType string, packageNames []string, dryRun bool, opts *runOptions, versions map[string]string) error {
 	httpClient := client.New(cfgManager, logger)
 	packageMgr := packages.New(logger, packages.CacheRefreshConfig{
 		Mode:   cfgManager.GetPackageCacheRefreshMode(),
 		MaxAge: cfgManager.GetPackageCacheRefreshMaxAge(),
 	})
 	pkgManager := packageMgr.DetectPackageManager()
-	aptDisableRetries := cfgManager.GetAptDisableRetries()
-
-	if !slices.Contains([]string{"apt", "dnf", "yum", "pkg", "pacman", "apk", "zypper"}, pkgManager) {
-		errMsg := fmt.Sprintf("package manager %q not supported for patching (apt, dnf, yum, pkg, pacman, apk, zypper required)", pkgManager)
-		_ = httpClient.SendPatchOutput(ctx, patchRunID, "failed", "", errMsg)
-		return fmt.Errorf("%s", errMsg)
-	}
-	if msg := patchTypeRefusal(pkgManager, patchType, dryRun); msg != "" {
-		_ = httpClient.SendPatchOutput(ctx, patchRunID, "failed", "", msg)
-		return errors.New(msg)
+	req := newPatchRequest(pkgManager, patchType, packageNames, dryRun, cfgManager.GetAptDisableRetries())
+	opts.apply(req)
+	if err := refusedPatchRun(patchRunID, req); err != nil {
+		return err
 	}
 
-	ucsUpgrade := pkgManager == "apt" && patchType == "patch_all" && packages.IsUCS()
-	ucsRelease := ""
-	if ucsUpgrade {
-		ucsRelease = packages.UCSRelease()
-	}
+	wd := newPatchWatchdog(patchIdleLimit(time.Duration(req.AptLockWaitSeconds)*time.Second), patchMaxDuration)
+	defer wd.Stop()
+	ctx := wd.ctx
 
-	var env []string
-	var upgradeBin string
-	var freeBSDUpdateBin string
-	freeBSDPkgTargets := packageNames
-	includeFreeBSDBase := pkgManager == "pkg" && patchType == "patch_all"
-	switch pkgManager {
-	case "apt":
-		if _, err := exec.LookPath("apt-get"); err != nil {
-			_ = httpClient.SendPatchOutput(ctx, patchRunID, "failed", "", "apt-get not found: not a Debian/Ubuntu system or apt not installed")
-			return fmt.Errorf("apt-get not found: %w", err)
+	// Register cancel fn so the server can request an interrupt via "patch_run_stop".
+	patchRunCancels.Store(patchRunID, context.CancelFunc(wd.Interrupt))
+	defer patchRunCancels.Delete(patchRunID)
+	if len(versions) > 0 {
+		if why := pinRefusal(req, versions); why != "" {
+			_ = httpClient.SendPatchOutput(ctx, patchRunID, "failed", "", why)
+			return errors.New(why)
 		}
-		if ucsUpgrade {
-			if msg := ucsUpgradeRefusal(ucsRelease); msg != "" {
-				_ = httpClient.SendPatchOutput(ctx, patchRunID, "failed", "", msg)
-				return errors.New(msg)
-			}
+		req.Versions = make(map[string]string, len(req.Packages))
+		for _, n := range req.Packages {
+			req.Versions[n] = versions[n]
 		}
-		env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive")
-		upgradeBin = "apt-get"
-	case "pkg":
-		freeBSDPkgTargets, includeFreeBSDBase = splitFreeBSDPatchTargets(packageNames)
-		upgradeBin = packages.GetPkgBinaryPath()
-		env = append(os.Environ(), "ASSUME_ALWAYS_YES=YES", "PAGER=cat")
-		if includeFreeBSDBase {
-			var err error
-			freeBSDUpdateBin, err = getFreeBSDUpdateBinaryPath()
-			if err != nil {
-				_ = httpClient.SendPatchOutput(ctx, patchRunID, "failed", "", "freebsd-update not found: cannot patch FreeBSD base system")
-				return fmt.Errorf("freebsd-update not found: %w", err)
-			}
-		}
-	case "apk":
-		if _, err := exec.LookPath("apk"); err != nil {
-			_ = httpClient.SendPatchOutput(ctx, patchRunID, "failed", "", "apk not found: Alpine Linux package manager not installed")
-			return fmt.Errorf("apk not found: %w", err)
-		}
-	case "zypper":
-		if _, err := exec.LookPath("zypper"); err != nil {
-			_ = httpClient.SendPatchOutput(ctx, patchRunID, "failed", "", "zypper not found: SUSE package manager not installed")
-			return fmt.Errorf("zypper not found: %w", err)
-		}
-	case "pacman":
-		if _, err := exec.LookPath("pacman"); err != nil {
-			_ = httpClient.SendPatchOutput(ctx, patchRunID, "failed", "", "pacman not found: Arch Linux package manager not installed")
-			return fmt.Errorf("pacman not found: %w", err)
-		}
-		upgradeBin = "pacman"
-	default: // dnf, yum
-		if _, err := exec.LookPath(pkgManager); err != nil {
-			errMsg := fmt.Sprintf("%s not found: RHEL/Fedora package manager not installed", pkgManager)
-			_ = httpClient.SendPatchOutput(ctx, patchRunID, "failed", "", errMsg)
-			return fmt.Errorf("%s not found: %w", pkgManager, err)
-		}
-		upgradeBin = pkgManager
 	}
-
-	// Dry-run classification reads the package manager's own wording, so pin the
-	// message locale. Not LC_ALL: that also pins LC_CTYPE, and yum 3 on RHEL 7
-	// and Amazon Linux 2 runs on Python 2.7, which then falls back to ascii and
-	// dies on non-ASCII repo metadata.
-	if env == nil {
-		env = os.Environ()
+	if _, failMsg, err := preparePatch(req); err != nil {
+		_ = httpClient.SendPatchOutput(ctx, patchRunID, "failed", "", failMsg)
+		return err
 	}
-	env = append(env, "LC_MESSAGES=C")
 
 	if err := httpClient.SendPatchOutput(ctx, patchRunID, "started", "", ""); err != nil {
 		logger.WithError(err).Warn("Failed to send patch started to server")
@@ -2750,6 +2674,233 @@ func runPatch(patchRunID, patchType string, packageNames []string, dryRun bool) 
 	var fullOutput strings.Builder
 	fullOutput.Grow(8192)
 	sink := newStreamSink(httpClient, patchRunID, &fullOutput)
+	defer sink.Close()
+	sink.activity = wd.Touch
+	sink.heartbeatWhile(wd.Running)
+
+	before := packageWork()
+	announced := announceStop(ctx, httpClient, patchRunID, dryRun, sink)
+	_, stepErr := runPatchRequest(ctx, req, sink)
+	if helperGone(stepErr) {
+		waitForPackageWork(before, sink)
+	}
+	announced()
+	wd.Stop()
+	if stepErr != nil && stepErr.Error() == packageNamesRequired && !ownPatchRunner(pkgManager) {
+		sink.Close()
+		failCtx, failCancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer failCancel()
+		_ = httpClient.SendPatchOutput(failCtx, patchRunID, "failed", fullOutput.String(), packageNamesRequired)
+		return errors.New(packageNamesRequired)
+	}
+	if terr := wd.TimeoutErr(); terr != nil {
+		sink.WriteString("\n[patchmon] " + terr.Error() + "\n")
+		stepErr = terr
+	}
+
+	_, wasStopped := patchRunStopped.LoadAndDelete(patchRunID)
+
+	// Append a short human-readable trailer so users watching the live
+	// terminal can tell at a glance that the run has finished instead of
+	// guessing whether the last package-manager line is really the end.
+	// The trailer is streamed as a final progress chunk AND included in the
+	// authoritative shell_output blob we send with the terminal stage, so
+	// the same text is present whether the frontend is showing the live
+	// buffer or the persisted one.
+	trailer := patchRunTrailer(wasStopped, stepErr, dryRun)
+	sink.WriteString(trailer)
+	sink.Close()
+
+	var verdict *bool
+	if !wasStopped && stepErr == nil && !dryRun {
+		verdict = postPatchRebootVerdict()
+	}
+
+	// Use a background context for the final status send so a cancelled
+	// ctx (from stop) still allows the cancellation record to reach the server.
+	finalCtx, finalCancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer finalCancel()
+
+	switch {
+	case wasStopped:
+		if err := httpClient.SendPatchOutput(finalCtx, patchRunID, "cancelled", fullOutput.String(), "stopped by user"); err != nil {
+			logger.WithError(err).Warn("Failed to send patch cancelled output to server")
+		}
+	case stepErr != nil:
+		if err := httpClient.SendPatchOutput(finalCtx, patchRunID, "failed", fullOutput.String(), stepErr.Error()); err != nil {
+			logger.WithError(err).Warn("Failed to send patch failed output to server")
+		}
+		return stepErr
+	default:
+		if err := sendPatchSucceeded(finalCtx, httpClient, patchRunID, dryRun, fullOutput.String(), verdict); err != nil {
+			logger.WithError(err).Warn("Failed to send patch output to server")
+			return err
+		}
+	}
+
+	// Post-patch inventory report: runs after success AND after user-triggered
+	// stop (a cancelled run may leave packages in a partially-changed state).
+	if !dryRun && (wasStopped || stepErr == nil) {
+		logger.Info("Sending post-patch report to refresh package lists...")
+		reportDone := make(chan error, 1)
+		go func() { reportDone <- sendReport(false) }()
+		select {
+		case err := <-reportDone:
+			if err != nil {
+				warnUnlessStopping(err, "Post-patch report failed")
+			} else {
+				logger.Info("Post-patch report sent successfully")
+			}
+		case <-time.After(2 * time.Minute):
+			logger.Warn("Post-patch report timed out after 2 minutes; will retry on next scheduled report")
+		}
+	}
+
+	if wasStopped {
+		return errPatchRunStopped
+	}
+	return nil
+}
+
+// announceStop tells the server once the run is asked to end, by a user or by its own limits, because the package
+// manager may need long to finish. The returned func must be called when the run has ended.
+func announceStop(ctx context.Context, httpClient *client.Client, patchRunID string, dryRun bool, sink patchSink) (ended func()) {
+	if dryRun {
+		return func() {}
+	}
+	sent := make(chan struct{})
+	cancel := context.AfterFunc(ctx, func() {
+		defer close(sent)
+		sink.WriteString("\n[patchmon] Stopping. No further step starts. Once packages are being changed, the package manager runs to its end.\n")
+		sink.Flush()
+		sendCtx, done := context.WithTimeout(context.Background(), 30*time.Second)
+		defer done()
+		if err := httpClient.SendPatchOutput(sendCtx, patchRunID, "stopping", "", ""); err != nil {
+			logger.WithError(err).Warn("Failed to report to the server that the patch run is stopping")
+		}
+	})
+	return sync.OnceFunc(func() {
+		if !cancel() {
+			<-sent
+		}
+	})
+}
+
+// helperGone reports whether the helper ended without an answer, so that nobody waited for what it had started.
+func helperGone(err error) bool {
+	var remote *privileged.RemoteError
+	return useHelper() && err != nil && !errors.As(err, &remote)
+}
+
+type patchEnv struct {
+	env                []string
+	upgradeBin         string
+	freeBSDUpdateBin   string
+	freeBSDPkgTargets  []string
+	includeFreeBSDBase bool
+	ucsUpgrade         bool
+	ucsRelease         string
+	proxmox            *proxmox.Product
+}
+
+func preparePatch(req *privileged.Request) (patchEnv, string, error) {
+	var pe patchEnv
+	pkgManager, patchType, packageNames, dryRun := req.Manager, patchTypeOf(req), req.Packages, req.DryRun
+
+	if !slices.Contains([]string{"apt", "dnf", "yum", "pkg", "pacman", "apk", "zypper"}, pkgManager) {
+		errMsg := fmt.Sprintf("package manager %q not supported for patching (apt, dnf, yum, pkg, pacman, apk, zypper required)", pkgManager)
+		return pe, errMsg, fmt.Errorf("%s", errMsg)
+	}
+	if msg := patchTypeRefusal(pkgManager, patchType, dryRun); msg != "" {
+		return pe, msg, errors.New(msg)
+	}
+	for _, n := range packageNames {
+		if !privileged.ValidPackageName(pkgManager, n) {
+			msg := fmt.Sprintf("package name %q is not valid for %s", n, pkgManager)
+			return pe, msg, errors.New(msg)
+		}
+	}
+
+	pe.ucsUpgrade = pkgManager == "apt" && patchType == "patch_all" && packages.IsUCS()
+	if pe.ucsUpgrade {
+		pe.ucsRelease = packages.UCSRelease()
+	}
+
+	pe.freeBSDPkgTargets = packageNames
+	pe.includeFreeBSDBase = pkgManager == "pkg" && patchType == "patch_all"
+	switch pkgManager {
+	case "apt":
+		if _, err := exec.LookPath("apt-get"); err != nil {
+			return pe, "apt-get not found: not a Debian/Ubuntu system or apt not installed", fmt.Errorf("apt-get not found: %w", err)
+		}
+		if pe.ucsUpgrade {
+			if msg := ucsUpgradeRefusal(pe.ucsRelease); msg != "" {
+				return pe, msg, errors.New(msg)
+			}
+		}
+		if _, err := exec.LookPath("dpkg-query"); err != nil {
+			msg := "dpkg-query not found, so PatchMon cannot tell whether this is a Proxmox host. Nothing was changed"
+			return pe, msg, errors.New(msg)
+		}
+		p, ok, err := proxmox.Detect()
+		if err != nil {
+			msg := "could not tell whether this is a Proxmox host, so nothing was changed: " + err.Error()
+			return pe, msg, errors.New(msg)
+		}
+		if ok && !packages.IsUCS() {
+			pe.proxmox = &p
+		}
+		pe.env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive")
+		pe.upgradeBin = "apt-get"
+	case "pkg":
+		pe.freeBSDPkgTargets, pe.includeFreeBSDBase = splitFreeBSDPatchTargets(packageNames)
+		pe.upgradeBin = packages.GetPkgBinaryPath()
+		pe.env = append(os.Environ(), "ASSUME_ALWAYS_YES=YES", "PAGER=cat")
+		if pe.includeFreeBSDBase {
+			var err error
+			pe.freeBSDUpdateBin, err = getFreeBSDUpdateBinaryPath()
+			if err != nil {
+				return pe, "freebsd-update not found: cannot patch FreeBSD base system", fmt.Errorf("freebsd-update not found: %w", err)
+			}
+		}
+	case "apk":
+		if _, err := exec.LookPath("apk"); err != nil {
+			return pe, "apk not found: Alpine Linux package manager not installed", fmt.Errorf("apk not found: %w", err)
+		}
+	case "zypper":
+		if _, err := exec.LookPath("zypper"); err != nil {
+			return pe, "zypper not found: SUSE package manager not installed", fmt.Errorf("zypper not found: %w", err)
+		}
+	case "pacman":
+		if _, err := exec.LookPath("pacman"); err != nil {
+			return pe, "pacman not found: Arch Linux package manager not installed", fmt.Errorf("pacman not found: %w", err)
+		}
+		pe.upgradeBin = "pacman"
+	default: // dnf, yum
+		if _, err := exec.LookPath(pkgManager); err != nil {
+			errMsg := fmt.Sprintf("%s not found: RHEL/Fedora package manager not installed", pkgManager)
+			return pe, errMsg, fmt.Errorf("%s not found: %w", pkgManager, err)
+		}
+		pe.upgradeBin = pkgManager
+	}
+
+	// Dry-run classification reads the package manager's own wording, so pin the
+	// message locale. Not LC_ALL: that also pins LC_CTYPE, and yum 3 on RHEL 7
+	// and Amazon Linux 2 runs on Python 2.7, which then falls back to ascii and
+	// dies on non-ASCII repo metadata.
+	if pe.env == nil {
+		pe.env = os.Environ()
+	}
+	pe.env = append(pe.env, "LC_MESSAGES=C")
+	return pe, "", nil
+}
+
+func runPatchSteps(ctx context.Context, req *privileged.Request, grant privileged.Grant, sink patchSink) error {
+	pe, _, err := preparePatch(req)
+	if err != nil {
+		return err
+	}
+	pkgManager, patchType, packageNames, dryRun, aptDisableRetries := req.Manager, patchTypeOf(req), req.Packages, req.DryRun, req.AptDisableRetries
 
 	// runStep streams a single package-manager command's output and returns
 	// (terminalError, shouldAbort). If isDryRunStep is true, exit-1 from tools
@@ -2760,7 +2911,7 @@ func runPatch(patchRunID, patchType string, packageNames []string, dryRun bool) 
 	runStep := func(isDryRunStep bool, errTag, errFmt, name string, args ...string) (error, bool) {
 		sink.WriteString(formatCmd(name, args...))
 		sink.Flush()
-		stepOutput, err := runStreamingPatchStep(ctx, sink, env, name, args...)
+		stepOutput, err := runStreamingPatchStep(ctx, sink, pe.env, name, args...)
 		lastStepOutput = stepOutput
 		if err == nil {
 			return nil, false
@@ -2779,12 +2930,24 @@ func runPatch(patchRunID, patchType string, packageNames []string, dryRun bool) 
 
 	var stepErr error
 
-	if includeFreeBSDBase {
-		if err, abort := runStep(false, "freebsd-update fetch", "freebsd-update fetch failed: %w", freeBSDUpdateBin, "fetch", "--not-running-from-cron"); abort {
+	applyCleanupVerdict(req, grant, false, sink)
+	var lockArgs []string
+	if pkgManager == "apt" && req.AptLockWaitSeconds > 0 {
+		var note string
+		lockArgs, note = aptLockArgs(req.AptLockWaitSeconds, installedAptVersion(ctx))
+		if note != "" {
+			sink.WriteString(runOptionsNote(note))
+		}
+	}
+	apt := func(args ...string) []string { return append(append([]string{}, lockArgs...), args...) }
+	guard := aptGuard{sink: sink, env: pe.env, proxmox: pe.proxmox}
+
+	if pe.includeFreeBSDBase {
+		if err, abort := runStep(false, "freebsd-update fetch", "freebsd-update fetch failed: %w", pe.freeBSDUpdateBin, "fetch", "--not-running-from-cron"); abort {
 			stepErr = err
 		}
 		if stepErr == nil && !dryRun && freeBSDUpdateOutputHasPendingUpdates(lastStepOutput) {
-			if err, abort := runStep(false, "freebsd-update install", "freebsd-update install failed: %w", freeBSDUpdateBin, "install"); abort {
+			if err, abort := runStep(false, "freebsd-update install", "freebsd-update install failed: %w", pe.freeBSDUpdateBin, "install"); abort {
 				stepErr = err
 			}
 		}
@@ -2793,21 +2956,25 @@ func runPatch(patchRunID, patchType string, packageNames []string, dryRun bool) 
 	ownRunner := pkgManager == "apk" || pkgManager == "zypper"
 	switch pkgManager {
 	case "apk":
-		stepErr = runPatchAPK(ctx, sink, env, patchType, packageNames, dryRun)
+		stepErr = runPatchAPK(ctx, sink, pe.env, patchType, packageNames, dryRun)
 	case "zypper":
-		stepErr = runPatchZypper(ctx, sink, env, patchType, packageNames, dryRun)
+		stepErr = runPatchZypper(ctx, sink, pe.env, patchType, packageNames, dryRun)
 	}
 
-	needsPkgTransaction := !ownRunner && (pkgManager != "pkg" || patchType == "patch_all" || len(freeBSDPkgTargets) > 0)
+	needsPkgTransaction := !ownRunner && (pkgManager != "pkg" || patchType == "patch_all" || len(pe.freeBSDPkgTargets) > 0)
 	if stepErr == nil && needsPkgTransaction {
 		// Update package cache
 		switch pkgManager {
 		case "apt":
-			if err, abort := runStep(false, "apt-get update", "apt-get update failed: %w", "apt-get", "update", "-qq"); abort {
+			if err, abort := runStep(false, "apt-get update", "apt-get update failed: %w", "apt-get", apt("update", "-qq")...); abort {
 				stepErr = err
+				if proxmoxEnterpriseRefusal(lastStepOutput) {
+					sink.WriteString("[patchmon] " + proxmoxEnterpriseRefused + ".\n")
+					stepErr = errors.New(proxmoxEnterpriseRefused)
+				}
 			}
 		case "pkg":
-			if err, abort := runStep(false, "pkg update", "pkg update failed: %w", upgradeBin, "update"); abort {
+			if err, abort := runStep(false, "pkg update", "pkg update failed: %w", pe.upgradeBin, "update"); abort {
 				stepErr = err
 			}
 		case "pacman":
@@ -2816,9 +2983,16 @@ func runPatch(patchRunID, patchType string, packageNames []string, dryRun bool) 
 			// -y/--assumeyes accepts new GPG key imports non-interactively.
 			// Without it, dnf prompts "Is this ok [y/N]:" for keys like the
 			// PostgreSQL pgdg repo and the patch run hangs/fails.
-			if err, abort := runStep(false, upgradeBin+" makecache", upgradeBin+" makecache failed: %w", upgradeBin, "makecache", "-q", "-y"); abort {
+			if err, abort := runStep(false, pe.upgradeBin+" makecache", pe.upgradeBin+" makecache failed: %w", pe.upgradeBin, "makecache", "-q", "-y"); abort {
 				stepErr = err
 			}
+		}
+	}
+
+	if stepErr == nil && pkgManager == "apt" {
+		var hook []string
+		if hook, stepErr = guard.hookArgs(); stepErr == nil {
+			lockArgs = append(lockArgs, hook...)
 		}
 	}
 
@@ -2826,12 +3000,19 @@ func runPatch(patchRunID, patchType string, packageNames []string, dryRun bool) 
 		if patchType == "patch_all" {
 			switch pkgManager {
 			case "apt":
-				if ucsUpgrade {
+				if pe.ucsUpgrade {
 					if dryRun {
 						if err, abort := runStep(false, "apt-get -s dist-upgrade", "apt-get -s dist-upgrade failed: %w", "apt-get", "-s", "dist-upgrade"); abort {
 							stepErr = err
+						} else {
+							stepErr = guard.checkDryRun(ctx, lastStepOutput, "dist-upgrade")
 						}
-					} else if err, abort := runStep(false, "univention-upgrade", "univention-upgrade failed: %w", "univention-upgrade", ucsUpgradeArgs(ucsRelease)...); abort {
+						break
+					}
+					if _, stepErr = guard.check(ctx, "dist-upgrade"); stepErr != nil {
+						break
+					}
+					if err, abort := runStep(false, "univention-upgrade", "univention-upgrade failed: %w", "univention-upgrade", ucsUpgradeArgs(pe.ucsRelease)...); abort {
 						stepErr = err
 					}
 					break
@@ -2844,22 +3025,39 @@ func runPatch(patchRunID, patchType string, packageNames []string, dryRun bool) 
 				// this flag PatchMon reports the meta-packages as outdated,
 				// applies the patch, installs nothing, and reports them as
 				// outdated again forever.
+				full := pe.proxmox != nil
+				verb := "upgrade"
+				if full {
+					verb = "dist-upgrade"
+					sink.WriteString("[patchmon] " + pe.proxmox.UpgradeMethod() + ".\n")
+				}
 				if dryRun {
-					if err, abort := runStep(false, "apt-get -s upgrade", "apt-get -s upgrade failed: %w", "apt-get", aptUpgradeArgs(true, aptDisableRetries)...); abort {
+					if err, abort := runStep(false, "apt-get -s "+verb, "apt-get -s "+verb+" failed: %w", "apt-get", aptUpgradeArgs(true, aptDisableRetries, full)...); abort {
 						stepErr = err
+					} else {
+						stepErr = guard.checkDryRun(ctx, lastStepOutput, aptUpgradeVerb(full)...)
 					}
-				} else {
-					if err, abort := runStep(false, "apt-get upgrade", "apt-get upgrade failed: %w", "apt-get", aptUpgradeArgs(false, aptDisableRetries)...); abort {
-						stepErr = err
-					}
+					break
+				}
+				removals, err := guard.check(ctx, aptUpgradeVerb(full)...)
+				if err != nil {
+					stepErr = err
+					break
+				}
+				args := apt(aptUpgradeArgs(false, aptDisableRetries, full)...)
+				if full && len(removals) == 0 {
+					args = append(args, "--no-remove")
+				}
+				if err, abort := runStep(false, "apt-get "+verb, "apt-get "+verb+" failed: %w", "apt-get", args...); abort {
+					stepErr = aptStepError(err, lastStepOutput)
 				}
 			case "pkg":
 				if dryRun {
-					if err, abort := runStep(true, "pkg upgrade -n", "pkg upgrade -n failed: %w", upgradeBin, "upgrade", "-n"); abort {
+					if err, abort := runStep(true, "pkg upgrade -n", "pkg upgrade -n failed: %w", pe.upgradeBin, "upgrade", "-n"); abort {
 						stepErr = err
 					}
 				} else {
-					if err, abort := runStep(false, "pkg upgrade", "pkg upgrade failed: %w", upgradeBin, "upgrade", "-y"); abort {
+					if err, abort := runStep(false, "pkg upgrade", "pkg upgrade failed: %w", pe.upgradeBin, "upgrade", "-y"); abort {
 						stepErr = err
 					}
 				}
@@ -2868,45 +3066,75 @@ func runPatch(patchRunID, patchType string, packageNames []string, dryRun bool) 
 					stepErr = err
 				}
 			default: // dnf, yum
+				skip := dnfPatchAllSkip(dnfSkipIO{
+					bin:      pe.upgradeBin,
+					security: grant.SecurityOnly,
+					dnf5:     pe.upgradeBin == "dnf" && dnfIsDNF5(),
+					locks:    dnfLocalLocks,
+					show:     func(args ...string) { sink.WriteString(formatCmd(pe.upgradeBin, args...)) },
+					plan: func(args ...string) (string, error) {
+						cmd := exec.CommandContext(ctx, pe.upgradeBin, args...)
+						cmd.Env = pe.env
+						cmd.WaitDelay = patchStepWaitDelay
+						out, err := cmd.CombinedOutput()
+						if ctx.Err() != nil {
+							return string(out), ctx.Err()
+						}
+						return string(out), err
+					},
+					note: func(msg string) { sink.WriteString("[patchmon] " + msg + "\n") },
+				})
 				if dryRun {
-					if err, abort := runStep(true, upgradeBin+" upgrade --assumeno", upgradeBin+" upgrade --assumeno failed: %w", upgradeBin, "upgrade", "--assumeno"); abort {
+					if err, abort := runStep(true, pe.upgradeBin+" upgrade --assumeno", pe.upgradeBin+" upgrade --assumeno failed: %w", pe.upgradeBin, dnfUpgradeArgs(true, grant.SecurityOnly, skip, nil)...); abort {
 						stepErr = err
 					}
 				} else {
-					if err, abort := runStep(false, upgradeBin+" upgrade", upgradeBin+" upgrade failed: %w", upgradeBin, "upgrade", "-y"); abort {
+					if err, abort := runStep(false, pe.upgradeBin+" upgrade", pe.upgradeBin+" upgrade failed: %w", pe.upgradeBin, dnfUpgradeArgs(false, grant.SecurityOnly, skip, nil)...); abort {
 						stepErr = err
 					}
+				}
+				if stepErr == nil && skip != "" {
+					noteDNFSkipped(sink, lastStepOutput, dryRun)
 				}
 			}
 		} else {
 			if len(packageNames) == 0 {
 				sink.Flush()
-				_ = httpClient.SendPatchOutput(ctx, patchRunID, "failed", fullOutput.String(), "package_names required for patch_package")
-				return fmt.Errorf("package_names required for patch_package")
+				return errors.New(packageNamesRequired)
 			}
 			switch pkgManager {
 			case "apt":
+				if pe.proxmox != nil {
+					sink.WriteString(proxmoxPartialUpgrade)
+				}
+				targets := pinned(req, "=")
 				if dryRun {
-					args := aptOnlyUpgradeArgs(true, aptDisableRetries, packageNames)
-					if err, abort := runStep(false, "apt-get -s --only-upgrade install", "apt-get -s --only-upgrade install failed: %w", "apt-get", args...); abort {
+					if err, abort := runStep(false, "apt-get -s --only-upgrade install", "apt-get -s --only-upgrade install failed: %w", "apt-get", aptOnlyUpgradeArgs(true, aptDisableRetries, false, targets)...); abort {
 						stepErr = err
+					} else {
+						stepErr = guard.checkDryRun(ctx, lastStepOutput, append([]string{"--only-upgrade", "install", "--"}, targets...)...)
 					}
-				} else {
-					args := aptOnlyUpgradeArgs(false, aptDisableRetries, packageNames)
-					if err, abort := runStep(false, "apt-get --only-upgrade install", "apt-get --only-upgrade install failed: %w", "apt-get", args...); abort {
-						stepErr = err
-					}
+					break
+				}
+				removals, err := guard.check(ctx, append([]string{"--only-upgrade", "install", "--"}, targets...)...)
+				if err != nil {
+					stepErr = err
+					break
+				}
+				args := apt(aptOnlyUpgradeArgs(false, aptDisableRetries, pe.proxmox != nil && len(removals) == 0, targets)...)
+				if err, abort := runStep(false, "apt-get --only-upgrade install", "apt-get --only-upgrade install failed: %w", "apt-get", args...); abort {
+					stepErr = aptStepError(err, lastStepOutput)
 				}
 			case "pkg":
-				if len(freeBSDPkgTargets) > 0 {
+				if len(pe.freeBSDPkgTargets) > 0 {
 					if dryRun {
-						args := append([]string{"install", "-n"}, freeBSDPkgTargets...)
-						if err, abort := runStep(true, "pkg install -n", "pkg install -n failed: %w", upgradeBin, args...); abort {
+						args := append([]string{"install", "-n"}, pe.freeBSDPkgTargets...)
+						if err, abort := runStep(true, "pkg install -n", "pkg install -n failed: %w", pe.upgradeBin, args...); abort {
 							stepErr = err
 						}
 					} else {
-						args := append([]string{"install", "-y"}, freeBSDPkgTargets...)
-						if err, abort := runStep(false, "pkg install", "pkg install failed: %w", upgradeBin, args...); abort {
+						args := append([]string{"install", "-y"}, pe.freeBSDPkgTargets...)
+						if err, abort := runStep(false, "pkg install", "pkg install failed: %w", pe.upgradeBin, args...); abort {
 							stepErr = err
 						}
 					}
@@ -2915,13 +3143,13 @@ func runPatch(patchRunID, patchType string, packageNames []string, dryRun bool) 
 				// "install" on an already-installed package is a no-op on
 				// dnf/yum, unlike apt-get install which upgrades it.
 				if dryRun {
-					args := append([]string{"upgrade", "--assumeno"}, packageNames...)
-					if err, abort := runStep(true, upgradeBin+" upgrade --assumeno", upgradeBin+" upgrade --assumeno failed: %w", upgradeBin, args...); abort {
+					args := dnfUpgradeArgs(true, grant.SecurityOnly, "", pinned(req, "-"))
+					if err, abort := runStep(true, pe.upgradeBin+" upgrade --assumeno", pe.upgradeBin+" upgrade --assumeno failed: %w", pe.upgradeBin, args...); abort {
 						stepErr = err
 					}
 				} else {
-					args := append([]string{"upgrade", "-y"}, packageNames...)
-					if err, abort := runStep(false, upgradeBin+" upgrade", upgradeBin+" upgrade failed: %w", upgradeBin, args...); abort {
+					args := dnfUpgradeArgs(false, grant.SecurityOnly, "", pinned(req, "-"))
+					if err, abort := runStep(false, pe.upgradeBin+" upgrade", pe.upgradeBin+" upgrade failed: %w", pe.upgradeBin, args...); abort {
 						stepErr = err
 					}
 				}
@@ -2929,70 +3157,32 @@ func runPatch(patchRunID, patchType string, packageNames []string, dryRun bool) 
 		}
 	}
 
-	// Drain any remaining buffered output before deciding the final stage.
-	sink.Flush()
-
-	_, wasStopped := patchRunStopped.LoadAndDelete(patchRunID)
-
-	// Append a short human-readable trailer so users watching the live
-	// terminal can tell at a glance that the run has finished instead of
-	// guessing whether the last package-manager line is really the end.
-	// The trailer is streamed as a final progress chunk AND included in the
-	// authoritative shell_output blob we send with the terminal stage, so
-	// the same text is present whether the frontend is showing the live
-	// buffer or the persisted one.
-	trailer := patchRunTrailer(wasStopped, stepErr, dryRun)
-	sink.WriteString(trailer)
-	sink.Flush()
-
-	// Use a background context for the final status send so a cancelled
-	// ctx (from stop) still allows the cancellation record to reach the server.
-	finalCtx, finalCancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer finalCancel()
-
-	switch {
-	case wasStopped:
-		if err := httpClient.SendPatchOutput(finalCtx, patchRunID, "cancelled", fullOutput.String(), "stopped by user"); err != nil {
-			logger.WithError(err).Warn("Failed to send patch cancelled output to server")
-		}
-	case stepErr != nil:
-		if err := httpClient.SendPatchOutput(finalCtx, patchRunID, "failed", fullOutput.String(), stepErr.Error()); err != nil {
-			logger.WithError(err).Warn("Failed to send patch failed output to server")
-		}
-		return stepErr
-	default:
-		stage := "completed"
-		if dryRun {
-			stage = "dry_run_completed"
-		}
-		if err := httpClient.SendPatchOutput(finalCtx, patchRunID, stage, fullOutput.String(), ""); err != nil {
-			logger.WithError(err).Warn("Failed to send patch output to server")
-			return err
-		}
+	var autoremoved []string
+	if stepErr == nil && req.WantsCleanup() {
+		applyCleanupVerdict(req, grant, true, sink)
+		autoremoved = guardAptAutoremove(ctx, guard, req)
 	}
-
-	// Post-patch inventory report: runs after success AND after user-triggered
-	// stop (a cancelled run may leave packages in a partially-changed state).
-	if !dryRun && (wasStopped || stepErr == nil) {
-		logger.Info("Sending post-patch report to refresh package lists...")
-		reportDone := make(chan error, 1)
-		go func() { reportDone <- sendReport(false) }()
-		select {
-		case err := <-reportDone:
-			if err != nil {
-				logger.WithError(err).Warn("Post-patch report failed")
-			} else {
-				logger.Info("Post-patch report sent successfully")
+	if (stepErr == nil && req.WantsCleanup()) || (req.AptLockWaitSeconds > 0 && pkgManager != "apt") {
+		steps, notes := cleanupPlan(pkgManager, pe.upgradeBin, req, lockArgs)
+		for _, n := range notes {
+			sink.WriteString(runOptionsNote(n))
+		}
+		for i := range steps {
+			if steps[i].label == "apt-get autoremove" {
+				steps[i].onSuccess = func(output string) {
+					if len(autoremoved) == 0 {
+						autoremoved = aptRemovedPackages(output)
+					}
+					guard.report(autoremoved)
+				}
 			}
-		case <-time.After(2 * time.Minute):
-			logger.Warn("Post-patch report timed out after 2 minutes; will retry on next scheduled report")
+		}
+		if stepErr == nil {
+			runCleanup(ctx, sink, pe.env, pkgManager, steps)
 		}
 	}
 
-	if wasStopped {
-		return errPatchRunStopped
-	}
-	return nil
+	return stepErr
 }
 
 // The final stage gets its own deadline, started after the run: a run lasts far longer.
@@ -3004,6 +3194,9 @@ var (
 // runPatchWindows runs a Windows patch run. A stop cancels searches and downloads between
 // items but never an install in progress.
 func runPatchWindows(patchRunID string, req packages.WindowsPatchRequest, parseErr string) error {
+	if err := refusedPatchRun(patchRunID, &privileged.Request{Op: privileged.OpPkgPatch, Manager: "Windows", DryRun: req.DryRun}); err != nil {
+		return err
+	}
 	runCtx, runCancel := context.WithTimeout(context.Background(), packages.WindowsRunLimit(req))
 	defer runCancel()
 	stopCtx, stopCancel := context.WithCancel(runCtx)
@@ -3029,6 +3222,7 @@ func runPatchWindows(patchRunID string, req packages.WindowsPatchRequest, parseE
 
 	var fullOutput strings.Builder
 	sink := newStreamSink(httpClient, patchRunID, &fullOutput)
+	defer sink.Close()
 	hooks := packages.WindowsPatchHooks{
 		Output: sink.WriteString,
 		PostItems: func(items []models.PatchRunItem) {
@@ -3058,7 +3252,7 @@ func runPatchWindows(patchRunID string, req packages.WindowsPatchRequest, parseE
 		stageErr = errors.New(res.ErrorMessage)
 	}
 	sink.WriteString(patchRunTrailer(wasStopped, stageErr, req.DryRun))
-	sink.Flush()
+	sink.Close()
 
 	var reboot *bool
 	if !req.DryRun {
@@ -3078,7 +3272,7 @@ func runPatchWindows(patchRunID string, req packages.WindowsPatchRequest, parseE
 		select {
 		case err := <-reportDone:
 			if err != nil {
-				logger.WithError(err).Warn("Post-patch report failed")
+				warnUnlessStopping(err, "Post-patch report failed")
 			} else {
 				logger.Info("Post-patch report sent successfully")
 			}
@@ -3096,7 +3290,7 @@ func runPatchWindows(patchRunID string, req packages.WindowsPatchRequest, parseE
 	return finalErr
 }
 
-// applyConfig applies a full config update from the server and restarts the service.
+// applyConfig applies a full config update from the server and restarts the service once no patch run needs it.
 func applyConfig(cfg map[string]interface{}) error {
 	if cfg == nil {
 		return fmt.Errorf("config is nil")
@@ -3181,7 +3375,8 @@ func applyConfig(cfg map[string]interface{}) error {
 	logger.WithFields(logutil.SanitizeMap(map[string]interface{}{"openscap": openscap, "docker_bench": dockerBench})).Info("Compliance scanner toggles updated")
 
 	logger.Info("Config updated, restarting patchmon-agent service...")
-	return restartService("", "")
+	restartWhenIdle()
+	return nil
 }
 
 // sendComplianceProgress sends a progress update via the global channel
@@ -3205,6 +3400,7 @@ func sendComplianceProgress(phase, profileName, message string, progress float64
 // ctx can be cancelled from the server (e.g. user clicks Cancel) to abort the scan.
 // Run scan now works for both on-demand and scheduled compliance modes.
 func runComplianceScanWithOptions(ctx context.Context, options *models.ComplianceScanOptions) error {
+	defer statusRecordCompliance()
 	profileName := options.ProfileID
 	if profileName == "" {
 		profileName = "default"
@@ -3236,13 +3432,27 @@ func runComplianceScanWithOptions(ctx context.Context, options *models.Complianc
 	}
 
 	// Send progress: evaluating
-	sendComplianceProgress("evaluating", profileName, "Running OpenSCAP evaluation (this may take several minutes)...", 15, "")
+	evaluatingMsg := "Running OpenSCAP evaluation (this may take several minutes)..."
+	switch runtime.GOOS {
+	case "darwin":
+		evaluatingMsg = "Running NIST mSCP evaluation (this may take a few minutes)..."
+	case "windows":
+		if options.ProfileID != "docker-bench" {
+			evaluatingMsg = "Checking the server against Microsoft's Azure security baseline..."
+		} else {
+			evaluatingMsg = "Running Docker Bench..."
+		}
+	}
+	sendComplianceProgress("evaluating", profileName, evaluatingMsg, 15, "")
 
 	// Run the scan with options (25 min max; ctx can cancel earlier)
 	scanCtx, timeoutCancel := context.WithTimeout(ctx, 25*time.Minute)
 	defer timeoutCancel()
 
 	integrationData, err := complianceInteg.CollectWithOptions(scanCtx, options)
+	if errors.Is(err, procgroup.ErrStopping) {
+		return err
+	}
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			sendComplianceProgress("cancelled", profileName, "Scan cancelled", 0, "")
@@ -3314,6 +3524,9 @@ func runComplianceScanWithOptions(ctx context.Context, options *models.Complianc
 	defer sendCancel()
 
 	response, err := httpClient.SendComplianceData(sendCtx, payload)
+	if errors.Is(err, procgroup.ErrStopping) {
+		return err
+	}
 	if err != nil {
 		sendComplianceProgress("failed", profileName, "Failed to send results", 0, err.Error())
 		return fmt.Errorf("failed to send compliance data: %w", err)
@@ -3603,8 +3816,7 @@ func handleSSHProxy(m wsMsg, conn *websocket.Conn) {
 	}
 
 	// Connect to SSH server
-	address := net.JoinHostPort(host, strconv.Itoa(port))
-	client, err := ssh.Dial("tcp", address, config)
+	client, err := dialOwnSSH(host, port, config)
 	if err != nil {
 		logger.WithError(err).Error("Failed to connect to SSH server")
 		sendSSHProxyError(conn, sessionID, fmt.Sprintf("Failed to connect: %v", err))
@@ -3866,231 +4078,4 @@ func handleSSHProxyDisconnect(m wsMsg, conn *websocket.Conn) {
 
 	// Send closed message
 	sendSSHProxyClosed(conn, m.sshProxySessionID)
-}
-
-// RDP proxy session management (raw TCP stream to localhost:3389)
-type rdpProxySession struct {
-	// tcp is read without mu so a close never waits behind a blocked Write.
-	tcp       atomic.Pointer[net.Conn]
-	conn      *websocket.Conn
-	sessionID string
-	mu        sync.Mutex
-}
-
-func (ps *rdpProxySession) tcpConnection() net.Conn {
-	if c := ps.tcp.Load(); c != nil {
-		return *c
-	}
-	return nil
-}
-
-var rdpProxySessions = make(map[string]*rdpProxySession)
-var rdpProxySessionsMu sync.RWMutex
-
-func sendRDPProxyMessage(conn *websocket.Conn, msgType string, sessionID string, data interface{}) {
-	msg := map[string]interface{}{
-		"type":       msgType,
-		"session_id": sessionID,
-	}
-	if data != nil {
-		msg["data"] = data
-	}
-	if msgType == "rdp_proxy_error" {
-		if errMsg, ok := data.(string); ok {
-			msg["message"] = errMsg
-		}
-	}
-	msgJSON, err := json.Marshal(msg)
-	if err != nil {
-		logger.WithError(err).Error("Failed to marshal RDP proxy message")
-		return
-	}
-	if err := writeWebSocketTextMessage(conn, msgJSON); err != nil {
-		logger.WithError(err).Error("Failed to send RDP proxy message")
-	}
-}
-
-func sendRDPProxyError(conn *websocket.Conn, sessionID string, message string) {
-	sendRDPProxyMessage(conn, "rdp_proxy_error", sessionID, message)
-}
-
-func sendRDPProxyData(conn *websocket.Conn, sessionID string, data string) {
-	sendRDPProxyMessage(conn, "rdp_proxy_data", sessionID, data)
-}
-
-func sendRDPProxyConnected(conn *websocket.Conn, sessionID string) {
-	sendRDPProxyMessage(conn, "rdp_proxy_connected", sessionID, nil)
-}
-
-func sendRDPProxyClosed(conn *websocket.Conn, sessionID string) {
-	sendRDPProxyMessage(conn, "rdp_proxy_closed", sessionID, nil)
-}
-
-func handleRDPProxy(m wsMsg, conn *websocket.Conn) {
-	sessionID := m.rdpProxySessionID
-	host := m.rdpProxyHost
-	if host == "" {
-		host = "localhost"
-	}
-	port := m.rdpProxyPort
-	if port <= 0 {
-		port = 3389
-	}
-
-	logger.WithFields(logutil.SanitizeMap(map[string]interface{}{
-		"session_id": sessionID,
-		"host":       host,
-		"port":       port,
-	})).Info("Establishing RDP proxy connection")
-
-	// Registered synchronously, before the dial goroutine, so an rdp_proxy_disconnect
-	// processed right after this message is not lost.
-	proxySession := &rdpProxySession{
-		conn:      conn,
-		sessionID: sessionID,
-	}
-	rdpProxySessionsMu.Lock()
-	rdpProxySessions[sessionID] = proxySession
-	rdpProxySessionsMu.Unlock()
-
-	go dialRDPProxy(proxySession, host, port)
-}
-
-func dialRDPProxy(proxySession *rdpProxySession, host string, port int) {
-	sessionID := proxySession.sessionID
-	conn := proxySession.conn
-	// Dial localhost:3389. Kept at 8s so the server's 12s handshake budget has
-	// room for the WebSocket round trip; a slow-to-accept TermService still gets
-	// through, and an actually-closed port fails fast with a specific error
-	// (rdp_port_unreachable) instead of a generic agent-timeout.
-	address := net.JoinHostPort(host, strconv.Itoa(port))
-	tcpConn, err := net.DialTimeout("tcp", address, 8*time.Second)
-	if err != nil {
-		rdpProxySessionsMu.Lock()
-		if rdpProxySessions[sessionID] == proxySession {
-			delete(rdpProxySessions, sessionID)
-		}
-		rdpProxySessionsMu.Unlock()
-		logger.WithError(err).Error("Failed to connect to RDP server")
-		sendRDPProxyError(conn, sessionID, fmt.Sprintf("Failed to connect: %v", err))
-		return
-	}
-
-	rdpProxySessionsMu.Lock()
-	if rdpProxySessions[sessionID] != proxySession {
-		rdpProxySessionsMu.Unlock()
-		_ = tcpConn.Close()
-		logger.WithField("session_id", logutil.Sanitize(sessionID)).Info("RDP proxy session cancelled before it connected")
-		return
-	}
-	proxySession.tcp.Store(&tcpConn)
-	rdpProxySessionsMu.Unlock()
-
-	sendRDPProxyConnected(conn, sessionID)
-
-	// Forward TCP -> WebSocket (base64)
-	go func() {
-		buf := make([]byte, 32*1024)
-		for {
-			n, err := tcpConn.Read(buf)
-			if n > 0 {
-				sendRDPProxyData(conn, sessionID, base64.StdEncoding.EncodeToString(buf[:n]))
-			}
-			if err != nil {
-				if err != io.EOF {
-					logger.WithError(err).Debug("RDP proxy TCP read error")
-				}
-				break
-			}
-		}
-		handleRDPProxyDisconnect(wsMsg{rdpProxySessionID: sessionID}, conn)
-	}()
-
-	// Wait for disconnect
-	go func() {
-		// Keep session alive until explicitly disconnected
-		rdpProxySessionsMu.RLock()
-		_, exists := rdpProxySessions[sessionID]
-		rdpProxySessionsMu.RUnlock()
-		for exists {
-			time.Sleep(1 * time.Second)
-			rdpProxySessionsMu.RLock()
-			_, exists = rdpProxySessions[sessionID]
-			rdpProxySessionsMu.RUnlock()
-		}
-	}()
-}
-
-func handleRDPProxyInput(m wsMsg, _ *websocket.Conn) {
-	rdpProxySessionsMu.RLock()
-	proxySession, exists := rdpProxySessions[m.rdpProxySessionID]
-	rdpProxySessionsMu.RUnlock()
-
-	if !exists {
-		logger.WithField("session_id", logutil.Sanitize(m.rdpProxySessionID)).Warn("RDP proxy session not found for input")
-		return
-	}
-
-	decoded, err := base64.StdEncoding.DecodeString(m.rdpProxyData)
-	if err != nil {
-		logger.WithError(err).Warn("Failed to decode RDP proxy input")
-		return
-	}
-
-	proxySession.mu.Lock()
-	defer proxySession.mu.Unlock()
-
-	if tcpConn := proxySession.tcpConnection(); tcpConn != nil {
-		if _, err := tcpConn.Write(decoded); err != nil {
-			logger.WithError(err).Error("Failed to write to RDP TCP connection")
-		}
-	}
-}
-
-func handleRDPProxyDisconnect(m wsMsg, conn *websocket.Conn) {
-	sessionID := m.rdpProxySessionID
-
-	rdpProxySessionsMu.Lock()
-	proxySession, exists := rdpProxySessions[sessionID]
-	if exists {
-		delete(rdpProxySessions, sessionID)
-	}
-	rdpProxySessionsMu.Unlock()
-
-	if !exists {
-		logger.WithField("session_id", logutil.Sanitize(sessionID)).Debug("RDP proxy session already closed")
-		return
-	}
-
-	logger.WithField("session_id", logutil.Sanitize(sessionID)).Info("Closing RDP proxy session")
-
-	if tcpConn := proxySession.tcpConnection(); tcpConn != nil {
-		if err := tcpConn.Close(); err != nil {
-			logger.WithError(err).Warn("Failed to close RDP proxy TCP connection")
-		}
-	}
-
-	sendRDPProxyClosed(conn, sessionID)
-}
-
-// closeRDPProxySessionsForConn closes every RDP session bound to a WebSocket
-// that has gone away; their data can no longer reach the server.
-func closeRDPProxySessionsForConn(conn *websocket.Conn) {
-	rdpProxySessionsMu.Lock()
-	var stale []*rdpProxySession
-	for id, ps := range rdpProxySessions {
-		if ps.conn == conn {
-			stale = append(stale, ps)
-			delete(rdpProxySessions, id)
-		}
-	}
-	rdpProxySessionsMu.Unlock()
-	for _, ps := range stale {
-		if tcpConn := ps.tcpConnection(); tcpConn != nil {
-			_ = tcpConn.Close()
-		}
-	}
-	if len(stale) > 0 {
-		logger.WithField("sessions", len(stale)).Info("Closed RDP proxy sessions after WebSocket disconnect")
-	}
 }

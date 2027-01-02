@@ -1,0 +1,7 @@
+{
+	"error": "idempotency_conflict",
+	"error_description": "This Idempotency-Key was used for a different request.",
+	"reason": null,
+	"fields": null,
+	"retry_after": null
+}

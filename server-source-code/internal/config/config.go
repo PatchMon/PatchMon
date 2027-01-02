@@ -28,6 +28,13 @@ var DefaultVersion = "0.0.0"
 // Config holds application configuration loaded from environment.
 // Uses same variable names as PatchMon/server for compatibility.
 type Config struct {
+	workspace bool
+
+	MCPEnabled             bool
+	MCPIssuerURL           string
+	MCPSecret              string
+	MCPClients             string
+	MCPCIMDTrustedPrefixes string
 	// Database
 	DatabaseURL          string
 	DBConnMaxAttempts    int
@@ -107,6 +114,8 @@ type Config struct {
 	RateLimitMax              int
 	AuthRateLimitWindowMs     int
 	AuthRateLimitMax          int
+	MCPOAuthRateLimitWindowMs int
+	MCPOAuthRateLimitMax      int
 	AgentRateLimitWindowMs    int
 	AgentRateLimitMax         int
 	PasswordRateLimitWindowMs int
@@ -135,15 +144,20 @@ type Config struct {
 	DBTransactionLongTimeout int
 
 	// Multi-host (registry + per-host pools)
-	RegistryDatabaseURL  string
-	RegistryReloadSecret string
-	HostPoolMaxConns     int
-	HostPoolMinConns     int
-	HostCacheTTLMin      int
-
-	// RDP (guacd for in-browser RDP)
-	GuacdPath    string // Path to guacd binary, or empty for PATH
-	GuacdAddress string // Listen address for guacd, e.g. 127.0.0.1:4822
+	RegistryDatabaseURL   string
+	RegistryReloadSecret  string
+	LicenseDeliverySecret string
+	InternalListenAddr    string
+	HostPoolMaxConns      int
+	HostPoolMinConns      int
+	HostCacheTTLMin       int
+	ContextMigrationLimit int
+	BlockPrivateOutbound  bool
+	MSPWorkspacesEnabled  bool
+	// MSPWorkspacesOff is any other value than true. With an empty one the licence decides.
+	MSPWorkspacesOff bool
+	// MSPWorkspacesUnknown is the value when it is neither true nor false.
+	MSPWorkspacesUnknown string
 
 	// OIDC (OpenID Connect / SSO)
 	OidcEnabled          bool
@@ -168,6 +182,18 @@ type Config struct {
 	OidcEnforceHTTPS         bool
 	OidcTrustUnverifiedEmail bool
 
+	// Portal hand-off (env only): sign-in from the client portal into a registry context.
+	PortalHandoffPublicKeys string
+	PortalHandoffIssuer     string
+	PortalHandoffURL        string
+
+	AccountLink    string
+	AccountLinkURL string
+	// AccountLinkPortalLinks switches on signed-in portal links; it does nothing without AccountLink.
+	AccountLinkPortalLinks string
+	// AccountLinkJoining lets people join with an emailed code; it needs AccountLink.
+	AccountLinkJoining string
+
 	// SSG (SCAP Security Guide) content directory for compliance scanning
 	SSGContentDir string
 
@@ -178,22 +204,12 @@ type Config struct {
 	// BillingPortalURL is the Stripe customer portal URL shown to tenants when AdminMode is on.
 	BillingPortalURL string
 
-	// BillingServiceURL is the base URL of the internal billing service (e.g. http://billing:8082).
-	// Used by the PatchMon-native Billing page to proxy subscription and portal requests.
-	// Only meaningful when AdminMode is on.
+	// BillingServiceURL is the internal billing service (e.g. http://billing:8082), used for the Stripe portal link when AdminMode is on.
 	BillingServiceURL string
 
 	// BillingInternalSecret is the shared secret sent as X-Billing-Secret to authenticate
 	// the server to the internal billing service.
 	BillingInternalSecret string
-
-	// ProvisionerURL is the base URL of the regional provisioner service
-	// (e.g. http://provisioner:8083). Used by the tenant-facing Billing page
-	// to proxy the "Sync host count" action: the server forwards to the
-	// provisioner, which does a live count on the tenant DB and pushes the
-	// new usage through to the manager / Stripe. Only meaningful when
-	// AdminMode is on. Auth uses X-Registry-Reload-Secret.
-	ProvisionerURL string
 }
 
 // Load reads configuration from environment.
@@ -217,9 +233,14 @@ func Load() (*Config, error) {
 		DBTransactionMaxWait: getEnvInt("DB_TRANSACTION_MAX_WAIT", 10000),
 		DBTransactionTimeout: getEnvInt("DB_TRANSACTION_TIMEOUT", 30000),
 
-		Port:    getEnvInt("PORT", 3000),
-		Env:     getEnvEnv(),
-		Version: strings.TrimPrefix(DefaultVersion, "v"),
+		MCPEnabled:             getEnv("MCP_ENABLED", "") == "true",
+		MCPIssuerURL:           getEnv("MCP_ISSUER_URL", ""),
+		MCPSecret:              getEnv("MCP_SECRET", ""),
+		MCPClients:             getEnv("MCP_CLIENTS", ""),
+		MCPCIMDTrustedPrefixes: lookupEnv("MCP_CIMD_TRUSTED_PREFIXES", "https://claude.ai/oauth/claude-code-client-metadata,https://claude.ai/oauth/mcp-oauth-client-metadata"),
+		Port:                   getEnvInt("PORT", 3000),
+		Env:                    getEnvEnv(),
+		Version:                strings.TrimPrefix(DefaultVersion, "v"),
 
 		JWTSecret:                 getEnv("JWT_SECRET", ""),
 		JWTExpiresIn:              getEnv("JWT_EXPIRES_IN", "1h"),
@@ -271,12 +292,20 @@ func Load() (*Config, error) {
 		OidcEnforceHTTPS:         getEnv("OIDC_ENFORCE_HTTPS", "true") != "false",
 		OidcTrustUnverifiedEmail: getEnv("OIDC_TRUST_UNVERIFIED_EMAIL", "") == "true",
 
+		PortalHandoffPublicKeys: strings.TrimSpace(getEnv("PORTAL_HANDOFF_PUBLIC_KEYS", "")),
+		PortalHandoffIssuer:     strings.TrimSpace(getEnv("PORTAL_HANDOFF_ISSUER", "")),
+		PortalHandoffURL:        strings.TrimSpace(getEnv("PORTAL_HANDOFF_URL", "")),
+
+		AccountLink:            strings.ToLower(strings.TrimSpace(getEnv("ACCOUNT_LINK", ""))),
+		AccountLinkURL:         strings.TrimSpace(getEnv("ACCOUNT_LINK_URL", "")),
+		AccountLinkPortalLinks: strings.ToLower(strings.TrimSpace(getEnv("ACCOUNT_LINK_PORTAL_LINKS", ""))),
+		AccountLinkJoining:     strings.ToLower(strings.TrimSpace(getEnv("ACCOUNT_LINK_JOINING", ""))),
+
 		SSGContentDir:         getEnv("SSG_CONTENT_DIR", "./ssg-content"),
 		AdminMode:             getEnv("ADMIN_MODE", "") == "on",
 		BillingPortalURL:      getEnv("BILLING_PORTAL_URL", ""),
 		BillingServiceURL:     getEnv("BILLING_SERVICE_URL", ""),
 		BillingInternalSecret: getEnv("BILLING_INTERNAL_SECRET", ""),
-		ProvisionerURL:        getEnv("PROVISIONER_URL", ""),
 
 		MaxLoginAttempts:   getEnvInt("MAX_LOGIN_ATTEMPTS", 5),
 		LockoutDurationMin: getEnvInt("LOCKOUT_DURATION_MINUTES", 15),
@@ -298,6 +327,8 @@ func Load() (*Config, error) {
 		RateLimitMax:                getEnvInt("RATE_LIMIT_MAX", 5000),
 		AuthRateLimitWindowMs:       getEnvInt("AUTH_RATE_LIMIT_WINDOW_MS", 600000),
 		AuthRateLimitMax:            getEnvInt("AUTH_RATE_LIMIT_MAX", 500),
+		MCPOAuthRateLimitWindowMs:   getEnvInt("MCP_OAUTH_RATE_LIMIT_WINDOW_MS", 600000),
+		MCPOAuthRateLimitMax:        getEnvInt("MCP_OAUTH_RATE_LIMIT_MAX", 3000),
 		AgentRateLimitWindowMs:      getEnvInt("AGENT_RATE_LIMIT_WINDOW_MS", 60000),
 		AgentRateLimitMax:           getEnvInt("AGENT_RATE_LIMIT_MAX", 1000),
 		PasswordRateLimitWindowMs:   getEnvInt("PASSWORD_RATE_LIMIT_WINDOW_MS", 900000),
@@ -318,14 +349,28 @@ func Load() (*Config, error) {
 		TfaMaxRememberSessions:      getEnvInt("TFA_MAX_REMEMBER_SESSIONS", 5),
 		DBTransactionLongTimeout:    getEnvInt("DB_TRANSACTION_LONG_TIMEOUT", 60000),
 
-		RegistryDatabaseURL:  getEnv("REGISTRY_DATABASE_URL", ""),
-		RegistryReloadSecret: getEnv("REGISTRY_RELOAD_SECRET", ""),
-		HostPoolMaxConns:     getEnvInt("HOST_POOL_MAX_CONNS", 5),
-		HostPoolMinConns:     getEnvInt("HOST_POOL_MIN_CONNS", 1),
-		HostCacheTTLMin:      getEnvInt("HOST_CACHE_TTL_MINUTES", 10),
+		RegistryDatabaseURL:   getEnv("REGISTRY_DATABASE_URL", ""),
+		RegistryReloadSecret:  getEnv("REGISTRY_RELOAD_SECRET", ""),
+		LicenseDeliverySecret: getEnv("LICENSE_DELIVERY_SECRET", ""),
+		InternalListenAddr:    getEnv("INTERNAL_LISTEN_ADDR", ""),
+		HostPoolMaxConns:      getEnvInt("HOST_POOL_MAX_CONNS", 5),
+		HostPoolMinConns:      getEnvInt("HOST_POOL_MIN_CONNS", 1),
+		HostCacheTTLMin:       getEnvInt("HOST_CACHE_TTL_MINUTES", 10),
+		ContextMigrationLimit: clampContextMigrations(getEnvInt("CONTEXT_MIGRATION_LIMIT", DefaultContextMigrations)),
+	}
+	switch v := os.Getenv("MSP_WORKSPACES_ENABLED"); {
+	case v == "true":
+		cfg.MSPWorkspacesEnabled = true
+	case strings.TrimSpace(v) != "":
+		cfg.MSPWorkspacesOff = true
+		if v != "false" {
+			cfg.MSPWorkspacesUnknown = v
+		}
+	}
+	cfg.BlockPrivateOutbound = blockPrivateOutbound(os.Getenv("OUTBOUND_BLOCK_PRIVATE_ADDRESSES"), cfg.RegistryDatabaseURL != "")
 
-		GuacdPath:    getEnv("GUACD_PATH", ""),
-		GuacdAddress: getEnv("GUACD_ADDRESS", "127.0.0.1:4822"),
+	if _, set := os.LookupEnv("MCP_CIMD_TRUSTED_HOSTS"); set {
+		slog.Warn("MCP_CIMD_TRUSTED_HOSTS is no longer read; it was replaced by MCP_CIMD_TRUSTED_PREFIXES", "prefixes", cfg.MCPCIMDTrustedPrefixes)
 	}
 
 	// Clamp pathologically aggressive timeouts: a sub-5 minute window will
@@ -369,6 +414,9 @@ func (c *Config) Validate() error {
 	if c.DBConnectionLimit < 0 || c.DBConnectionLimit > math.MaxInt32 {
 		return fmt.Errorf("DB_CONNECTION_LIMIT must be 0..%d, got %d", math.MaxInt32, c.DBConnectionLimit)
 	}
+	if c.MSPWorkspacesEnabled && c.RegistryDatabaseURL != "" {
+		return fmt.Errorf("MSP_WORKSPACES_ENABLED cannot be used together with REGISTRY_DATABASE_URL")
+	}
 	level := strings.ToLower(c.LogLevel)
 	switch level {
 	case "debug", "info", "warn", "error":
@@ -380,7 +428,17 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("OIDC is enabled but missing required config: OIDC_ISSUER_URL, OIDC_CLIENT_ID, OIDC_CLIENT_SECRET, OIDC_REDIRECT_URI")
 		}
 	}
-	return nil
+	if err := c.validateAccountLink(); err != nil {
+		return err
+	}
+	return c.validatePortalHandoff()
+}
+
+func lookupEnv(key, defaultVal string) string {
+	if v, ok := os.LookupEnv(key); ok {
+		return v
+	}
+	return defaultVal
 }
 
 func getEnv(key, defaultVal string) string {
@@ -409,6 +467,32 @@ func splitAndTrim(v string) []string {
 // getEnvEnv returns APP_ENV if set, else NODE_ENV (for backward compatibility), else "production".
 func getEnvEnv() string {
 	return getEnv("APP_ENV", getEnv("NODE_ENV", "production"))
+}
+
+func blockPrivateOutbound(v string, multiContext bool) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "":
+		return multiContext
+	case "false", "0", "no", "off":
+		return false
+	case "true", "1", "yes", "on":
+	default:
+		slog.Warn("OUTBOUND_BLOCK_PRIVATE_ADDRESSES is not true or false; private addresses are refused")
+	}
+	return true
+}
+
+// How many contexts one server upgrades at the same time.
+const (
+	DefaultContextMigrations = 2
+	MaxContextMigrations     = 8
+)
+
+func clampContextMigrations(n int) int {
+	if n < 1 {
+		return DefaultContextMigrations
+	}
+	return min(n, MaxContextMigrations)
 }
 
 func getEnvInt(key string, defaultVal int) int {

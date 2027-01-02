@@ -1,10 +1,13 @@
 package packages
 
 import (
+	"io"
 	"testing"
 
+	"patchmon-agent/ee/macpackages"
 	"patchmon-agent/pkg/models"
 
+	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -66,5 +69,20 @@ func TestCombinePackageData(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestDedupePackageNames(t *testing.T) {
+	logger := logrus.New()
+	logger.SetOutput(io.Discard)
+	in := []models.Package{
+		{Name: "curl", Category: macpackages.BrewKindFormula},
+		{Name: "Safari", Category: macpackages.MacOSCategoryUpdate},
+		{Name: "curl", Category: macpackages.BrewKindCask},
+		{Name: "wget"},
+	}
+	got := dedupePackageNames(logger, in)
+	if len(got) != 3 || got[0].Category != macpackages.BrewKindFormula || got[2].Name != "wget" {
+		t.Fatalf("got %+v", got)
 	}
 }

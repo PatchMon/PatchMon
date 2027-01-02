@@ -11,7 +11,10 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store/storetest"
 )
 
 func storedPasswordIs(t *testing.T, users *store.UsersStore, userID, want string) bool {
@@ -30,11 +33,15 @@ func TestChangePasswordTrimsLikeLogin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	sess, err := storetest.Session(ctx, f.db, u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	change := func(cur, next string) int {
 		t.Helper()
 		body := `{"currentPassword":"` + cur + `","newPassword":"` + next + `"}`
 		req := httptest.NewRequest(http.MethodPut, "/api/v1/auth/change-password", strings.NewReader(body))
-		req = req.WithContext(context.WithValue(req.Context(), middleware.UserIDKey, u.ID))
+		req = req.WithContext(context.WithValue(context.WithValue(req.Context(), middleware.UserIDKey, u.ID), middleware.SessionIDKey, sess.ID))
 		rec := httptest.NewRecorder()
 		f.h.ChangePassword(rec, req)
 		return rec.Code
@@ -57,16 +64,21 @@ func TestChangePasswordTrimsLikeLogin(t *testing.T) {
 }
 
 func TestAdminSetPasswordsAreTrimmed(t *testing.T) {
-	d := testDatabase(t)
+	d := pgtest.OpenEmpty(t)
 	users := store.NewUsersStore(d)
 	uh := &UsersHandler{users: users, sessions: store.NewSessionsStore(d), permissions: store.NewPermissionsStore(d)}
+	boss := &models.User{Username: "trim_boss", Email: "trim_boss@ex.test", Role: "superadmin", IsActive: true}
+	if err := users.Create(context.Background(), boss); err != nil {
+		t.Fatal(err)
+	}
 	call := func(h http.HandlerFunc, path, userID, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
 		rctx := chi.NewRouteContext()
 		rctx.URLParams.Add("userId", userID)
 		c := context.WithValue(req.Context(), chi.RouteCtxKey, rctx)
 		c = context.WithValue(c, middleware.UserRoleKey, "superadmin")
-		c = context.WithValue(c, middleware.UserIDKey, "someone-else")
+		c = context.WithValue(c, middleware.UserIDKey, boss.ID)
+		c = context.WithValue(c, middleware.SessionIDKey, liveSession(t, context.Background(), d, boss.ID))
 		rec := httptest.NewRecorder()
 		h(rec, req.WithContext(c))
 		return rec

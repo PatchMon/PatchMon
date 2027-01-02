@@ -23,6 +23,10 @@ type User struct {
 	UIPreferences          JSON       `db:"ui_preferences"`
 	OidcSub                *string    `db:"oidc_sub"`
 	OidcProvider           *string    `db:"oidc_provider"`
+	OidcRelinkUntil        *time.Time `db:"oidc_relink_allowed_until"`
+	PortalSubject          *string    `db:"portal_subject"`
+	PortalRelinkUntil      *time.Time `db:"portal_relink_allowed_until"`
+	PortalRelinkEmail      *string    `db:"portal_relink_email"`
 	AvatarURL              *string    `db:"avatar_url"`
 	DiscordID              *string    `db:"discord_id"`
 	DiscordUsername        *string    `db:"discord_username"`
@@ -33,6 +37,7 @@ type User struct {
 	TfaEnrolmentRequired   bool       `db:"tfa_enrolment_required"`
 	PasswordChangeRequired bool       `db:"password_change_required"`
 	PreviousPasswordHash   *string    `db:"previous_password_hash"`
+	EmailSetBy             *string    `db:"email_set_by"`
 }
 
 // PasswordChangePending mirrors GetSessionAuthState.
@@ -49,7 +54,6 @@ func (u *User) TfaEnrolmentPending() bool {
 type UserSession struct {
 	ID                string     `db:"id"`
 	UserID            string     `db:"user_id"`
-	RefreshToken      string     `db:"refresh_token"`
 	AccessTokenHash   *string    `db:"access_token_hash"`
 	IPAddress         *string    `db:"ip_address"`
 	UserAgent         *string    `db:"user_agent"`
@@ -105,6 +109,15 @@ type RolePermission struct {
 	CanManageAutomation     bool      `db:"can_manage_automation"`
 	CanUseRemoteAccess      bool      `db:"can_use_remote_access"`
 	CanManageBilling        bool      `db:"can_manage_billing"`
+	CanManageLicense        bool      `db:"can_manage_license"`
+	CanRebootHosts          bool      `db:"can_reboot_hosts"`
+	CanManagePolicies       bool      `db:"can_manage_policies"`
+	CanManageApprovalRules  bool      `db:"can_manage_approval_rules"`
+	CanViewCalendar         bool      `db:"can_view_calendar"`
+	CanSubscribeCalendar    bool      `db:"can_subscribe_calendar"`
+	CanUseSupport           bool      `db:"can_use_support"`
+	CanViewFleet            bool      `db:"can_view_fleet"`
+	CanManageFleet          bool      `db:"can_manage_fleet"`
 	CreatedAt               time.Time `db:"created_at"`
 	UpdatedAt               time.Time `db:"updated_at"`
 }
@@ -125,6 +138,8 @@ type Settings struct {
 	PackageCacheRefreshMode         string     `db:"package_cache_refresh_mode"`
 	PackageCacheRefreshMaxAge       int        `db:"package_cache_refresh_max_age"`
 	AptDisableRetries               bool       `db:"apt_disable_retries"`
+	CalendarFeedsEnabled            bool       `db:"calendar_feeds_enabled"`
+	CalendarFeedMaxDetail           string     `db:"calendar_feed_max_detail"`
 	GithubRepoURL                   string     `db:"github_repo_url"`
 	SSHKeyPath                      *string    `db:"ssh_key_path"`
 	RepositoryType                  string     `db:"repository_type"`
@@ -176,6 +191,7 @@ type Settings struct {
 	OidcEnforceHTTPS                bool       `db:"oidc_enforce_https"`
 	OidcTrustUnverifiedEmail        bool       `db:"oidc_trust_unverified_email"`
 	OidcLocalAuthFallback           bool       `db:"oidc_local_auth_fallback"`
+	PortalSigninEnabled             bool       `db:"portal_signin_enabled"`
 	MaxLoginAttempts                *int       `db:"max_login_attempts"`
 	LockoutDurationMinutes          *int       `db:"lockout_duration_minutes"`
 	SessionInactivityTimeoutMinutes *int       `db:"session_inactivity_timeout_minutes"`
@@ -188,6 +204,7 @@ type Settings struct {
 	PasswordRequireNumber           *bool      `db:"password_require_number"`
 	PasswordRequireSpecial          *bool      `db:"password_require_special"`
 	EnableHSTS                      *bool      `db:"enable_hsts"`
+	RebootsEnabled                  *bool      `db:"reboots_enabled"`
 	JSONBodyLimit                   *string    `db:"json_body_limit"`
 	AgentUpdateBodyLimit            *string    `db:"agent_update_body_limit"`
 	ComplianceBodyLimit             *string    `db:"compliance_body_limit"`

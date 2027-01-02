@@ -1,0 +1,55 @@
+{
+	"resultCount": 5,
+	"results": [
+		{
+			"trackId": 361285480,
+			"trackName": "Keynote: Design Presentations",
+			"bundleId": "com.apple.Keynote",
+			"version": "15.4",
+			"kind": "software",
+			"minimumOsVersion": "26.0",
+			"currentVersionReleaseDate": "2026-09-29T17:01:04Z",
+			"wrapperType": "software"
+		},
+		{
+			"trackId": 361304891,
+			"trackName": "Numbers: Make Spreadsheets",
+			"bundleId": "com.apple.Numbers",
+			"version": "15.4",
+			"kind": "software",
+			"minimumOsVersion": "26.0",
+			"currentVersionReleaseDate": "2026-09-29T17:01:12Z",
+			"wrapperType": "software"
+		},
+		{
+			"trackId": 361309726,
+			"trackName": "Pages: Create Documents",
+			"bundleId": "com.apple.Pages",
+			"version": "15.4",
+			"kind": "software",
+			"minimumOsVersion": "26.0",
+			"currentVersionReleaseDate": "2026-09-29T17:01:14Z",
+			"wrapperType": "software"
+		},
+		{
+			"trackId": 1451685025,
+			"trackName": "WireGuard",
+			"bundleId": "com.wireguard.macos",
+			"version": "1.0.16",
+			"kind": "mac-software",
+			"minimumOsVersion": "12.0",
+			"currentVersionReleaseDate": "2023-02-15T20:34:21Z",
+			"wrapperType": "software"
+		},
+		{
+			"trackId": 803453959,
+			"trackName": "Slack for Desktop",
+			"bundleId": "com.tinyspeck.slackmacgap",
+			"version": "4.52.178",
+			"kind": "mac-software",
+			"minimumOsVersion": "13.0",
+			"currentVersionReleaseDate": "2026-10-06T19:33:47Z",
+			"wrapperType": "software"
+		}
+	]
+}

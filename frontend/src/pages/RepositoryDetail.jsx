@@ -17,7 +17,6 @@ import {
 	Unlock,
 	X,
 } from "lucide-react";
-
 import {
 	useCallback,
 	useEffect,
@@ -26,15 +25,20 @@ import {
 	useRef,
 	useState,
 } from "react";
-
 import { Link, useNavigate, useParams } from "react-router-dom";
+import LoadError from "../components/LoadError";
+import PageHeader from "../components/layout/PageHeader";
 import ModalPortal from "../components/ui/ModalPortal";
+import TableShell from "../components/ui/TableShell";
+import Toggle from "../components/ui/Toggle";
+import { useDialogFocus } from "../components/ui/useDialogFocus";
 import {
 	formatDateOnly,
 	formatRelativeTime,
 	packagesAPI,
 	repositoryAPI,
 } from "../utils/api";
+import { failedToLoad } from "../utils/loadErrors";
 
 const RepositoryDetail = () => {
 	const isActiveId = useId();
@@ -57,18 +61,15 @@ const RepositoryDetail = () => {
 	const [packagesSearchInput, setPackagesSearchInput] = useState("");
 
 	// Fetch repository details
-	const {
-		data: repository,
-		isLoading,
-		error,
-	} = useQuery({
+	const repositoryQuery = useQuery({
 		queryKey: ["repository", repositoryId],
 		queryFn: () => repositoryAPI.getById(repositoryId).then((res) => res.data),
 		enabled: !!repositoryId,
 	});
 
-	// Fetch packages from this repository
-	const { data: packagesResponse, isLoading: packagesLoading } = useQuery({
+	const { data: repository, isLoading } = repositoryQuery;
+
+	const packagesQuery = useQuery({
 		queryKey: [
 			"repository-packages",
 			repositoryId,
@@ -86,6 +87,7 @@ const RepositoryDetail = () => {
 		enabled: !!repositoryId,
 	});
 
+	const { data: packagesResponse, isLoading: packagesLoading } = packagesQuery;
 	const packages = packagesResponse?.data?.packages || [];
 	const packagesPagination = packagesResponse?.data?.pagination || {};
 
@@ -125,7 +127,7 @@ const RepositoryDetail = () => {
 		if ((stats?.updatesNeeded || 0) > 0) {
 			return <span className="badge-warning">Update Available</span>;
 		}
-		return <span className="badge-success">Up to Date</span>;
+		return <span className="badge-success">Up to date</span>;
 	};
 
 	const getRebootBadge = (host) => {
@@ -235,6 +237,16 @@ const RepositoryDetail = () => {
 		setShowDeleteModal(false);
 	};
 
+	const deletePanelRef = useRef(null);
+	const deleteCancelRef = useRef(null);
+	useDialogFocus(deletePanelRef, {
+		isOpen: showDeleteModal,
+		onClose: () => {
+			if (!deleteRepositoryMutation.isPending) cancelDelete();
+		},
+		initialFocusRef: deleteCancelRef,
+	});
+
 	if (isLoading) {
 		return (
 			<div className="flex items-center justify-center h-64">
@@ -243,7 +255,7 @@ const RepositoryDetail = () => {
 		);
 	}
 
-	if (error) {
+	if (failedToLoad(repositoryQuery)) {
 		return (
 			<div className="space-y-4 sm:space-y-6">
 				<div className="flex items-center gap-3">
@@ -259,14 +271,7 @@ const RepositoryDetail = () => {
 						Repository
 					</h1>
 				</div>
-				<div className="bg-danger-50 dark:bg-danger-900/20 border border-danger-200 dark:border-danger-800 rounded-lg p-4">
-					<div className="flex items-center">
-						<AlertTriangle className="h-5 w-5 text-danger-400 mr-2 flex-shrink-0" />
-						<span className="text-danger-700 dark:text-danger-300">
-							Failed to load repository: {error.message}
-						</span>
-					</div>
-				</div>
+				<LoadError query={repositoryQuery} what="the repository" />
 			</div>
 		);
 	}
@@ -301,7 +306,7 @@ const RepositoryDetail = () => {
 	}
 
 	return (
-		<div className="space-y-4 sm:space-y-6">
+		<div className="motion-stagger space-y-4 sm:space-y-6">
 			{/* Delete Confirmation Modal */}
 			{showDeleteModal && (
 				<ModalPortal>
@@ -313,7 +318,13 @@ const RepositoryDetail = () => {
 							aria-label="Close modal"
 							disabled={deleteRepositoryMutation.isPending}
 						/>
-						<div className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-md w-full mx-4 relative z-10">
+						<div
+							ref={deletePanelRef}
+							role="dialog"
+							aria-modal="true"
+							aria-labelledby="repository-detail-delete-title"
+							className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-md w-full mx-4 relative z-10"
+						>
 							<div className="px-6 py-4 border-b border-secondary-200 dark:border-secondary-600">
 								<div className="flex items-center justify-between gap-3">
 									<div className="flex items-center gap-3 min-w-0">
@@ -321,7 +332,10 @@ const RepositoryDetail = () => {
 											<AlertTriangle className="h-5 w-5 text-danger-600 dark:text-danger-400" />
 										</div>
 										<div className="min-w-0">
-											<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
+											<h3
+												id="repository-detail-delete-title"
+												className="text-lg font-medium text-secondary-900 dark:text-white"
+											>
 												Delete Repository
 											</h3>
 											<p className="text-sm text-secondary-600 dark:text-white">
@@ -357,6 +371,7 @@ const RepositoryDetail = () => {
 							</div>
 							<div className="px-6 py-4 border-t border-secondary-200 dark:border-secondary-600 flex justify-end gap-3">
 								<button
+									ref={deleteCancelRef}
 									type="button"
 									onClick={cancelDelete}
 									className="btn-outline"
@@ -380,37 +395,10 @@ const RepositoryDetail = () => {
 				</ModalPortal>
 			)}
 
-			{/* Header */}
-			<div className="flex flex-col md:flex-row md:items-start md:justify-between gap-4 pb-4 border-b border-secondary-200 dark:border-secondary-600">
-				<div className="flex items-start gap-3 min-w-0">
-					<Link
-						to="/repositories"
-						className="inline-flex items-center justify-center -ml-2 min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 md:ml-0 md:mt-1 flex-shrink-0 text-secondary-500 hover:text-secondary-700 dark:text-white dark:hover:text-secondary-200"
-						aria-label="Back to repositories"
-						title="Back to Repositories"
-					>
-						<ArrowLeft className="h-5 w-5" />
-					</Link>
-					<div className="flex items-center gap-3 flex-wrap min-w-0">
-						{repository.isSecure ? (
-							<Lock className="h-6 w-6 text-success-600 flex-shrink-0" />
-						) : (
-							<Unlock className="h-6 w-6 text-warning-600 flex-shrink-0" />
-						)}
-						<h1 className="text-2xl font-semibold text-secondary-900 dark:text-white truncate">
-							{repository.name}
-						</h1>
-						<span
-							className={
-								repository.is_active ? "badge-success" : "badge-danger"
-							}
-						>
-							{repository.is_active ? "Active" : "Inactive"}
-						</span>
-					</div>
-				</div>
-				<div className="flex items-center gap-2 flex-wrap w-full md:w-auto md:flex-shrink-0">
-					{editMode ? (
+			<PageHeader
+				title={repository.name}
+				actions={
+					editMode ? (
 						<>
 							<button
 								type="button"
@@ -426,9 +414,7 @@ const RepositoryDetail = () => {
 								className="btn-primary min-h-[44px] md:min-h-0 whitespace-nowrap"
 								disabled={updateRepositoryMutation.isPending}
 							>
-								{updateRepositoryMutation.isPending
-									? "Saving..."
-									: "Save Changes"}
+								{updateRepositoryMutation.isPending ? "Saving..." : "Save"}
 							</button>
 						</>
 					) : (
@@ -436,11 +422,16 @@ const RepositoryDetail = () => {
 							<button
 								type="button"
 								onClick={handleDelete}
+								aria-label="Delete repository"
 								className="btn-outline border-danger-200 text-danger-600 hover:bg-danger-50 hover:border-danger-300 dark:border-danger-800 dark:text-danger-400 dark:hover:bg-danger-900/20 dark:hover:border-danger-700 flex items-center gap-2 min-h-[44px] md:min-h-0 whitespace-nowrap"
 								disabled={deleteRepositoryMutation.isPending}
 							>
 								<Trash2 className="h-4 w-4" />
-								{deleteRepositoryMutation.isPending ? "Deleting..." : "Delete"}
+								<span className="hidden sm:inline">
+									{deleteRepositoryMutation.isPending
+										? "Deleting..."
+										: "Delete"}
+								</span>
 							</button>
 							<button
 								type="button"
@@ -451,8 +442,32 @@ const RepositoryDetail = () => {
 								<span className="sm:hidden">Edit</span>
 							</button>
 						</>
-					)}
-				</div>
+					)
+				}
+			/>
+
+			<div className="flex items-center gap-2 sm:gap-3 min-w-0">
+				<Link
+					to="/repositories"
+					className="inline-flex items-center justify-center -ml-2 min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 md:ml-0 flex-shrink-0 text-secondary-500 hover:text-secondary-700 dark:text-white dark:hover:text-secondary-200"
+					aria-label="Back to repositories"
+					title="Back to Repositories"
+				>
+					<ArrowLeft className="h-5 w-5" />
+				</Link>
+				{repository.isSecure ? (
+					<Lock className="h-5 w-5 text-success-600 flex-shrink-0" />
+				) : (
+					<Unlock className="h-5 w-5 text-warning-600 flex-shrink-0" />
+				)}
+				<h1 className="text-lg sm:text-xl font-semibold text-secondary-900 dark:text-white truncate">
+					{repository.name}
+				</h1>
+				<span
+					className={repository.is_active ? "badge-success" : "badge-danger"}
+				>
+					{repository.is_active ? "Active" : "Inactive"}
+				</span>
 			</div>
 
 			{/* Repository Information */}
@@ -519,21 +534,15 @@ const RepositoryDetail = () => {
 								/>
 							</div>
 							<div className="flex items-center">
-								<input
-									type="checkbox"
+								<Toggle
 									id={isActiveId}
 									checked={formData.is_active}
-									onChange={(e) =>
-										setFormData({ ...formData, is_active: e.target.checked })
+									onChange={(value) =>
+										setFormData({ ...formData, is_active: value })
 									}
-									className="h-4 w-4 text-primary-600 focus:ring-primary-500 border-secondary-300 rounded"
+									label="Repository is active"
+									size="sm"
 								/>
-								<label
-									htmlFor={isActiveId}
-									className="ml-2 block text-sm text-secondary-900 dark:text-white"
-								>
-									Repository is active
-								</label>
 							</div>
 						</div>
 					) : (
@@ -676,23 +685,23 @@ const RepositoryDetail = () => {
 					) : (
 						<>
 							{/* Desktop table */}
-							<div className="hidden md:block">
+							<TableShell className="hidden md:block">
 								<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 									<thead className="bg-secondary-50 dark:bg-secondary-700">
 										<tr>
-											<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+											<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
 												Host
 											</th>
-											<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+											<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
 												Operating System
 											</th>
-											<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+											<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
 												Last Checked
 											</th>
-											<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+											<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
 												Last Update
 											</th>
-											<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+											<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
 												Reboot Required
 											</th>
 										</tr>
@@ -754,7 +763,7 @@ const RepositoryDetail = () => {
 										))}
 									</tbody>
 								</table>
-							</div>
+							</TableShell>
 
 							{/* Mobile cards */}
 							<div className="md:hidden divide-y divide-secondary-200 dark:divide-secondary-600">
@@ -840,7 +849,7 @@ const RepositoryDetail = () => {
 											type="button"
 											onClick={() => setCurrentPage(currentPage - 1)}
 											disabled={currentPage === 1}
-											className="px-3 py-1 text-sm border border-secondary-300 dark:border-secondary-600 rounded disabled:opacity-50 disabled:cursor-not-allowed hover:bg-secondary-50 dark:hover:bg-secondary-700"
+											className="btn-outline px-3 py-1 disabled:opacity-50 disabled:cursor-not-allowed"
 										>
 											Previous
 										</button>
@@ -851,7 +860,7 @@ const RepositoryDetail = () => {
 											type="button"
 											onClick={() => setCurrentPage(currentPage + 1)}
 											disabled={currentPage === totalPages}
-											className="px-3 py-1 text-sm border border-secondary-300 dark:border-secondary-600 rounded disabled:opacity-50 disabled:cursor-not-allowed hover:bg-secondary-50 dark:hover:bg-secondary-700"
+											className="btn-outline px-3 py-1 disabled:opacity-50 disabled:cursor-not-allowed"
 										>
 											Next
 										</button>
@@ -896,6 +905,10 @@ const RepositoryDetail = () => {
 						<div className="flex items-center justify-center py-12">
 							<RefreshCw className="h-8 w-8 animate-spin text-primary-600" />
 						</div>
+					) : failedToLoad(packagesQuery) ? (
+						<div className="p-6">
+							<LoadError query={packagesQuery} what="the packages" />
+						</div>
 					) : packages.length === 0 ? (
 						<div className="text-center py-8">
 							<Package className="h-12 w-12 text-secondary-400 mx-auto mb-4" />
@@ -908,20 +921,20 @@ const RepositoryDetail = () => {
 					) : (
 						<>
 							{/* Desktop table */}
-							<div className="hidden md:block">
+							<TableShell className="hidden md:block">
 								<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 									<thead className="bg-secondary-50 dark:bg-secondary-700">
 										<tr>
-											<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+											<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
 												Package Name
 											</th>
-											<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+											<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
 												Latest Version
 											</th>
-											<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+											<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
 												Status
 											</th>
-											<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+											<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
 												Installed On
 											</th>
 										</tr>
@@ -944,7 +957,7 @@ const RepositoryDetail = () => {
 													)}
 												</td>
 												<td className="px-6 py-4 whitespace-nowrap text-sm text-secondary-900 dark:text-white">
-													{pkg.latest_version || "—"}
+													{pkg.latest_version || "-"}
 												</td>
 												<td className="px-6 py-4 whitespace-nowrap">
 													{getPackageStatusBadge(pkg.stats)}
@@ -959,7 +972,7 @@ const RepositoryDetail = () => {
 										))}
 									</tbody>
 								</table>
-							</div>
+							</TableShell>
 
 							{/* Mobile cards */}
 							<div className="md:hidden divide-y divide-secondary-200 dark:divide-secondary-600">
@@ -977,7 +990,7 @@ const RepositoryDetail = () => {
 											{getPackageStatusBadge(pkg.stats)}
 										</div>
 										<div className="flex items-center justify-between text-xs text-secondary-500 dark:text-secondary-400">
-											<span>{pkg.latest_version || "—"}</span>
+											<span>{pkg.latest_version || "-"}</span>
 											<span>
 												{pkg.stats?.totalInstalls || 0}{" "}
 												{(pkg.stats?.totalInstalls || 0) === 1
@@ -1014,7 +1027,7 @@ const RepositoryDetail = () => {
 											type="button"
 											onClick={() => setPackagesPage(packagesPage - 1)}
 											disabled={packagesPage === 1}
-											className="px-3 py-1 text-sm border border-secondary-300 dark:border-secondary-600 rounded disabled:opacity-50 disabled:cursor-not-allowed hover:bg-secondary-50 dark:hover:bg-secondary-700"
+											className="btn-outline px-3 py-1 disabled:opacity-50 disabled:cursor-not-allowed"
 										>
 											Previous
 										</button>
@@ -1025,7 +1038,7 @@ const RepositoryDetail = () => {
 											type="button"
 											onClick={() => setPackagesPage(packagesPage + 1)}
 											disabled={packagesPage === packagesPagination.pages}
-											className="px-3 py-1 text-sm border border-secondary-300 dark:border-secondary-600 rounded disabled:opacity-50 disabled:cursor-not-allowed hover:bg-secondary-50 dark:hover:bg-secondary-700"
+											className="btn-outline px-3 py-1 disabled:opacity-50 disabled:cursor-not-allowed"
 										>
 											Next
 										</button>

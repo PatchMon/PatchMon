@@ -1,8 +1,10 @@
 package context
 
 import (
+	stdctx "context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -15,6 +17,34 @@ const reloadSecretHeader = "X-Registry-Reload-Secret"
 // secureCompare performs a constant-time comparison to prevent timing attacks on secrets.
 func secureCompare(a, b string) bool {
 	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
+
+// RequireSecretHeader admits only requests whose header carries the configured secret; an empty secret admits none.
+func RequireSecretHeader(header, secret string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if secret == "" || !secureCompare(r.Header.Get(header), secret) {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// RequireRegisteredHost answers 404 unknown_context unless X-Forwarded-Host names an active context in the registry.
+func RequireRegisteredHost(registry *Registry) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if registry.GetByHost(ForwardedHost(r)) == nil {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusNotFound)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": "No context matches this host", "code": "unknown_context"})
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 }
 
 // RegistryReloadHandler returns a handler for POST /api/v1/internal/reload-registry-map.
@@ -44,17 +74,19 @@ func RegistryReloadHandler(registry *Registry, reloadSecret string) http.Handler
 // When X-Forwarded-Host is absent (e.g. health checks, direct connections), defaultDB and defaultRDB are injected if non-nil.
 func Middleware(registry *Registry, poolCache *PoolCache, redisCache *RedisCache, defaultDB *database.DB, defaultRDB *redis.Client, reloadSecret string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
+		serveDefault := func(w http.ResponseWriter, r *http.Request) {
+			ctx := r.Context()
+			if defaultDB != nil {
+				ctx = WithDB(ctx, defaultDB)
+			}
+			if defaultRDB != nil {
+				ctx = WithRedis(ctx, defaultRDB)
+			}
+			next.ServeHTTP(w, r.WithContext(ctx))
+		}
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			host := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
-			if host == "" {
-				ctx := r.Context()
-				if defaultDB != nil {
-					ctx = WithDB(ctx, defaultDB)
-				}
-				if defaultRDB != nil {
-					ctx = WithRedis(ctx, defaultRDB)
-				}
-				next.ServeHTTP(w, r.WithContext(ctx))
+			if strings.TrimSpace(ForwardedHostHeader(r)) == "" {
+				serveDefault(w, r)
 				return
 			}
 
@@ -63,7 +95,17 @@ func Middleware(registry *Registry, poolCache *PoolCache, redisCache *RedisCache
 				return
 			}
 
-			db, err := poolCache.GetOrCreate(r.Context(), host)
+			host := ForwardedHost(r)
+			entry := registry.GetByHost(host)
+			db, release, err := poolCache.acquire(withPatience(r.Context(), requestPatience(r)), entry)
+			if errors.Is(err, ErrUpgrading) {
+				if r.URL.Path == healthPath {
+					serveDefault(w, r)
+					return
+				}
+				writeUpgrading(w, r)
+				return
+			}
 			if err != nil {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusServiceUnavailable)
@@ -83,12 +125,11 @@ func Middleware(registry *Registry, poolCache *PoolCache, redisCache *RedisCache
 				return
 			}
 
-			ctx := WithDB(r.Context(), db)
+			defer release()
 
-			// Inject host registry entry so handlers can check package limits (MaxUsers, MaxHosts, Modules).
-			if entry := registry.GetByHost(host); entry != nil {
-				ctx = WithEntry(ctx, entry)
-			}
+			ctx := WithDB(r.Context(), db)
+			ctx = WithEntry(ctx, entry)
+			ctx = stdctx.WithValue(ctx, requestHostContextKey, host)
 
 			// Resolve per-host Redis; falls back to defaultRDB if no Redis credentials in registry.
 			if redisCache != nil {
@@ -134,6 +175,7 @@ func ReloadHandler(poolCache *PoolCache, redisCache *RedisCache, reloadSecret st
 			http.Error(w, "host query param required", http.StatusBadRequest)
 			return
 		}
+		host = poolCache.CanonicalHost(host)
 		if poolCache != nil {
 			poolCache.Evict(host)
 		}

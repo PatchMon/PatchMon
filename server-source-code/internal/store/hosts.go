@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
@@ -15,9 +16,28 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// ErrEnrolmentDailyLimit means the enrolment token has created as many hosts today as it may.
+var ErrEnrolmentDailyLimit = errors.New("the enrolment token's daily host limit is reached")
+
+// ErrEnrolmentTokenUnusable means the enrolment token was deleted, switched off or expired before the host was created.
+var ErrEnrolmentTokenUnusable = errors.New("the enrolment token can no longer be used")
+
 // HostsStore provides host access via sqlc.
 type HostsStore struct {
-	db database.DBProvider
+	db    database.DBProvider
+	seats SeatPolicy
+}
+
+// SeatPolicy prepares, outside any transaction, the check that admits or refuses a new host under the seat lock.
+type SeatPolicy interface {
+	SeatCheck(ctx context.Context, h *models.Host) (func(context.Context, SeatTx) error, error)
+	HostsChanged(ctx context.Context)
+}
+
+// WithSeatPolicy makes every Create run the policy under the seat lock.
+func (s *HostsStore) WithSeatPolicy(p SeatPolicy) *HostsStore {
+	s.seats = p
+	return s
 }
 
 // NewHostsStore creates a new hosts store.
@@ -25,18 +45,26 @@ func NewHostsStore(db database.DBProvider) *HostsStore {
 	return &HostsStore{db: db}
 }
 
-// List returns all hosts.
-func (s *HostsStore) List(ctx context.Context) ([]models.Host, error) {
+// List returns all hosts, or those in ids, with only the fields ListHosts reads.
+func (s *HostsStore) List(ctx context.Context, ids ...string) ([]models.Host, error) {
 	d := s.db.DB(ctx)
-	rows, err := d.Queries.ListHosts(ctx)
+	rows, err := d.Queries.ListHosts(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]models.Host, len(rows))
 	for i, h := range rows {
-		out[i] = *dbHostToModel(h)
+		out[i] = listedHost(h)
 	}
 	return out, nil
+}
+
+func listedHost(h db.ListHostsRow) models.Host {
+	return models.Host{
+		ID: h.ID, FriendlyName: h.FriendlyName, Hostname: h.Hostname, IP: h.Ip, OSType: h.OsType, OSVersion: h.OsVersion, Architecture: h.Architecture,
+		Status: h.Status, LastUpdate: pgTime(h.LastUpdate), AgentVersion: h.AgentVersion, DockerEnabled: h.DockerEnabled, NeedsReboot: h.NeedsReboot,
+		ApiID: h.ApiID, HostDownAlertsEnabled: h.HostDownAlertsEnabled, ReadOnlyAt: pgTimePtr(h.ReadOnlyAt),
+	}
 }
 
 // ListPaginated returns hosts with pagination.
@@ -133,6 +161,52 @@ func (s *HostsStore) Count(ctx context.Context) (int, error) {
 	return int(n), nil
 }
 
+// GetWithInventory returns a host with its disks, interfaces, DNS servers and installation events, which can take megabytes. The other
+// lookups leave them empty.
+func (s *HostsStore) GetWithInventory(ctx context.Context, id string) (*models.Host, error) {
+	rows, err := s.db.DB(ctx).Queries.GetHostsByIDs(ctx, []string{id})
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	return dbHostToModel(rows[0]), nil
+}
+
+// AnyInterfaceAddress reports whether match holds for an address of the host's interfaces. It keeps one address at a time.
+func (s *HostsStore) AnyInterfaceAddress(ctx context.Context, id string, match func(string) bool) (bool, error) {
+	rows, err := s.db.DB(ctx).Raw(ctx, `SELECT a->>'address' FROM hosts h,
+		jsonb_array_elements(CASE WHEN jsonb_typeof(h.network_interfaces) = 'array' THEN h.network_interfaces ELSE '[]' END) i,
+		jsonb_array_elements(CASE WHEN jsonb_typeof(i->'addresses') = 'array' THEN i->'addresses' ELSE '[]' END) a
+		WHERE h.id = $1 AND jsonb_typeof(a->'address') = 'string'`, id)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var address string
+		if err := rows.Scan(&address); err != nil {
+			return false, err
+		}
+		if match(address) {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
+}
+
+// TopByUpdates returns the hosts with the most pending updates, of hostIDs only when it is not nil.
+func (s *HostsStore) TopByUpdates(ctx context.Context, hostIDs []string, limit int) ([]db.TopHostsByUpdatesRow, error) {
+	return s.db.DB(ctx).Queries.TopHostsByUpdates(ctx, db.TopHostsByUpdatesParams{HostIds: hostIDs, RowLimit: safeconv.ClampToInt32(limit)})
+}
+
+// ReadSize returns how much GetWithInventory and the host page read for a host, all 0 when there is no such host.
+func (s *HostsStore) ReadSize(ctx context.Context, id string) (db.GetHostReadSizeRow, error) {
+	size, err := s.db.DB(ctx).Queries.GetHostReadSize(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return size, nil
+	}
+	return size, err
+}
+
 // GetByID returns a host by ID.
 func (s *HostsStore) GetByID(ctx context.Context, id string) (*models.Host, error) {
 	hosts, err := s.GetByIDs(ctx, []string{id})
@@ -148,13 +222,13 @@ func (s *HostsStore) GetByIDs(ctx context.Context, ids []string) ([]models.Host,
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	rows, err := d.Queries.GetHostsByIDs(ctx, ids)
+	rows, err := d.Queries.GetCompactHostsByIDs(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
 	byID := make(map[string]models.Host)
 	for _, h := range rows {
-		byID[h.ID] = *dbHostToModel(h)
+		byID[h.ID] = *dbHostToModel(db.Host(h))
 	}
 	ordered := make([]models.Host, 0, len(ids))
 	for _, id := range ids {
@@ -168,11 +242,11 @@ func (s *HostsStore) GetByIDs(ctx context.Context, ids []string) ([]models.Host,
 // GetByApiID returns a host by api_id.
 func (s *HostsStore) GetByApiID(ctx context.Context, apiID string) (*models.Host, error) {
 	d := s.db.DB(ctx)
-	h, err := d.Queries.GetHostByApiID(ctx, apiID)
+	h, err := d.Queries.GetCompactHostByApiID(ctx, apiID)
 	if err != nil {
 		return nil, err
 	}
-	return dbHostToModel(h), nil
+	return dbHostToModel(db.Host(h)), nil
 }
 
 // GetByMachineIDAndName returns the oldest host whose enrolment or reported
@@ -184,14 +258,14 @@ func (s *HostsStore) GetByMachineIDAndName(ctx context.Context, machineID, frien
 		return nil, nil
 	}
 	d := s.db.DB(ctx)
-	h, err := d.Queries.GetHostByMachineIDAndName(ctx, db.GetHostByMachineIDAndNameParams{NormalisedMachineID: norm, FriendlyName: friendlyName})
+	id, err := d.Queries.GetHostIDByMachineIDAndName(ctx, db.GetHostIDByMachineIDAndNameParams{NormalisedMachineID: norm, FriendlyName: friendlyName})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	return dbHostToModel(h), nil
+	return s.GetByID(ctx, id)
 }
 
 // ListExistingApiIDs returns requested api_ids that exist in this database context.
@@ -213,6 +287,13 @@ func (s *HostsStore) ListExistingApiIDs(ctx context.Context, apiIDs []string) (m
 
 // Create creates a new host.
 func (s *HostsStore) Create(ctx context.Context, h *models.Host) error {
+	return s.CreateWithGroups(ctx, h, nil, nil)
+}
+
+// CreateWithGroups creates the host and its group memberships in one transaction, which also counts a host with an
+// enrolment token against that token's daily limit (ErrEnrolmentDailyLimit) and needs the token to be usable (ErrEnrolmentTokenUnusable). With a check it runs
+// the policy write check around the memberships, so a refused group leaves no host behind.
+func (s *HostsStore) CreateWithGroups(ctx context.Context, h *models.Host, groupIDs []string, check PolicyWriteCheck) error {
 	d := s.db.DB(ctx)
 	if h.ID == "" {
 		h.ID = uuid.New().String()
@@ -222,7 +303,7 @@ func (s *HostsStore) Create(ctx context.Context, h *models.Host) error {
 	h.UpdatedAt = now
 	h.LastUpdate = now
 	pgNow := pgtime.From(now)
-	return d.Queries.CreateHost(ctx, db.CreateHostParams{
+	params := db.CreateHostParams{
 		ID:                     h.ID,
 		MachineID:              h.MachineID,
 		FriendlyName:           h.FriendlyName,
@@ -244,7 +325,85 @@ func (s *HostsStore) Create(ctx context.Context, h *models.Host) error {
 		ExpectedPlatform:       h.ExpectedPlatform,
 		EnrolmentTokenID:       h.EnrolmentTokenID,
 		EnrolmentMachineID:     h.EnrolmentMachineID,
-	})
+	}
+	if s.seats == nil && len(groupIDs) == 0 && h.EnrolmentTokenID == nil {
+		return d.Queries.CreateHost(ctx, params)
+	}
+	var seatCheck func(context.Context, SeatTx) error
+	if s.seats != nil {
+		c, err := s.seats.SeatCheck(ctx, h)
+		if err != nil {
+			return err
+		}
+		seatCheck = c
+	}
+	tx, err := d.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	q := d.Queries.WithTx(tx)
+	if check != nil && len(groupIDs) > 0 {
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtext('policies_write'))"); err != nil {
+			return err
+		}
+	}
+	if h.EnrolmentTokenID != nil {
+		n, err := q.ReserveAutoEnrollmentHost(ctx, *h.EnrolmentTokenID)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			usable, err := q.AutoEnrollmentTokenUsable(ctx, *h.EnrolmentTokenID)
+			if err != nil {
+				return err
+			}
+			if !usable {
+				return ErrEnrolmentTokenUnusable
+			}
+			return ErrEnrolmentDailyLimit
+		}
+	}
+	if seatCheck != nil {
+		if err := q.LicenseSeatLock(ctx); err != nil {
+			return err
+		}
+		if err := seatCheck(ctx, SeatTx{q: q}); err != nil {
+			return err
+		}
+	}
+	if err := q.CreateHost(ctx, params); err != nil {
+		return err
+	}
+	if len(groupIDs) > 0 {
+		if h.EnrolmentTokenID != nil {
+			if _, err := tx.Exec(ctx, `SELECT set_config('patchmon.enrolment_token_id', $1, true)`, *h.EnrolmentTokenID); err != nil {
+				return err
+			}
+		}
+		if check != nil {
+			if err := check.Before(ctx, q); err != nil {
+				return err
+			}
+		}
+		for _, gid := range groupIDs {
+			if err := q.InsertHostGroupMembership(ctx, db.InsertHostGroupMembershipParams{ID: uuid.New().String(), HostID: h.ID, HostGroupID: gid}); err != nil {
+				return err
+			}
+		}
+		if check != nil {
+			if err := check.After(ctx, q); err != nil {
+				return err
+			}
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	if s.seats != nil {
+		s.seats.HostsChanged(ctx)
+	}
+	return nil
 }
 
 // ReissueApiKey replaces the API key of a host that no agent has ever reported
@@ -340,15 +499,6 @@ func (s *HostsStore) UpdateAutoUpdate(ctx context.Context, id string, autoUpdate
 	})
 }
 
-// UpdateHostDownAlerts updates a host's host_down_alerts_enabled setting.
-func (s *HostsStore) UpdateHostDownAlerts(ctx context.Context, id string, enabled *bool) error {
-	d := s.db.DB(ctx)
-	return d.Queries.UpdateHostDownAlerts(ctx, db.UpdateHostDownAlertsParams{
-		HostDownAlertsEnabled: enabled,
-		ID:                    id,
-	})
-}
-
 // UpdateDockerEnabled updates a host's docker_enabled setting. When the
 // operator transitions docker from disabled → enabled, docker_hash is also
 // cleared so the next agent ping is forced to ship a full docker payload.
@@ -415,6 +565,25 @@ func (s *HostsStore) UpdateComplianceScannerStatus(ctx context.Context, id strin
 // PatchRunInProgressMessage is returned when an agent update is refused because the host is patching.
 const PatchRunInProgressMessage = "A patch run is in progress on this host. Try again when it finishes."
 
+// Why a host's agent must not restart now.
+const (
+	AgentBusyPatching  = "patch_run"
+	AgentBusyRebooting = "reboot"
+)
+
+// AgentBusy is why the host's agent must not restart now, or empty: a restart ends a patch run and, on agents
+// before 2.2.0, the countdown of a reboot.
+func (s *HostsStore) AgentBusy(ctx context.Context, hostID string) (string, error) {
+	q := s.db.DB(ctx).Queries
+	if hold, err := runHold(ctx, q, hostID); err != nil || hold != nil {
+		return AgentBusyPatching, err
+	}
+	if rebooting, err := q.HostRebootUnderWay(ctx, hostID); err != nil || rebooting {
+		return AgentBusyRebooting, err
+	}
+	return "", nil
+}
+
 // HasActivePatchRun reports whether the host has a queued, validating or running patch run.
 func (s *HostsStore) HasActivePatchRun(ctx context.Context, hostID string) (bool, error) {
 	d := s.db.DB(ctx)
@@ -434,6 +603,12 @@ func (s *HostsStore) SetAwaitingPostPatchReport(ctx context.Context, hostID stri
 		AwaitingPostPatchReportRunID: patchRunID,
 		ID:                           hostID,
 	})
+}
+
+// RestoreAwaitingPostPatchReport marks the host as awaiting runID's post-patch report unless it already awaits one or runID no longer waits for a verdict.
+func (s *HostsStore) RestoreAwaitingPostPatchReport(ctx context.Context, hostID, runID string) (bool, error) {
+	n, err := s.db.DB(ctx).Queries.RestoreHostAwaitingPostPatchReport(ctx, db.RestoreHostAwaitingPostPatchReportParams{HostID: hostID, RunID: &runID})
+	return n > 0, err
 }
 
 // UpdateApiCredentials updates api_id and api_key for a host.
@@ -478,6 +653,8 @@ type HostCheckin struct {
 	Hashes            HostHashes
 	ReportedHostID    *string
 	Identity          IdentityFingerprintState
+	Seat              models.Host
+	AgentPermissions  []byte
 }
 
 // IdentityFingerprintState is the stored clone-detection state for a host.
@@ -511,12 +688,27 @@ func (s *HostsStore) GetCheckin(ctx context.Context, apiID string) (*HostCheckin
 			DockerHash:     row.DockerHash,
 			ComplianceHash: row.ComplianceHash,
 		},
-		ReportedHostID: row.ReportedHostID,
+		ReportedHostID:   row.ReportedHostID,
+		AgentPermissions: row.AgentPermissions,
 		Identity: IdentityFingerprintState{
 			Fingerprint:     row.IdentityFingerprint,
 			PrevFingerprint: row.IdentityPrevFingerprint,
 			ChangedAt:       pgTimePtr(row.IdentityFingerprintChangedAt),
 			ConflictAt:      pgTimePtr(row.IdentityConflictAt),
+		},
+		Seat: models.Host{
+			ID:                     row.ID,
+			ApiID:                  apiID,
+			Status:                 row.Status,
+			CreatedAt:              row.CreatedAt.Time,
+			LastUpdate:             row.LastUpdate.Time,
+			MachineID:              row.MachineID,
+			OSType:                 row.OsType,
+			PackageManager:         row.PackageManager,
+			ExpectedPlatform:       row.ExpectedPlatform,
+			LicenseRefusedPlatform: row.LicenseRefusedPlatform,
+			ReadOnlyAt:             pgTimePtr(row.ReadOnlyAt),
+			ReadOnlyReleasedAt:     pgTimePtr(row.ReadOnlyReleasedAt),
 		},
 	}, nil
 }
@@ -543,6 +735,8 @@ type HostMetricsParams struct {
 	// ConfigVersion and ReportedHostID must already be validated.
 	ConfigVersion  *string
 	ReportedHostID *string
+	// AgentPermissions is the agent's reported host policy, already normalised; nil leaves it unchanged.
+	AgentPermissions []byte
 }
 
 // UpdateMetrics writes ping-side volatile metrics. Every column is guarded so a
@@ -550,21 +744,36 @@ type HostMetricsParams struct {
 func (s *HostsStore) UpdateMetrics(ctx context.Context, id string, m HostMetricsParams) error {
 	d := s.db.DB(ctx)
 	return d.Queries.UpdateHostMetrics(ctx, db.UpdateHostMetricsParams{
-		CpuCores:       m.CPUCores,
-		CpuModel:       m.CPUModel,
-		RamInstalled:   m.RAMInstalled,
-		SwapSize:       m.SwapSize,
-		DiskDetails:    m.DiskDetails,
-		SystemUptime:   m.SystemUptime,
-		BootTime:       pgtime.FromPtrTz(m.BootTime),
-		LoadAverage:    m.LoadAverage,
-		NeedsReboot:    m.NeedsReboot,
-		RebootReason:   m.RebootReason,
-		AgentVersion:   m.AgentVersion,
-		ConfigVersion:  m.ConfigVersion,
-		ReportedHostID: m.ReportedHostID,
-		ID:             id,
+		CpuCores:         m.CPUCores,
+		CpuModel:         cutCopy(m.CPUModel, maxShortText),
+		RamInstalled:     m.RAMInstalled,
+		SwapSize:         m.SwapSize,
+		DiskDetails:      m.DiskDetails,
+		SystemUptime:     cutCopy(m.SystemUptime, maxShortText),
+		BootTime:         pgtime.FromPtrTz(m.BootTime),
+		LoadAverage:      m.LoadAverage,
+		NeedsReboot:      m.NeedsReboot,
+		RebootReason:     cutCopy(m.RebootReason, maxLineText),
+		AgentVersion:     cutCopy(m.AgentVersion, maxShortText),
+		ConfigVersion:    m.ConfigVersion,
+		ReportedHostID:   m.ReportedHostID,
+		AgentPermissions: m.AgentPermissions,
+		ID:               id,
 	})
+}
+
+// SetAgentPermissions stores the host policy an agent reported on a full report.
+func (s *HostsStore) SetAgentPermissions(ctx context.Context, id string, perms []byte) error {
+	return s.db.DB(ctx).Queries.SetHostAgentPermissions(ctx, db.SetHostAgentPermissionsParams{ID: id, AgentPermissions: perms})
+}
+
+// SetInstallWarning stores the agent's install-integrity warning; nil leaves it unchanged.
+func (s *HostsStore) SetInstallWarning(ctx context.Context, id string, warning *string) error {
+	w := normaliseInstallWarning(warning)
+	if w == nil {
+		return nil
+	}
+	return s.db.DB(ctx).Queries.SetHostInstallWarning(ctx, db.SetHostInstallWarningParams{ID: id, InstallWarning: *w})
 }
 
 // UpdateDockerHash sets docker_hash on the host. Called from the docker
@@ -600,7 +809,14 @@ func (s *HostsStore) UpdateComplianceHash(ctx context.Context, id, hash string) 
 // Delete deletes a host.
 func (s *HostsStore) Delete(ctx context.Context, id string) error {
 	d := s.db.DB(ctx)
-	return d.Queries.DeleteHost(ctx, id)
+	if err := d.Queries.DeleteHost(ctx, id); err != nil {
+		return err
+	}
+	matchAfterHostDelete(ctx, d)
+	if s.seats != nil {
+		s.seats.HostsChanged(ctx)
+	}
+	return nil
 }
 
 // DeleteMany deletes multiple hosts.
@@ -611,6 +827,10 @@ func (s *HostsStore) DeleteMany(ctx context.Context, ids []string) (int64, error
 	}
 	if err := d.Queries.DeleteHostsByIDs(ctx, ids); err != nil {
 		return 0, err
+	}
+	matchAfterHostDelete(ctx, d)
+	if s.seats != nil {
+		s.seats.HostsChanged(ctx)
 	}
 	return int64(len(ids)), nil
 }
@@ -644,47 +864,139 @@ func (s *HostsStore) GetHostGroupsForHosts(ctx context.Context, hostIDs []string
 	return out, nil
 }
 
-// SetHostGroups replaces host group memberships for a host. The delete and the
-// inserts must be atomic: a failed insert would otherwise leave the host with
-// fewer groups than it started with.
-func (s *HostsStore) SetHostGroups(ctx context.Context, hostID string, groupIDs []string) error {
+// SetHostGroupsChecked replaces the group memberships of every host in one transaction, with the
+// policy write check run before and after.
+func (s *HostsStore) SetHostGroupsChecked(ctx context.Context, hostIDs, groupIDs []string, check PolicyWriteCheck) error {
+	return policyWrite(ctx, s.db.DB(ctx), check, func(_ pgx.Tx, q *db.Queries) error {
+		for _, hid := range hostIDs {
+			if err := q.DeleteHostGroupMembershipsExcept(ctx, db.DeleteHostGroupMembershipsExceptParams{HostID: hid, KeepGroupIds: emptyIfNil(groupIDs)}); err != nil {
+				return err
+			}
+			for _, gid := range groupIDs {
+				if err := q.InsertHostGroupMembership(ctx, db.InsertHostGroupMembershipParams{ID: uuid.New().String(), HostID: hid, HostGroupID: gid}); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+}
+
+// ErrOutsideHostGroups means a host is in none of the host groups that a credential is limited to.
+var ErrOutsideHostGroups = errors.New("the host is outside the credential's host groups")
+
+// HostEdit is what an edit changes. Nil fields stay as they are.
+type HostEdit struct {
+	FriendlyName *string
+	SetNotes     bool
+	Notes        *string
+	GroupIDs     *[]string
+	// Within limits the edit to a host in one of these groups, and to its memberships of them. Nil means no limit.
+	Within []string
+}
+
+// lockHost locks a host and then its memberships of within, in the order in which deleting a host takes them. With within it first
+// takes the policies_write lock, as every change of memberships does. It returns
+// pgx.ErrNoRows for a host that is gone, and ErrOutsideHostGroups for one in none of the groups.
+func lockHost(ctx context.Context, q *db.Queries, hostID string, within []string) error {
+	if within != nil {
+		if err := q.LockPolicyWrites(ctx); err != nil {
+			return err
+		}
+	}
+	if _, err := q.LockHostRow(ctx, hostID); err != nil || within == nil {
+		return err
+	}
+	return lockWithin(ctx, q, hostID, within)
+}
+
+// lockWithin locks the memberships of within of a host that is locked already. It returns ErrOutsideHostGroups for a host in none.
+func lockWithin(ctx context.Context, q *db.Queries, hostID string, within []string) error {
+	in, err := q.LockHostGroupMembershipsWithin(ctx, db.LockHostGroupMembershipsWithinParams{HostID: hostID, GroupIds: within})
+	if err == nil && len(in) == 0 {
+		err = ErrOutsideHostGroups
+	}
+	return err
+}
+
+// EditHost makes all changes of e or none, with the policy write check run before and after a change of the groups.
+func (s *HostsStore) EditHost(ctx context.Context, hostID string, e HostEdit, check PolicyWriteCheck) error {
+	if e.GroupIDs == nil {
+		check = nil
+	}
+	return policyWrite(ctx, s.db.DB(ctx), check, func(_ pgx.Tx, q *db.Queries) error {
+		if err := lockHost(ctx, q, hostID, e.Within); err != nil {
+			return err
+		}
+		if e.GroupIDs != nil {
+			var err error
+			if e.Within != nil {
+				err = q.DeleteHostGroupMembershipsWithin(ctx, db.DeleteHostGroupMembershipsWithinParams{HostID: hostID, WithinGroupIds: e.Within, KeepGroupIds: emptyIfNil(*e.GroupIDs)})
+			} else {
+				err = q.DeleteHostGroupMembershipsExcept(ctx, db.DeleteHostGroupMembershipsExceptParams{HostID: hostID, KeepGroupIds: emptyIfNil(*e.GroupIDs)})
+			}
+			if err != nil {
+				return err
+			}
+			for _, gid := range *e.GroupIDs {
+				if err := q.InsertHostGroupMembership(ctx, db.InsertHostGroupMembershipParams{ID: uuid.New().String(), HostID: hostID, HostGroupID: gid}); err != nil {
+					return err
+				}
+			}
+		}
+		if e.FriendlyName != nil {
+			if err := q.UpdateHostFriendlyName(ctx, db.UpdateHostFriendlyNameParams{FriendlyName: *e.FriendlyName, ID: hostID}); err != nil {
+				return err
+			}
+		}
+		if e.SetNotes {
+			return q.UpdateHostNotes(ctx, db.UpdateHostNotesParams{Notes: e.Notes, ID: hostID})
+		}
+		return nil
+	})
+}
+
+// DeleteWithin deletes a host that is in one of the groups of within, or any host when it is nil.
+func (s *HostsStore) DeleteWithin(ctx context.Context, id string, within []string) error {
+	if within == nil {
+		return s.Delete(ctx, id)
+	}
 	d := s.db.DB(ctx)
 	tx, err := d.Begin(ctx)
 	if err != nil {
 		return err
 	}
-	// Uncancellable so a cancelled request cannot return an aborted connection
-	// to the pool.
-	defer func() {
-		rollbackCtx := context.WithoutCancel(ctx)
-		_ = tx.Rollback(rollbackCtx)
-	}()
-
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	q := d.Queries.WithTx(tx)
-	if err := q.DeleteHostGroupMemberships(ctx, hostID); err != nil {
+	if err := lockHost(ctx, q, id, within); err != nil {
 		return err
 	}
-	for _, gid := range groupIDs {
-		if err := q.InsertHostGroupMembership(ctx, db.InsertHostGroupMembershipParams{
-			ID:          uuid.New().String(),
-			HostID:      hostID,
-			HostGroupID: gid,
-		}); err != nil {
-			return err
-		}
+	if err := q.DeleteHost(ctx, id); err != nil {
+		return err
 	}
-	return tx.Commit(ctx)
-}
-
-// SetHostGroupsBulk updates group memberships for multiple hosts, one
-// transaction per host.
-func (s *HostsStore) SetHostGroupsBulk(ctx context.Context, hostIDs, groupIDs []string) error {
-	for _, hid := range hostIDs {
-		if err := s.SetHostGroups(ctx, hid, groupIDs); err != nil {
-			return err
-		}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	matchAfterHostDelete(ctx, d)
+	if s.seats != nil {
+		s.seats.HostsChanged(ctx)
 	}
 	return nil
+}
+
+// AddHostGroupsChecked adds every host to the groups in one transaction and keeps its other
+// memberships, with the policy write check run before and after.
+func (s *HostsStore) AddHostGroupsChecked(ctx context.Context, hostIDs, groupIDs []string, check PolicyWriteCheck) error {
+	return policyWrite(ctx, s.db.DB(ctx), check, func(_ pgx.Tx, q *db.Queries) error {
+		for _, hid := range hostIDs {
+			for _, gid := range groupIDs {
+				if err := q.InsertHostGroupMembership(ctx, db.InsertHostGroupMembershipParams{ID: uuid.New().String(), HostID: hid, HostGroupID: gid}); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
 }
 
 // HostPackageStats holds package counts for a host (for scoped API include=stats).
@@ -695,11 +1007,14 @@ type HostPackageStats struct {
 }
 
 // ListForScopedApi returns hosts optionally filtered by group IDs, with host groups and optional package stats.
-// If groupIDs is empty, all hosts are returned. If includeStats is true, statsMap is populated per host ID.
-func (s *HostsStore) ListForScopedApi(ctx context.Context, groupIDs []string, includeStats bool) (hosts []models.Host, groupsMap map[string][]models.HostGroup, statsMap map[string]HostPackageStats, err error) {
+// If groupIDs is empty, all hosts are returned. Unless it is nil, within keeps the hosts to those in one of its groups. If includeStats is true, statsMap is populated per host ID.
+func (s *HostsStore) ListForScopedApi(ctx context.Context, groupIDs, within []string, includeStats bool) (hosts []models.Host, groupsMap map[string][]models.HostGroup, statsMap map[string]HostPackageStats, err error) {
 	d := s.db.DB(ctx)
 	var hostIDs []string
 	if len(groupIDs) == 0 {
+		groupIDs = within
+	}
+	if within == nil && len(groupIDs) == 0 {
 		all, err := s.List(ctx)
 		if err != nil {
 			return nil, nil, nil, err
@@ -709,17 +1024,22 @@ func (s *HostsStore) ListForScopedApi(ctx context.Context, groupIDs []string, in
 			hostIDs = append(hostIDs, h.ID)
 		}
 	} else {
-		hostIDs, err = d.Queries.GetHostIDsByGroupIDs(ctx, groupIDs)
+		hostIDs, err = d.Queries.GetHostIDsInGroups(ctx, db.GetHostIDsInGroupsParams{GroupIds: groupIDs, Within: within})
 		if err != nil {
 			return nil, nil, nil, err
 		}
 		if len(hostIDs) == 0 {
 			return []models.Host{}, make(map[string][]models.HostGroup), nil, nil
 		}
-		hosts, err = s.GetByIDs(ctx, hostIDs)
+		hosts, err = s.List(ctx, hostIDs...)
 		if err != nil {
 			return nil, nil, nil, err
 		}
+		place := make(map[string]int, len(hostIDs))
+		for i, id := range hostIDs {
+			place[id] = i
+		}
+		slices.SortFunc(hosts, func(a, b models.Host) int { return place[a.ID] - place[b.ID] })
 	}
 
 	groupsMap, err = s.GetHostGroupsForHosts(ctx, hostIDs)
@@ -743,4 +1063,46 @@ func (s *HostsStore) ListForScopedApi(ctx context.Context, groupIDs []string, in
 	}
 
 	return hosts, groupsMap, statsMap, nil
+}
+
+// SetLicenseRefused records the platform a host's report declared when the licence refused it; empty clears it.
+func (s *HostsStore) SetLicenseRefused(ctx context.Context, id, platform string) error {
+	d := s.db.DB(ctx)
+	if platform == "" {
+		return d.Queries.ClearHostLicenseRefused(ctx, id)
+	}
+	return d.Queries.SetHostLicenseRefused(ctx, db.SetHostLicenseRefusedParams{ID: id, LicenseRefusedPlatform: &platform})
+}
+
+// Reasons a host's agent report was refused for its size.
+const (
+	ReportRejectedBodyTooLarge    = "report_body_too_large"
+	ReportRejectedTooManyPackages = "report_too_many_packages"
+	ReportRejectedTooManyEntries  = "report_too_many_entries"
+	ReportRejectedTextTooLong     = "report_text_too_long"
+)
+
+// MarkReportRejected flags a refused report, keeping the first refusal time; true means newly flagged.
+func (s *HostsStore) MarkReportRejected(ctx context.Context, id, reason, message string, at time.Time) (bool, error) {
+	d := s.db.DB(ctx)
+	return d.Queries.MarkHostReportRejected(ctx, db.MarkHostReportRejectedParams{
+		HostID:     id,
+		Reason:     reason,
+		Message:    message,
+		RejectedAt: pgtime.From(at),
+	})
+}
+
+// PackageStats returns the host's installed, outdated and security update counts.
+func (s *HostsStore) PackageStats(ctx context.Context, hostID string) (HostPackageStats, error) {
+	rows, err := s.db.DB(ctx).Queries.GetHostPackageStatsByHostIDs(ctx, []string{hostID})
+	if err != nil {
+		return HostPackageStats{}, err
+	}
+	for _, r := range rows {
+		if r.HostID == hostID {
+			return HostPackageStats{Total: int(r.Total), Outdated: int(r.Outdated), Security: int(r.Security)}, nil
+		}
+	}
+	return HostPackageStats{}, nil
 }

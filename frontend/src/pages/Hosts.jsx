@@ -6,73 +6,107 @@ import {
 } from "@tanstack/react-query";
 import {
 	AlertTriangle,
-	ArrowDown,
-	ArrowUp,
-	ArrowUpDown,
 	CheckCircle,
-	CheckSquare,
 	ChevronDown,
 	ChevronLeft,
 	ChevronRight,
 	Clock,
 	Columns,
-	Container,
 	Download,
-	ExternalLink,
 	Eye as EyeIcon,
 	EyeOff as EyeOffIcon,
 	Filter,
 	FolderPlus,
 	GripVertical,
 	Plus,
+	Power,
 	RefreshCw,
-	RotateCcw,
 	Search,
+	Send,
 	Server,
-	Shield,
-	Square,
 	Trash2,
 	Wifi,
 	WifiOff,
+	Wrench,
 	X,
 } from "lucide-react";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import {
+	useCallback,
+	useEffect,
+	useId,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import AddHostWizard from "../components/AddHostWizard";
-import HostStatusPills from "../components/HostStatusPills";
-import {
-	AgentVersionIndicators,
-	ConfigVersionValue,
-} from "../components/host/HostIdentity";
-import InlineEdit from "../components/InlineEdit";
-import InlineMultiGroupEdit from "../components/InlineMultiGroupEdit";
-import InlineToggle from "../components/InlineToggle";
+import BulkActionBar from "../components/BulkActionBar";
+import ErrorPanel from "../components/ErrorPanel";
+import CountUp from "../components/glass/CountUp";
+import OpenSnapshotsWarning from "../components/host/OpenSnapshotsWarning";
+import BulkApplyModal from "../components/hosts/BulkApplyModal";
+import { useCanFavouriteHosts } from "../components/hosts/FavouriteStar";
+import HostsGroupSection from "../components/hosts/HostsGroupSection";
+import { useFavouriteHosts } from "../components/hosts/useFavouriteHosts";
+import LoadError from "../components/LoadError";
+import CollapsibleSearch from "../components/layout/CollapsibleSearch";
+import PageHeader, { HeaderIconButton } from "../components/layout/PageHeader";
+import PageStats from "../components/layout/PageStats";
+import PatchWizard from "../components/PatchWizard";
+import RebootHostsModal from "../components/reboot/RebootHostsModal";
 import ModalPortal from "../components/ui/ModalPortal";
-import Tooltip from "../components/ui/Tooltip";
+import ScrollFades from "../components/ui/ScrollFades";
+import StatPill from "../components/ui/StatPill";
+import { useDialogFocus } from "../components/ui/useDialogFocus";
+import { useAuth } from "../contexts/AuthContext";
+import { useToast } from "../contexts/ToastContext";
 import {
+	CLIENT_STATUS_TEXT,
+	isClientHostColumn,
+	openColumnFilters,
+} from "../ee/msp/client/clientHosts";
+import { useClientMode } from "../ee/msp/useClientMode";
+import { useAllHosts } from "../hooks/useAllHosts";
+import {
+	HOSTS_COLUMN_BLANK,
 	HOSTS_SORT_FIELDS,
 	useHostsUrlFilters,
 } from "../hooks/useHostsUrlFilters";
+import {
+	liveFilterRefetchInterval,
+	useLiveFilterRefresh,
+} from "../hooks/useLiveFilterRefresh";
 import { usePageRefresh } from "../hooks/usePageRefresh";
+import { useReadinessNotice } from "../hooks/useReadinessNotice";
+import { useStableCallback } from "../hooks/useStableCallback";
 import { useTick } from "../hooks/useTick";
+import {
+	HOSTS_CHUNK_SIZE,
+	hostCountsQuery,
+	hostFilterOptionsQuery,
+	publicSettingsQuery,
+} from "../queries/pageQueries";
 import {
 	adminHostsAPI,
 	alertsAPI,
 	dashboardAPI,
-	formatLiveUptime,
-	formatRelativeTime,
 	hostGroupsAPI,
 	settingsAPI,
 	userPreferencesAPI,
 } from "../utils/api";
 import {
-	hasConfigVersionMismatch,
-	hasHostIdMismatch,
-	hasIdentityConflict,
-} from "../utils/hostIdentity";
-import { deriveReportingState } from "../utils/hostStatus";
-import { getOSDisplayName, OSIcon } from "../utils/osIcons.jsx";
+	downloadCsv,
+	fetchAllHostsForExport,
+	hostsExportFilename,
+	hostsToCsv,
+} from "../utils/hostsExport";
+import { KIND_FILTERS, UNNAMED_HYPERVISOR } from "../utils/hypervisorText";
+import { failedToLoad, isUnknown } from "../utils/loadErrors";
+import { getOSDisplayName } from "../utils/osIcons.jsx";
+import { patchRunsToast } from "../utils/patchingApi";
 import { invalidateHostScope } from "../utils/queryScopes";
+import { rebootHostRecord } from "../utils/rebootApi";
+import { fetchWsStatusBatches } from "../utils/wsStatus";
 
 // Everything the page renders, not just the table: the stat cards, the filter
 // dropdowns and the connection badge each have their own query.
@@ -85,42 +119,72 @@ const HOSTS_REFRESH_KEYS = [
 ];
 
 const HOSTS_PAGE_SIZE_OPTIONS = [25, 50, 100, 200, 500];
+export const HOSTS_PAGE_SIZE_ALL = "all";
 const HOSTS_DEFAULT_PAGE_SIZE = 50;
 const HOSTS_PAGE_SIZE_STORAGE_KEY = "hosts-page-size";
-const WS_STATUS_BATCH_SIZE = 200;
 
-// The Reporting and Connection filters depend on live WebSocket state the
-// server does not hold, so they have to run client-side. To keep the row count,
-// the range text and the page controls honest we fetch an unpaginated slab,
-// filter it, then paginate the filtered result ourselves. The cap bounds that
-// fetch; when the fleet exceeds it the UI says so rather than quietly showing a
-// partial list.
-const LIVE_FILTER_FETCH_LIMIT = 1000;
+const COLUMN_FILTERS = {
+	host: { kind: "text", param: "fName" },
+	hostname: { kind: "text", param: "fHostname", allowBlank: true },
+	ip: { kind: "text", param: "fIp", allowBlank: true },
+	notes: { kind: "text", param: "fNotes", allowBlank: true },
+	group: { kind: "list", param: "fGroup", facet: "group" },
+	os: { kind: "list", param: "fOs", facet: "os" },
+	os_version: { kind: "list", param: "fOsVersion", facet: "os_version" },
+	agent_version: {
+		kind: "list",
+		param: "fAgentVersion",
+		facet: "agent_version",
+	},
+	config_version: {
+		kind: "list",
+		param: "fConfigVersion",
+		facet: "config_version",
+	},
+	ssg_version: { kind: "list", param: "fSsgVersion", facet: "ssg_version" },
+	auto_update: { kind: "list", param: "fAutoUpdate", facet: "auto_update" },
+	needs_reboot: { kind: "list", param: "fNeedsReboot", facet: "needs_reboot" },
+	integrations: {
+		kind: "list",
+		param: "fIntegrations",
+		facet: "integrations",
+	},
+};
+
+const FIXED_VALUE_LABELS = {
+	auto_update: { true: "On", false: "Off" },
+	needs_reboot: { true: "Required", false: "Not required" },
+	integrations: { docker: "Docker", compliance: "Compliance", none: "None" },
+};
+
+const REPORTING_OPTIONS = [
+	{ value: "all", label: "All" },
+	{ value: "reporting", label: "Reporting" },
+	{ value: "overdue", label: "Overdue" },
+	{ value: "stale", label: "Stale" },
+	{ value: "awaiting", label: "Awaiting report" },
+];
+
+const CONNECTION_OPTIONS = [
+	{ value: "all", label: "All" },
+	{ value: "connected", label: "Connected" },
+	{ value: "offline", label: "Offline" },
+];
+
+const ROW_INTERACTIVE_SELECTOR =
+	'a, button, input, select, textarea, label, summary, [role="switch"], [role="button"], [role="menuitem"], [role="option"], [role="tooltip"], [contenteditable="true"]';
 
 export const normalisePageSize = (value) => {
+	if (
+		typeof value === "string" &&
+		value.trim().toLowerCase() === HOSTS_PAGE_SIZE_ALL
+	) {
+		return HOSTS_PAGE_SIZE_ALL;
+	}
 	const parsed = Number.parseInt(value, 10);
 	return HOSTS_PAGE_SIZE_OPTIONS.includes(parsed)
 		? parsed
 		: HOSTS_DEFAULT_PAGE_SIZE;
-};
-
-const fetchWsStatusBatches = async (apiIds) => {
-	const merged = {};
-	for (let i = 0; i < apiIds.length; i += WS_STATUS_BATCH_SIZE) {
-		const batch = apiIds.slice(i, i + WS_STATUS_BATCH_SIZE);
-		const query = new URLSearchParams({ apiIds: batch.join(",") }).toString();
-		const response = await fetch(`/api/v1/ws/status?${query}`, {
-			credentials: "include",
-		});
-		if (!response.ok) {
-			throw new Error("Failed to fetch WebSocket status");
-		}
-		const result = await response.json();
-		if (result.data) {
-			Object.assign(merged, result.data);
-		}
-	}
-	return merged;
 };
 
 const Hosts = () => {
@@ -129,6 +193,9 @@ const Hosts = () => {
 	const connectionFilterId = useId();
 	const osFilterId = useId();
 	const osVersionFilterId = useId();
+	const clientMode = useClientMode();
+	const hypervisorFilterId = useId();
+	const guestKindFilterId = useId();
 	const [showAddModal, setShowAddModal] = useState(false);
 	const [selectedHosts, setSelectedHosts] = useState([]);
 	// O(1) `.has()` lookup for the per-row "is this host selected?" check
@@ -141,12 +208,26 @@ const Hosts = () => {
 	);
 	const [showBulkAssignModal, setShowBulkAssignModal] = useState(false);
 	const [showBulkDeleteModal, setShowBulkDeleteModal] = useState(false);
+	const [showBulkPatchWizard, setShowBulkPatchWizard] = useState(false);
+	const [showBulkRebootModal, setShowBulkRebootModal] = useState(false);
+	const [rowRebootHost, setRowRebootHost] = useState(null);
+	const { canManageHosts, canManagePatching, canRebootHosts } = useAuth();
+	const canSelectHosts =
+		canManageHosts() || canManagePatching() || canRebootHosts();
+	const [showBulkApplyModal, setShowBulkApplyModal] = useState(false);
 	const [bulkFetchReportMessage, setBulkFetchReportMessage] = useState({
 		text: "",
 		type: "success", // "success" or "error"
 	});
 	const [searchParams, setSearchParams] = useSearchParams();
 	const navigate = useNavigate();
+	const canFavourite = useCanFavouriteHosts();
+	const {
+		isFavourite,
+		loaded: favouritesLoaded,
+		full: favouritesFull,
+		toggle: toggleFavourite,
+	} = useFavouriteHosts();
 
 	// Single 60s tick for the whole table — every row's "Uptime" cell reads
 	// from this so we don't spawn N intervals on N rows.
@@ -163,17 +244,93 @@ const Hosts = () => {
 		connectionFilter,
 		osFilter,
 		osVersionFilter,
+		hypervisorFilter,
+		guestKindFilter,
 		groupBy,
 		hideStale,
+		columnFilters: urlColumnFilters,
 		updateFilters,
 	} = useHostsUrlFilters();
+	const columnFiltersKey = JSON.stringify(urlColumnFilters);
+	const columnFilters = useMemo(() => {
+		const filters = JSON.parse(columnFiltersKey);
+		return clientMode ? openColumnFilters(filters, COLUMN_FILTERS) : filters;
+	}, [columnFiltersKey, clientMode]);
+	const toast = useToast();
+	const [isExporting, setIsExporting] = useState(false);
 	const [showFilters, setShowFilters] = useState(false);
+	const filtersRef = useRef(null);
+	const filtersButtonRef = useRef(null);
+	const filtersPanelRef = useRef(null);
+	const chipRowRef = useRef(null);
+	const pendingChipFocus = useRef(null);
+
+	const closeFilters = (returnFocus = true) => {
+		setShowFilters(false);
+		if (returnFocus) filtersButtonRef.current?.focus();
+	};
+
+	useEffect(() => {
+		if (!showFilters) return undefined;
+		filtersPanelRef.current?.querySelector("select, button")?.focus();
+		const onPointer = (e) => {
+			if (filtersRef.current && !filtersRef.current.contains(e.target)) {
+				setShowFilters(false);
+				if (
+					!e.target.closest?.("a, button, input, select, textarea, [tabindex]")
+				) {
+					setTimeout(() => filtersButtonRef.current?.focus(), 0);
+				}
+			}
+		};
+		const onKey = (e) => {
+			if (e.key === "Escape") {
+				e.preventDefault();
+				setShowFilters(false);
+				filtersButtonRef.current?.focus();
+			}
+		};
+		document.addEventListener("mousedown", onPointer);
+		document.addEventListener("keydown", onKey);
+		return () => {
+			document.removeEventListener("mousedown", onPointer);
+			document.removeEventListener("keydown", onKey);
+		};
+	}, [showFilters]);
+
+	useEffect(() => {
+		const pending = pendingChipFocus.current;
+		if (!pending) return;
+		const chips = [
+			...(chipRowRef.current?.querySelectorAll("[data-filter-chip]") ?? []),
+		];
+		const stillThere =
+			pending.key === "*"
+				? chips.length > 0
+				: chips.some((c) => c.dataset.filterChip === pending.key);
+		if (stillThere) return;
+		pendingChipFocus.current = null;
+		(
+			chips[Math.min(pending.index, chips.length - 1)] ??
+			filtersButtonRef.current
+		)?.focus();
+	});
+
+	const removeChip = (chip, index) => {
+		pendingChipFocus.current = { key: chip.key, index };
+		chip.clear();
+	};
+
 	const [showColumnSettings, setShowColumnSettings] = useState(false);
-	const page = Math.max(1, Number.parseInt(searchParams.get("page"), 10) || 1);
-	const pageSize = normalisePageSize(
+	const pageSizeSetting = normalisePageSize(
 		searchParams.get("pageSize") ||
 			localStorage.getItem(HOSTS_PAGE_SIZE_STORAGE_KEY),
 	);
+	const isAllMode = pageSizeSetting === HOSTS_PAGE_SIZE_ALL;
+	const pageSize = isAllMode ? HOSTS_CHUNK_SIZE : pageSizeSetting;
+	const page = isAllMode
+		? 1
+		: Math.max(1, Number.parseInt(searchParams.get("page"), 10) || 1);
 	const offset = (page - 1) * pageSize;
 
 	// Deep-link side effects run only when a param's VALUE changes, so paging
@@ -196,29 +353,7 @@ const Hosts = () => {
 		const changed = (key) =>
 			previous === null || previous[key] !== current[key];
 
-		if (
-			changed("filter") &&
-			[
-				"needsUpdates",
-				"selected",
-				"inactive",
-				"stale",
-				"upToDate",
-				"awaitingData",
-			].includes(current.filter)
-		) {
-			setShowFilters(true);
-		}
-
 		if (changed("showFilters") && current.showFilters === "true") {
-			setShowFilters(true);
-		}
-
-		if (
-			["status", "connection", "osFilter", "osVersionFilter", "group"].some(
-				(key) => changed(key) && current[key],
-			)
-		) {
 			setShowFilters(true);
 		}
 
@@ -248,45 +383,62 @@ const Hosts = () => {
 
 	// Default column config (shared for initial state and reset)
 	const default_column_config = useMemo(
-		() => [
-			{ id: "select", label: "Select", visible: true, order: 0 },
-			{ id: "host", label: "Friendly Name", visible: true, order: 1 },
-			{ id: "hostname", label: "System Hostname", visible: true, order: 2 },
-			{ id: "ip", label: "IP Address", visible: false, order: 3 },
-			{ id: "group", label: "Group", visible: true, order: 4 },
-			{ id: "os", label: "OS", visible: true, order: 5 },
-			{ id: "os_version", label: "OS Version", visible: false, order: 6 },
-			{ id: "agent_version", label: "Agent Version", visible: true, order: 7 },
-			{
-				id: "config_version",
-				label: "Config Version",
-				visible: false,
-				order: 8,
-			},
-			{
-				id: "auto_update",
-				label: "Agent Auto-Update",
-				visible: true,
-				order: 9,
-			},
-			{ id: "ws_status", label: "Connection", visible: true, order: 10 },
-			{ id: "integrations", label: "Integrations", visible: true, order: 11 },
-			{ id: "status", label: "Reporting", visible: true, order: 12 },
-			{ id: "needs_reboot", label: "Reboot", visible: true, order: 13 },
-			{ id: "uptime", label: "Uptime", visible: true, order: 14 },
-			{ id: "updates", label: "Updates", visible: true, order: 15 },
-			{
-				id: "security_updates",
-				label: "Security Updates",
-				visible: true,
-				order: 16,
-			},
-			{ id: "ssg_version", label: "SSG Version", visible: false, order: 17 },
-			{ id: "notes", label: "Notes", visible: false, order: 18 },
-			{ id: "last_update", label: "Last Update", visible: true, order: 19 },
-			{ id: "actions", label: "Actions", visible: true, order: 20 },
-		],
-		[],
+		() =>
+			[
+				{ id: "select", label: "Select", visible: true, order: 0 },
+				{ id: "host", label: "Name", visible: true, order: 1 },
+				{ id: "ws_status", label: "WebSocket", visible: true, order: 2 },
+				{ id: "status", label: "Reporting", visible: true, order: 3 },
+				{ id: "updates", label: "Updates", visible: true, order: 4 },
+				{
+					id: "security_updates",
+					label: "Security",
+					visible: true,
+					order: 5,
+				},
+				{ id: "needs_reboot", label: "Reboot", visible: true, order: 6 },
+				{
+					id: "last_patched",
+					label: "Last patched",
+					visible: true,
+					order: 6,
+					after: "needs_reboot",
+				},
+				{
+					id: "last_patch_status",
+					label: "Last patch status",
+					visible: true,
+					order: 6,
+					after: "needs_reboot",
+				},
+				{ id: "group", label: "Group", visible: true, order: 7 },
+				{ id: "os", label: "OS", visible: true, order: 8 },
+				{ id: "last_update", label: "Last update", visible: true, order: 9 },
+				{ id: "agent_version", label: "Agent", visible: true, order: 10 },
+				{ id: "integrations", label: "Integrations", visible: true, order: 11 },
+				{ id: "os_version", label: "OS version", visible: false, order: 12 },
+				{ id: "hostname", label: "Hostname", visible: false, order: 13 },
+				{ id: "ip", label: "IP address", visible: false, order: 14 },
+				{
+					id: "config_version",
+					label: "Config version",
+					visible: false,
+					order: 15,
+				},
+				{
+					id: "auto_update",
+					label: "Auto-update",
+					visible: false,
+					order: 16,
+				},
+				{ id: "uptime", label: "Uptime", visible: false, order: 17 },
+				{ id: "ssg_version", label: "SSG version", visible: false, order: 18 },
+				{ id: "notes", label: "Notes", visible: false, order: 19 },
+				{ id: "hypervisor", label: "Hypervisor", visible: false, order: 20 },
+				{ id: "guest_id", label: "VMID", visible: false, order: 20 },
+				{ id: "actions", label: "Actions", visible: true, order: 21 },
+			].filter((column) => !clientMode || isClientHostColumn(column)),
+		[clientMode],
 	);
 
 	// Column configuration: server-backed so it persists across browsers
@@ -295,12 +447,14 @@ const Hosts = () => {
 	const queryClient = useQueryClient();
 
 	// Fetch user preferences (includes hosts_column_config from server)
+	const preferencesQuery = useQuery({
+		queryKey: ["userPreferences"],
+		queryFn: () => userPreferencesAPI.get().then((res) => res.data),
+		staleTime: 2 * 60 * 1000,
+	});
 	const { data: user_preferences, isFetched: user_preferences_fetched } =
-		useQuery({
-			queryKey: ["userPreferences"],
-			queryFn: () => userPreferencesAPI.get().then((res) => res.data),
-			staleTime: 2 * 60 * 1000,
-		});
+		preferencesQuery;
+	const savedColumnsUnknown = isUnknown(preferencesQuery);
 
 	// Apply server or localStorage config once preferences fetch has settled (so server wins)
 	const column_config_initialized = useRef(false);
@@ -332,7 +486,7 @@ const Hosts = () => {
 				}
 			}
 		}
-		column_config_initialized.current = true;
+		column_config_initialized.current = user_preferences !== undefined;
 		if (!saved_config) return;
 		const merged = defaultConfig.map((defaultCol) => {
 			const savedCol = saved_config.find((col) => col.id === defaultCol.id);
@@ -343,7 +497,10 @@ const Hosts = () => {
 						: defaultCol.order;
 				return { ...defaultCol, visible: savedCol.visible, order };
 			}
-			return defaultCol;
+			const anchor = saved_config.find((col) => col.id === defaultCol.after);
+			return typeof anchor?.order === "number"
+				? { ...defaultCol, order: anchor.order }
+				: defaultCol;
 		});
 		const sorted = merged
 			.slice()
@@ -354,7 +511,7 @@ const Hosts = () => {
 		);
 		setColumnConfig(updated);
 		// If we had only localStorage and no server config, persist to server for cross-browser sync
-		if (!server_config?.length) {
+		if (user_preferences && !server_config?.length) {
 			const payload = updated.map((col) => ({
 				id: col.id,
 				visible: col.visible,
@@ -374,11 +531,7 @@ const Hosts = () => {
 		queryClient,
 	]);
 
-	// Build backend filter params. Offline connection status is shown as a
-	// fleet summary, not as a paginated table filter, because live WS state
-	// is not stored in the database. Legacy `?filter=offline` deep links
-	// (e.g. from the dashboard "Offline / Stale Hosts" card) get rewritten
-	// to `?filter=stale`, which is the closest semantic match.
+	// Legacy `?filter=offline` deep links are rewritten to `?filter=stale`.
 	const urlFilter = searchParams.get("filter") || "";
 	useEffect(() => {
 		if (urlFilter !== "offline") return;
@@ -386,30 +539,18 @@ const Hosts = () => {
 		next.set("filter", "stale");
 		navigate(`/hosts?${next.toString()}`, { replace: true });
 	}, [urlFilter, searchParams, navigate]);
-	// The Reporting filter (reporting / overdue / stale) and the Connection
-	// filter (connected / offline) are derived from live WebSocket state that the
-	// server does not hold at query time, so they have to run client-side. While
-	// either is active we ask the server for one bounded slab rather than a page,
-	// then filter and paginate that slab locally, so the count, the range text
-	// and the page controls always agree with the rows on screen.
-	const reportingFilterActive = Boolean(statusFilter && statusFilter !== "all");
-	const connectionFilterActive = Boolean(
-		connectionFilter && connectionFilter !== "all",
-	);
-	const liveFilterActive = reportingFilterActive || connectionFilterActive;
-
-	const hostsQueryParams = useMemo(() => {
+	const hostsFilterParams = useMemo(() => {
 		const params = {};
 		if (debouncedSearch) params.search = debouncedSearch;
 		if (groupFilter && groupFilter !== "all") params.group = groupFilter;
-		// statusFilter values are now reporting/overdue/stale (derived from the
-		// new tri-state pills). The backend `status` query param expects the raw
-		// host.status enum (active/inactive/...), which has different semantics,
-		// so we apply this filter client-side against the reportingState field
-		// returned by the backend, and never forward it as a server-side filter.
+		if (statusFilter && statusFilter !== "all") params.reporting = statusFilter;
+		if (connectionFilter && connectionFilter !== "all")
+			params.connection = connectionFilter;
 		if (osFilter && osFilter !== "all") params.os = osFilter;
 		if (osVersionFilter && osVersionFilter !== "all")
 			params.osVersion = osVersionFilter;
+		if (hypervisorFilter !== "all") params.hypervisor = hypervisorFilter;
+		if (guestKindFilter !== "all") params.guest_kind = guestKindFilter;
 		if (urlFilter) params.filter = urlFilter;
 		if (urlFilter === "selected") {
 			const selected = searchParams.get("selected");
@@ -417,30 +558,42 @@ const Hosts = () => {
 		}
 		if (searchParams.get("reboot") === "true") params.reboot = "true";
 		if (hideStale) params.hideStale = "true";
-		if (liveFilterActive) {
-			params.limit = LIVE_FILTER_FETCH_LIMIT;
-			params.offset = 0;
-		} else {
-			params.limit = pageSize;
-			params.offset = offset;
-		}
+		Object.assign(params, columnFilters);
 		params.sort = HOSTS_SORT_FIELDS[sortField] || "last_update";
 		params.order = sortDirection;
+		params.lastPatch = "true";
 		return params;
 	}, [
+		columnFilters,
 		debouncedSearch,
 		groupFilter,
+		statusFilter,
+		connectionFilter,
 		osFilter,
 		osVersionFilter,
+		hypervisorFilter,
+		guestKindFilter,
 		urlFilter,
 		searchParams,
 		hideStale,
-		liveFilterActive,
-		pageSize,
-		offset,
 		sortField,
 		sortDirection,
 	]);
+
+	const hostsQueryParams = useMemo(
+		() => ({ ...hostsFilterParams, limit: pageSize, offset }),
+		[hostsFilterParams, pageSize, offset],
+	);
+
+	const chunkedAll = isAllMode;
+	const liveFilterActive = Boolean(
+		hostsFilterParams.reporting || hostsFilterParams.connection,
+	);
+	const allHosts = useAllHosts(
+		hostsFilterParams,
+		chunkedAll,
+		liveFilterRefetchInterval(liveFilterActive, true),
+	);
 
 	const {
 		data: hostsResponse,
@@ -452,6 +605,8 @@ const Hosts = () => {
 		queryFn: () =>
 			dashboardAPI.getHosts(hostsQueryParams).then((res) => res.data),
 		placeholderData: keepPreviousData,
+		enabled: !chunkedAll,
+		refetchInterval: liveFilterRefetchInterval(liveFilterActive, false),
 	});
 
 	// The stat cards and the filter dropdowns come from their own queries, so a
@@ -460,26 +615,41 @@ const Hosts = () => {
 	const { refresh: refreshHosts, isRefreshing } =
 		usePageRefresh(HOSTS_REFRESH_KEYS);
 
+	const activeResponse = chunkedAll
+		? (allHosts.response ?? hostsResponse)
+		: hostsResponse;
+	const activeIsLoading = chunkedAll ? allHosts.isLoading : isLoading;
+	const activeError = chunkedAll ? allHosts.error : error;
+	const activeRefetch = chunkedAll ? allHosts.refetch : refetch;
+
 	const hostsPage = useMemo(() => {
-		if (Array.isArray(hostsResponse)) {
+		if (Array.isArray(activeResponse)) {
 			return {
-				items: hostsResponse,
-				total: hostsResponse.length,
-				limit: hostsResponse.length || pageSize,
+				items: activeResponse,
+				total: activeResponse.length,
+				limit: activeResponse.length || pageSize,
 				offset: 0,
 				legacy: true,
 			};
 		}
 		return {
-			items: hostsResponse?.items || [],
-			total: hostsResponse?.total || 0,
-			limit: hostsResponse?.limit || pageSize,
-			offset: hostsResponse?.offset || offset,
+			items: activeResponse?.items || [],
+			total: activeResponse?.total || 0,
+			limit: activeResponse?.limit || pageSize,
+			offset: activeResponse?.offset || offset,
 			legacy: false,
 		};
-	}, [hostsResponse, offset, pageSize]);
+	}, [activeResponse, offset, pageSize]);
 
 	const hosts = hostsPage.items;
+	const hostRecordCache = useRef(new Map());
+	const selectedHostRecords = useMemo(() => {
+		for (const h of hosts || []) hostRecordCache.current.set(h.id, h);
+		return selectedHosts.map((id) => {
+			const h = hostRecordCache.current.get(id);
+			return h ? rebootHostRecord(h) : { id };
+		});
+	}, [hosts, selectedHosts]);
 	const serverTotalHosts = hostsPage.total;
 
 	const paginationResetSignature = JSON.stringify({
@@ -489,13 +659,16 @@ const Hosts = () => {
 		connection: connectionFilter,
 		os: osFilter,
 		osVersion: osVersionFilter,
+		hypervisor: hypervisorFilter,
+		guestKind: guestKindFilter,
 		filter: urlFilter,
 		selected: searchParams.get("selected") || "",
 		reboot: searchParams.get("reboot") || "",
 		hideStale,
+		columns: columnFiltersKey,
 		sortField,
 		sortDirection,
-		pageSize,
+		pageSize: pageSizeSetting,
 	});
 	const previousPaginationResetSignature = useRef(paginationResetSignature);
 	useEffect(() => {
@@ -509,52 +682,39 @@ const Hosts = () => {
 		setSearchParams(next, { replace: true });
 	}, [page, paginationResetSignature, searchParams, setSearchParams]);
 
-	const { data: hostGroups } = useQuery({
+	const groupsQuery = useQuery({
 		queryKey: ["hostGroups"],
 		queryFn: () => hostGroupsAPI.list().then((res) => res.data),
 	});
+	const { data: hostGroups } = groupsQuery;
 
-	// Fetch global settings to check if auto-update master toggle is enabled
-	// Fetch settings to check global auto-update status
-	// Try public endpoint first (works for all users), fallback to full settings if user has permissions
-	const { data: settings } = useQuery({
-		queryKey: ["settings", "public"],
-		queryFn: async () => {
-			try {
-				// Try public endpoint first (available to all authenticated users)
-				return await settingsAPI.getPublic().then((res) => res.data);
-			} catch (error) {
-				// If public endpoint fails, try full settings (requires can_manage_settings)
-				if (error.response?.status === 403 || error.response?.status === 401) {
-					try {
-						return await settingsAPI.get().then((res) => res.data);
-					} catch (_e) {
-						// If both fail, return minimal default
-						return { auto_update: false };
-					}
-				}
-				// For other errors, return minimal default
-				return { auto_update: false };
-			}
-		},
-	});
+	const { data: settings } = useQuery(publicSettingsQuery);
 
-	const { data: hostFilterOptions } = useQuery({
-		queryKey: ["hostFilterOptions"],
-		queryFn: () => dashboardAPI.getHostFilterOptions().then((res) => res.data),
-		staleTime: 5 * 60 * 1000,
-	});
+	const { data: hostFilterOptions } = useQuery(hostFilterOptionsQuery);
 
-	const { data: hostCounts } = useQuery({
-		queryKey: ["hostCounts"],
-		queryFn: () => dashboardAPI.getHostCounts().then((res) => res.data),
-	});
+	const countsQuery = useQuery(hostCountsQuery);
+	const { data: hostCounts } = countsQuery;
+	const countsFailed = failedToLoad(countsQuery);
 
-	const { data: wsStatusSummary } = useQuery({
+	const wsSummaryQuery = useQuery({
 		queryKey: ["wsStatusSummary"],
 		queryFn: () => dashboardAPI.getWsStatusSummary().then((res) => res.data),
+		enabled: !clientMode,
 		refetchInterval: 10000,
 		staleTime: 10000,
+	});
+
+	const { data: wsStatusSummary } = wsSummaryQuery;
+	const connectedFailed = failedToLoad(wsSummaryQuery);
+
+	const hostsListQueryKey = useMemo(
+		() => (chunkedAll ? null : ["hosts", hostsQueryParams]),
+		[chunkedAll, hostsQueryParams],
+	);
+	useLiveFilterRefresh({
+		active: liveFilterActive,
+		connectedCount: wsStatusSummary?.connected,
+		listQueryKey: hostsListQueryKey,
 	});
 
 	// host_down alert config drives the WS pill amber→red threshold (seconds).
@@ -563,6 +723,7 @@ const Hosts = () => {
 		queryKey: ["alert-config", "host_down"],
 		queryFn: () =>
 			alertsAPI.getAlertConfigByType("host_down").then((res) => res.data.data),
+		enabled: !clientMode,
 		staleTime: 5 * 60 * 1000,
 		refetchOnWindowFocus: false,
 	});
@@ -587,78 +748,84 @@ const Hosts = () => {
 		hostId: null,
 		hostName: null,
 	});
+	const autoUpdateDialogRef = useRef(null);
+	useDialogFocus(autoUpdateDialogRef, {
+		isOpen: autoUpdateDialog.show,
+		onClose: () =>
+			setAutoUpdateDialog({ show: false, hostId: null, hostName: null }),
+	});
 
-	// Track WebSocket status for the currently loaded page.
 	const [wsStatusMap, setWsStatusMap] = useState({});
+	const [windowApiIds, setWindowApiIds] = useState([]);
+	const windowIdsByGroupRef = useRef(new Map());
+	const windowFlushTimerRef = useRef(null);
 
-	// Fetch initial WebSocket status for the current page.
+	const handleWindowIds = useCallback((groupName, ids) => {
+		if (ids === null) {
+			windowIdsByGroupRef.current.delete(groupName);
+		} else {
+			windowIdsByGroupRef.current.set(groupName, ids);
+		}
+		clearTimeout(windowFlushTimerRef.current);
+		windowFlushTimerRef.current = setTimeout(() => {
+			const merged = Array.from(
+				new Set(Array.from(windowIdsByGroupRef.current.values()).flat()),
+			);
+			setWindowApiIds((prev) =>
+				prev.length === merged.length && prev.every((id, i) => id === merged[i])
+					? prev
+					: merged,
+			);
+		}, 150);
+	}, []);
+
+	useEffect(() => () => clearTimeout(windowFlushTimerRef.current), []);
+
+	const wsApiIds = useMemo(() => {
+		if (chunkedAll) return windowApiIds;
+		return (hosts || [])
+			.filter((host) => host.api_id)
+			.map((host) => host.api_id);
+	}, [chunkedAll, windowApiIds, hosts]);
+
 	useEffect(() => {
-		if (!hosts || hosts.length === 0) return;
+		if (wsApiIds.length === 0) return;
 		let cancelled = false;
-
-		const fetchInitialStatus = async () => {
-			const apiIds = hosts
-				.filter((host) => host.api_id)
-				.map((host) => host.api_id);
-
-			if (apiIds.length === 0) return;
-
-			try {
-				const statusMap = await fetchWsStatusBatches(apiIds);
-				if (!cancelled) {
-					setWsStatusMap(statusMap);
-				}
-			} catch (_error) {
-				// Silently handle errors
-			}
+		const applyStatus = (statusMap) => {
+			if (cancelled) return;
+			setWsStatusMap(
+				chunkedAll ? (prev) => ({ ...prev, ...statusMap }) : statusMap,
+			);
 		};
 
-		fetchInitialStatus();
-		return () => {
-			cancelled = true;
-		};
-	}, [hosts]);
+		fetchWsStatusBatches(wsApiIds)
+			.then(applyStatus)
+			.catch(() => {});
 
-	// Subscribe to WebSocket status changes for the current page via polling.
-	useEffect(() => {
-		if (!hosts || hosts.length === 0) return;
-		let cancelled = false;
-
-		// Use polling instead of SSE to avoid connection pool issues
-		// Poll every 10 seconds instead of 19 persistent connections
 		const pollInterval = setInterval(() => {
-			const apiIds = hosts
-				.filter((host) => host.api_id)
-				.map((host) => host.api_id);
+			fetchWsStatusBatches(wsApiIds)
+				.then(applyStatus)
+				.catch(() => {});
+		}, 10000);
 
-			if (apiIds.length === 0) return;
-
-			fetchWsStatusBatches(apiIds)
-				.then((statusMap) => {
-					if (!cancelled) {
-						setWsStatusMap(statusMap);
-					}
-				})
-				.catch(() => {
-					// Silently handle errors
-				});
-		}, 10000); // Poll every 10 seconds
-
-		// Cleanup function
 		return () => {
 			cancelled = true;
 			clearInterval(pollInterval);
 		};
-	}, [hosts]);
+	}, [wsApiIds, chunkedAll]);
 
+	const noticeReadiness = useReadinessNotice();
 	const bulkUpdateGroupMutation = useMutation({
 		mutationFn: ({ hostIds, groupIds }) =>
-			adminHostsAPI.bulkUpdateGroups(hostIds, groupIds),
-		onSuccess: () => {
+			adminHostsAPI.bulkAddGroups(hostIds, groupIds),
+		onSuccess: (_data, { hostIds }) => {
+			noticeReadiness({ host_ids: hostIds });
 			queryClient.invalidateQueries({ queryKey: ["hosts"] });
 			setSelectedHosts([]);
 			setShowBulkAssignModal(false);
 		},
+		onError: (error) =>
+			toast.error(error.response?.data?.error || "Could not add the groups"),
 	});
 
 	const updateFriendlyNameMutation = useMutation({
@@ -674,7 +841,8 @@ const Hosts = () => {
 	const updateHostGroupsMutation = useMutation({
 		mutationFn: ({ hostId, groupIds }) =>
 			adminHostsAPI.updateGroups(hostId, groupIds).then((res) => res.data),
-		onSuccess: () => {
+		onSuccess: (_data, { hostId }) => {
+			noticeReadiness({ host_ids: [hostId] });
 			queryClient.invalidateQueries({ queryKey: ["hosts"] });
 		},
 	});
@@ -758,6 +926,8 @@ const Hosts = () => {
 			setSelectedHosts([]);
 			setShowBulkDeleteModal(false);
 		},
+		onError: (error) =>
+			toast.error(error.response?.data?.error || "Could not delete the hosts"),
 	});
 
 	const bulkFetchReportMutation = useMutation({
@@ -795,38 +965,47 @@ const Hosts = () => {
 		},
 	});
 
-	// Helper functions for bulk selection
-	const handleSelectHost = (hostId) => {
+	const handleSelectHost = useStableCallback((hostId) => {
 		setSelectedHosts((prev) =>
 			prev.includes(hostId)
 				? prev.filter((id) => id !== hostId)
 				: [...prev, hostId],
 		);
-	};
+	});
 
-	const handleSelectAll = (hostsToSelect) => {
+	const handleRowClick = useStableCallback((event) => {
+		const row = event.target.closest("[data-host-row]");
+		if (!row) return;
+		if (event.shiftKey || event.altKey) return;
+		const toggleModifier = event.ctrlKey || event.metaKey;
+		if (!canSelectHosts) return;
+		if (!toggleModifier && selectedHosts.length === 0) return;
+		if (event.target.closest(ROW_INTERACTIVE_SELECTOR)) return;
+		if (event.target.closest("[data-row-ignore]")) return;
+		if (window.getSelection?.()?.toString()) return;
+		handleSelectHost(row.dataset.hostRow);
+	});
+
+	const handleSelectAll = useStableCallback((hostsToSelect) => {
 		const hostIdsToSelect = hostsToSelect.map((host) => host.id);
-		const allSelected = hostIdsToSelect.every((id) =>
-			selectedHosts.includes(id),
-		);
+		const allSelected = hostIdsToSelect.every((id) => selectedHostsSet.has(id));
 		if (allSelected) {
-			// Deselect all hosts in this group
-			setSelectedHosts((prev) =>
-				prev.filter((id) => !hostIdsToSelect.includes(id)),
-			);
+			const removing = new Set(hostIdsToSelect);
+			setSelectedHosts((prev) => prev.filter((id) => !removing.has(id)));
 		} else {
-			// Select all hosts in this group (merge with existing selections)
 			setSelectedHosts((prev) => {
-				const newSelection = [...prev];
-				hostIdsToSelect.forEach((id) => {
-					if (!newSelection.includes(id)) {
-						newSelection.push(id);
+				const seen = new Set(prev);
+				const next = [...prev];
+				for (const id of hostIdsToSelect) {
+					if (!seen.has(id)) {
+						seen.add(id);
+						next.push(id);
 					}
-				});
-				return newSelection;
+				}
+				return next;
 			});
 		}
-	};
+	});
 
 	const handleBulkAssign = (groupIds) => {
 		bulkUpdateGroupMutation.mutate({ hostIds: selectedHosts, groupIds });
@@ -1021,6 +1200,14 @@ const Hosts = () => {
 					aValue = new Date(a.last_update);
 					bValue = new Date(b.last_update);
 					break;
+				case "last_patched":
+					aValue = a.last_patched_at || "";
+					bValue = b.last_patched_at || "";
+					break;
+				case "last_patch_status":
+					aValue = a.last_patch_run?.status || "";
+					bValue = b.last_patch_run?.status || "";
+					break;
 				case "ssg_version":
 					aValue = a.ssg_version || "";
 					bValue = b.ssg_version || "";
@@ -1061,74 +1248,19 @@ const Hosts = () => {
 		selectedHostIdsSetForFilter,
 	]);
 
-	// Apply the tri-state Status filter (reporting / overdue / stale) and the
-	// Connection filter (connected / offline) on top of the backend / legacy-mode
-	// filter result. Both cross-couple each host with the live WS map so the
-	// dropdowns match what the user sees in the Reporting and Connection pills.
-	// Done here rather than in the predicate above so the pill colours and the
-	// filter logic stay in lock-step.
-	const filteredHosts = useMemo(() => {
-		if (!reportingFilterActive && !connectionFilterActive) {
-			return filteredAndSortedHosts;
-		}
-		return filteredAndSortedHosts.filter((host) => {
-			// Treat missing WS data as "assume connected" so the dropdowns
-			// match the pills, which use the same convention.
-			const wsEntry = wsStatusMap[host.api_id];
-			const wsConnectedOrUnknown =
-				wsEntry === undefined || wsEntry?.connected === true;
-			if (
-				connectionFilterActive &&
-				wsConnectedOrUnknown !== (connectionFilter === "connected")
-			) {
-				return false;
-			}
-			return (
-				!reportingFilterActive ||
-				deriveReportingState(
-					host,
-					wsConnectedOrUnknown,
-					updateIntervalMinutes,
-				) === statusFilter
-			);
-		});
-	}, [
-		filteredAndSortedHosts,
-		reportingFilterActive,
-		connectionFilterActive,
-		connectionFilter,
-		statusFilter,
-		wsStatusMap,
-		updateIntervalMinutes,
-	]);
-
-	// Pagination is derived AFTER the client-side filters so the footer count,
-	// the range text and the page controls describe the rows actually rendered.
-	// With no client-side filter the server already returned exactly one page and
-	// this is a pass-through.
-	const totalHosts = liveFilterActive ? filteredHosts.length : serverTotalHosts;
-	const totalPages = Math.max(1, Math.ceil(totalHosts / pageSize));
-	const visibleHosts = useMemo(() => {
-		if (!liveFilterActive) return filteredHosts;
-		const start = (page - 1) * pageSize;
-		return filteredHosts.slice(start, start + pageSize);
-	}, [filteredHosts, liveFilterActive, page, pageSize]);
-	const pageStart =
-		visibleHosts.length === 0
-			? 0
-			: (liveFilterActive ? (page - 1) * pageSize : hostsPage.offset) + 1;
+	const visibleHosts = filteredAndSortedHosts;
+	const totalHosts = serverTotalHosts;
+	const totalPages = isAllMode
+		? 1
+		: Math.max(1, Math.ceil(totalHosts / pageSize));
+	const pageStart = visibleHosts.length === 0 ? 0 : hostsPage.offset + 1;
 	const pageEnd = pageStart === 0 ? 0 : pageStart + visibleHosts.length - 1;
-
-	// The client-side slab is bounded, so say so rather than silently hiding
-	// matches that fell outside it.
-	const liveFilterTruncated =
-		liveFilterActive && serverTotalHosts > LIVE_FILTER_FETCH_LIMIT;
 
 	// Clamp out-of-range deep links (`?page=999`) and pages that empty out after
 	// a delete, but only once the totals are known so a legitimate deep link is
 	// not stamped down to page 1 during the first fetch.
 	useEffect(() => {
-		if (!hostsResponse) return;
+		if (!activeResponse) return;
 		if (page <= totalPages) return;
 		const next = new URLSearchParams(searchParams);
 		if (totalPages <= 1) {
@@ -1137,7 +1269,7 @@ const Hosts = () => {
 			next.set("page", String(totalPages));
 		}
 		setSearchParams(next, { replace: true });
-	}, [hostsResponse, page, totalPages, searchParams, setSearchParams]);
+	}, [activeResponse, page, totalPages, searchParams, setSearchParams]);
 
 	// Get unique OS types from hosts for dynamic dropdown
 	const uniqueOsTypes = useMemo(() => {
@@ -1251,15 +1383,6 @@ const Hosts = () => {
 		});
 	};
 
-	const getSortIcon = (field) => {
-		if (sortField !== field) return <ArrowUpDown className="h-4 w-4" />;
-		return sortDirection === "asc" ? (
-			<ArrowUp className="h-4 w-4" />
-		) : (
-			<ArrowDown className="h-4 w-4" />
-		);
-	};
-
 	const setPageParam = (nextPage) => {
 		const next = new URLSearchParams(searchParams);
 		next.set("page", String(Math.min(Math.max(nextPage, 1), totalPages)));
@@ -1276,6 +1399,7 @@ const Hosts = () => {
 
 	// Column management functions (persist to server so config is shared across browsers)
 	const updateColumnConfig = (newConfig) => {
+		if (savedColumnsUnknown) return;
 		setColumnConfig(newConfig);
 		localStorage.setItem("hosts-column-config", JSON.stringify(newConfig));
 		const payload = newConfig.map((col) => ({
@@ -1315,372 +1439,246 @@ const Hosts = () => {
 		updateColumnConfig([...default_column_config]);
 	};
 
-	// Get visible columns in order
-	const visibleColumns = columnConfig
-		.filter((col) => col.visible)
-		.sort((a, b) => a.order - b.order);
+	const columns = useMemo(
+		() =>
+			columnConfig
+				.filter((col) => col.visible && (col.id !== "select" || canSelectHosts))
+				.sort((a, b) => a.order - b.order),
+		[columnConfig, canSelectHosts],
+	);
 
-	// Helper function to render table cell content
-	const renderCellContent = (column, host) => {
-		switch (column.id) {
-			case "select":
-				return (
-					<button
-						type="button"
-						onClick={() => handleSelectHost(host.id)}
-						className="flex items-center gap-2 hover:text-secondary-700"
-					>
-						{selectedHostsSet.has(host.id) ? (
-							<CheckSquare className="h-4 w-4 text-primary-600" />
-						) : (
-							<Square className="h-4 w-4 text-secondary-400" />
-						)}
-					</button>
-				);
-			case "host":
-				return (
-					<InlineEdit
-						value={host.friendly_name}
-						onSave={(newName) =>
-							updateFriendlyNameMutation.mutate({
-								hostId: host.id,
-								friendlyName: newName,
-							})
-						}
-						placeholder="Enter friendly name..."
-						maxLength={100}
-						linkTo={`/hosts/${host.id}`}
-						validate={(value) => {
-							if (!value.trim()) return "Friendly name is required";
-							if (value.trim().length < 1)
-								return "Friendly name must be at least 1 character";
-							if (value.trim().length > 100)
-								return "Friendly name must be less than 100 characters";
-							return null;
-						}}
-						className="w-full"
-					/>
-				);
-			case "hostname":
-				return (
-					<div className="text-sm text-secondary-900 dark:text-white font-mono">
-						{host.hostname || "N/A"}
-					</div>
-				);
-			case "ip":
-				return (
-					<div className="text-sm text-secondary-900 dark:text-white">
-						{host.ip || "N/A"}
-					</div>
-				);
-			case "group": {
-				// Extract group IDs from the new many-to-many structure
-				const groupIds =
-					host.host_group_memberships?.map(
-						(membership) => membership.host_groups.id,
-					) || [];
-				return (
-					<InlineMultiGroupEdit
-						key={`${host.id}-${groupIds.join(",")}`}
-						value={groupIds}
-						onSave={(newGroupIds) =>
-							updateHostGroupsMutation.mutate({
-								hostId: host.id,
-								groupIds: newGroupIds,
-							})
-						}
-						options={hostGroups || []}
-						placeholder="Select groups..."
-						className="w-full"
-					/>
-				);
+	const facetParams = useMemo(() => {
+		const {
+			sort: _sort,
+			order: _order,
+			lastPatch: _lastPatch,
+			...rest
+		} = hostsFilterParams;
+		return rest;
+	}, [hostsFilterParams]);
+
+	const columnValueLabel = useCallback(
+		(columnId, value) => {
+			if (value === HOSTS_COLUMN_BLANK) return "(Blanks)";
+			if (columnId === "group") {
+				if (value === "~none") return "No group";
+				return hostGroups?.find((g) => g.id === value)?.name ?? value;
 			}
-			case "os":
-				return (
-					<div className="flex items-center gap-2 text-sm text-secondary-900 dark:text-white">
-						<OSIcon osType={host.os_type} className="h-4 w-4" />
-						<span>{getOSDisplayName(host.os_type)}</span>
-					</div>
-				);
-			case "os_version":
-				return (
-					<div className="text-sm text-secondary-900 dark:text-white">
-						{host.os_version || "N/A"}
-					</div>
-				);
-			case "agent_version":
-				return (
-					<div className="flex items-center gap-1.5 text-sm text-secondary-900 dark:text-white">
-						<span>{host.agent_version || "N/A"}</span>
-						<AgentVersionIndicators host={host} />
-					</div>
-				);
-			case "config_version":
-				return (
-					<div className="text-sm text-secondary-900 dark:text-white">
-						<ConfigVersionValue host={host} emptyLabel="N/A" />
-					</div>
-				);
-			case "auto_update":
-				return (
-					<div className="flex items-center gap-1">
-						<InlineToggle
-							value={host.auto_update}
-							onSave={(autoUpdate) => handleAutoUpdateToggle(host, autoUpdate)}
-							trueLabel="Yes"
-							falseLabel="No"
-						/>
-						{/* Warning badge when global auto-update is disabled */}
-						{!settings?.auto_update && host.auto_update && (
-							<span
-								className="text-amber-500 dark:text-amber-400"
-								title="Global auto-updates disabled in Settings > Agent Updates"
-							>
-								<AlertTriangle className="h-4 w-4" />
-							</span>
-						)}
-					</div>
-				);
-			case "ws_status": {
-				const wsStatus = wsStatusMap[host.api_id];
-				if (!wsStatus) {
-					return (
-						<span className="badge badge-secondary">
-							<span className="w-2 h-2 bg-secondary-400 rounded-full mr-1.5" />
-							Unknown
-						</span>
-					);
-				}
-				const seconds = wsStatus.disconnected_seconds_ago;
-				// When duration is unknown (server cold-start with the agent
-				// already disconnected, so the registry never recorded a
-				// DisconnectedAt), treat it as past-threshold rather than
-				// within-grace. Otherwise the pill is stuck on amber forever.
-				const withinGrace =
-					typeof seconds === "number" && seconds <= hostDownThresholdSeconds;
-				// `secure` is preserved by registry.Unregister across disconnects,
-				// so the protocol label stays meaningful even when offline.
-				const protocol = wsStatus.secure ? "WSS" : "WS";
-				let badgeClass;
-				let label;
-				let ariaLabel;
-				let tooltipText;
-				// Connection state must not be carried by colour alone (WCAG
-				// 1.4.1): the icon and the label both change with the state.
-				let StateIcon;
-				if (wsStatus.connected) {
-					badgeClass =
-						"badge bg-success-100 text-success-800 dark:bg-success-900 dark:text-success-200";
-					label = protocol;
-					ariaLabel = "WebSocket connected";
-					StateIcon = Wifi;
-					tooltipText = `WebSocket connected${
-						wsStatus.secure ? " (secure)" : ""
-					}. Real-time control channel is active.`;
-				} else if (withinGrace) {
-					badgeClass =
-						"badge bg-warning-100 text-warning-800 dark:bg-warning-900 dark:text-warning-200";
-					label = `${protocol} reconnecting`;
-					ariaLabel = "WebSocket disconnected, within grace window";
-					StateIcon = WifiOff;
-					tooltipText = `WebSocket disconnected (${Math.round(seconds)}s). Within the ${hostDownThresholdSeconds}s grace window, the agent may be reconnecting.`;
-				} else {
-					badgeClass =
-						"badge bg-danger-100 text-danger-800 dark:bg-danger-900 dark:text-danger-200";
-					label = `${protocol} offline`;
-					ariaLabel = "WebSocket disconnected";
-					StateIcon = WifiOff;
-					tooltipText =
-						typeof seconds === "number"
-							? `WebSocket has been disconnected for ${Math.round(seconds)}s (threshold: ${hostDownThresholdSeconds}s).`
-							: `WebSocket disconnected, duration unknown (likely past the ${hostDownThresholdSeconds}s threshold). The server may have restarted while the agent was already offline.`;
-				}
-				return (
-					<Tooltip content={tooltipText}>
-						<button
-							type="button"
-							aria-label={ariaLabel}
-							className={`${badgeClass} gap-1 cursor-help focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-1`}
-							onClick={(e) => e.preventDefault()}
-						>
-							<StateIcon className="h-3 w-3 flex-shrink-0" aria-hidden="true" />
-							<span>{label}</span>
-						</button>
-					</Tooltip>
-				);
+			if (columnId === "os") return getOSDisplayName(value);
+			return FIXED_VALUE_LABELS[columnId]?.[value] ?? value;
+		},
+		[hostGroups],
+	);
+
+	const hypervisorOptions = useMemo(() => {
+		const known = (hostFilterOptions?.hypervisors || [])
+			.filter((h) => h.node_host_id)
+			.map((h) => ({
+				value: h.node_host_id,
+				label: h.node_name || UNNAMED_HYPERVISOR,
+			}));
+		const listed =
+			hypervisorFilter === "all" ||
+			known.some((h) => h.value === hypervisorFilter);
+		return [
+			{ value: "all", label: "All" },
+			...known,
+			...(listed
+				? []
+				: [{ value: hypervisorFilter, label: "Unknown hypervisor" }]),
+		];
+	}, [hostFilterOptions, hypervisorFilter]);
+
+	const filterFor = useCallback(
+		(columnId) => {
+			if (columnId === "status") {
+				return {
+					kind: "choice",
+					options: REPORTING_OPTIONS,
+					value: statusFilter || "all",
+					active: Boolean(statusFilter && statusFilter !== "all"),
+					facet: "reporting",
+					param: "reporting",
+					onChange: (value) =>
+						updateFilters(
+							value === "all" ? { status: "", filter: "" } : { status: value },
+						),
+					onClear: () => updateFilters({ status: "", filter: "" }),
+				};
 			}
-			case "integrations":
-				return (
-					<div className="flex items-center gap-1">
-						{host.docker_enabled && (
-							<span
-								className="inline-flex items-center px-1.5 py-0.5 rounded text-xs font-medium bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200"
-								title="Docker monitoring enabled"
-							>
-								<Container className="h-3 w-3" />
-							</span>
-						)}
-						{host.compliance_enabled && (
-							<span
-								className="inline-flex items-center px-1.5 py-0.5 rounded text-xs font-medium bg-purple-100 text-purple-800 dark:bg-purple-900 dark:text-purple-200"
-								title="Compliance scanning enabled"
-							>
-								<Shield className="h-3 w-3" />
-							</span>
-						)}
-						{!host.docker_enabled && !host.compliance_enabled && (
-							<span className="text-xs text-secondary-400 dark:text-white">
-								-
-							</span>
-						)}
-					</div>
-				);
-			case "status": {
-				// Treat missing WS data as "assume connected" so a healthy
-				// host doesn't flicker through "Stale" before wsStatusMap
-				// loads. Aligned with HostStatusPills' wsConnectedOrUnknown.
-				const wsEntry = wsStatusMap[host.api_id];
-				const wsConnectedOrUnknown =
-					wsEntry === undefined || wsEntry?.connected === true;
-				const reportingState = deriveReportingState(
-					host,
-					wsConnectedOrUnknown,
+			if (columnId === "ws_status") {
+				return {
+					kind: "choice",
+					options: CONNECTION_OPTIONS,
+					value: connectionFilter || "all",
+					active: Boolean(connectionFilter && connectionFilter !== "all"),
+					facet: "connection",
+					param: "connection",
+					onChange: (value) => updateFilters({ connection: value }),
+					onClear: () => updateFilters({ connection: "" }),
+				};
+			}
+			if (columnId === "hypervisor") {
+				return {
+					kind: "choice",
+					options: hypervisorOptions,
+					value: hypervisorFilter,
+					active: hypervisorFilter !== "all",
+					onChange: (value) => updateFilters({ hypervisor: value }),
+					onClear: () => updateFilters({ hypervisor: "" }),
+				};
+			}
+			if (columnId === "guest_id") {
+				return {
+					kind: "choice",
+					options: KIND_FILTERS,
+					value: guestKindFilter,
+					active: guestKindFilter !== "all",
+					onChange: (value) => updateFilters({ guest_kind: value }),
+					onClear: () => updateFilters({ guest_kind: "" }),
+				};
+			}
+			const def = COLUMN_FILTERS[columnId];
+			if (!def) return null;
+			const current = columnFilters[def.param];
+			if (def.kind === "text") {
+				return {
+					kind: "text",
+					allowBlank: def.allowBlank,
+					value: current || "",
+					active: Boolean(current),
+					onChange: (value) => updateFilters({ [def.param]: value }),
+					onClear: () => updateFilters({ [def.param]: "" }),
+				};
+			}
+			return {
+				kind: "list",
+				facet: def.facet,
+				param: def.param,
+				selected: current || [],
+				active: Boolean(current?.length),
+				labelFor: (value) => columnValueLabel(columnId, value),
+				onChange: (values) => updateFilters({ [def.param]: values }),
+				onClear: () => updateFilters({ [def.param]: [] }),
+			};
+		},
+		[
+			columnFilters,
+			columnValueLabel,
+			connectionFilter,
+			guestKindFilter,
+			hypervisorFilter,
+			hypervisorOptions,
+			statusFilter,
+			updateFilters,
+		],
+	);
+
+	const handleExport = async () => {
+		if (isExporting) return;
+		setIsExporting(true);
+		try {
+			const { items, total } = await fetchAllHostsForExport(
+				(params) => dashboardAPI.getHosts(params).then((res) => res.data),
+				hostsFilterParams,
+			);
+			const needsLiveState = columns.some(
+				(c) => c.id === "ws_status" || c.id === "status",
+			);
+			const statusMap = needsLiveState
+				? await fetchWsStatusBatches(items.map((h) => h.api_id).filter(Boolean))
+				: {};
+			downloadCsv(
+				hostsToCsv(items, columns, {
+					wsStatusMap: statusMap,
 					updateIntervalMinutes,
+				}),
+				hostsExportFilename(),
+			);
+			if (items.length < total) {
+				toast.warning(
+					`Exported the first ${items.length.toLocaleString()} of ${total.toLocaleString()} hosts.`,
 				);
-				const lastUpdateRel = formatRelativeTime(host.last_update);
-				let badgeClass;
-				let label;
-				let tooltipText;
-				if (reportingState === "awaiting") {
-					badgeClass =
-						"badge bg-secondary-100 text-secondary-700 dark:bg-secondary-700 dark:text-secondary-200";
-					label = "Awaiting report";
-					tooltipText =
-						"This host has been added but its agent has not sent a report yet. Install and start the agent on the host to begin monitoring.";
-				} else if (reportingState === "reporting") {
-					badgeClass =
-						"badge bg-success-100 text-success-800 dark:bg-success-900 dark:text-success-200";
-					label = "Reporting";
-					tooltipText = `Agent reported recently. Last update: ${lastUpdateRel}.`;
-				} else if (reportingState === "overdue") {
-					badgeClass =
-						"badge bg-warning-100 text-warning-800 dark:bg-warning-900 dark:text-warning-200";
-					label = "Overdue";
-					tooltipText = `Agent has not pushed a report yet but the WebSocket is still connected, so this is likely transient. Last update: ${lastUpdateRel}.`;
-				} else {
-					badgeClass =
-						"badge bg-danger-100 text-danger-800 dark:bg-danger-900 dark:text-danger-200";
-					label = "Stale";
-					tooltipText = `Agent has not reported and the WebSocket is disconnected. Last update: ${lastUpdateRel}.`;
-				}
-				return (
-					<Tooltip content={tooltipText}>
-						<button
-							type="button"
-							className={`${badgeClass} cursor-help focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-1`}
-							onClick={(e) => e.preventDefault()}
-						>
-							{label}
-						</button>
-					</Tooltip>
+			} else {
+				toast.success(
+					`Exported ${items.length.toLocaleString()} ${items.length === 1 ? "host" : "hosts"}.`,
 				);
 			}
-			case "needs_reboot":
-				return (
-					<div className="flex justify-center">
-						{host.needs_reboot ? (
-							<Tooltip content={host.reboot_reason || "Reboot required"}>
-								<button
-									type="button"
-									className="badge bg-warning-100 text-warning-800 dark:bg-warning-900 dark:text-warning-200 gap-1 cursor-help focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-1"
-									onClick={(e) => e.preventDefault()}
-								>
-									<RotateCcw className="h-3 w-3" />
-									Required
-								</button>
-							</Tooltip>
-						) : (
-							<span className="badge bg-success-100 text-success-800 dark:bg-success-900 dark:text-success-200 gap-1">
-								<CheckCircle className="h-3 w-3" />
-								No
-							</span>
-						)}
-					</div>
-				);
-			case "uptime": {
-				const live = formatLiveUptime(host.boot_time, tickNow);
-				return (
-					<div className="text-sm text-secondary-900 dark:text-white">
-						{live || host.system_uptime || "N/A"}
-					</div>
-				);
-			}
-			case "updates":
-				return (
-					<button
-						type="button"
-						onClick={() =>
-							navigate(`/packages?host=${host.id}&filter=outdated`)
-						}
-						className="text-sm text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 font-medium hover:underline"
-						title="View outdated packages for this host"
-					>
-						{host.updatesCount || 0}
-					</button>
-				);
-			case "security_updates":
-				return (
-					<button
-						type="button"
-						onClick={() =>
-							navigate(`/packages?host=${host.id}&filter=security-updates`)
-						}
-						className="text-sm text-red-600 hover:text-red-900 dark:text-red-400 dark:hover:text-red-300 font-medium hover:underline"
-						title="View security updates for this host"
-					>
-						{host.securityUpdatesCount || 0}
-					</button>
-				);
-			case "last_update":
-				return (
-					<div className="text-sm text-secondary-500 dark:text-white">
-						{formatRelativeTime(host.last_update)}
-					</div>
-				);
-			case "ssg_version":
-				return (
-					<div className="text-sm text-secondary-500 dark:text-white">
-						{host.ssg_version || " -"}
-					</div>
-				);
-			case "notes":
-				return (
-					<div className="text-sm text-secondary-900 dark:text-white max-w-xs">
-						{host.notes ? (
-							<div className="truncate" title={host.notes}>
-								{host.notes}
-							</div>
-						) : (
-							<span className="text-secondary-400 dark:text-white italic">
-								No notes
-							</span>
-						)}
-					</div>
-				);
-			case "actions":
-				return (
-					<Link
-						to={`/hosts/${host.id}`}
-						className="text-primary-600 hover:text-primary-900 flex items-center gap-1"
-					>
-						View
-						<ExternalLink className="h-3 w-3" />
-					</Link>
-				);
-			default:
-				return null;
+		} catch (_err) {
+			toast.error("Could not export hosts. Try again.");
+		} finally {
+			setIsExporting(false);
 		}
 	};
+
+	const globalAutoUpdate = Boolean(settings?.auto_update);
+	const onRename = useStableCallback((hostId, friendlyName) =>
+		updateFriendlyNameMutation.mutate({ hostId, friendlyName }),
+	);
+	const onGroupsChange = useStableCallback((hostId, groupIds) =>
+		updateHostGroupsMutation.mutate({ hostId, groupIds }),
+	);
+	const onAutoUpdateToggle = useStableCallback((host, value) =>
+		handleAutoUpdateToggle(host, value),
+	);
+	const onNavigate = useStableCallback((path) => navigate(path));
+	const onRebootHost = useStableCallback((host) =>
+		setRowRebootHost(rebootHostRecord(host)),
+	);
+	const canEditHosts = canManageHosts();
+	const canReboot = canRebootHosts();
+	const rowCtx = useMemo(
+		() => ({
+			globalAutoUpdate,
+			hostGroups,
+			hostDownThresholdSeconds,
+			updateIntervalMinutes,
+			onSelect: handleSelectHost,
+			onRename: canEditHosts ? onRename : null,
+			onGroupsChange: canEditHosts ? onGroupsChange : null,
+			onAutoUpdateToggle: canEditHosts ? onAutoUpdateToggle : null,
+			onNavigate,
+			onRebootHost: canReboot ? onRebootHost : null,
+			onToggleFavourite: canFavourite ? toggleFavourite : null,
+			favouritesLoaded,
+			favouritesFull,
+			statusText: clientMode ? CLIENT_STATUS_TEXT : undefined,
+		}),
+		[
+			globalAutoUpdate,
+			hostGroups,
+			hostDownThresholdSeconds,
+			updateIntervalMinutes,
+			handleSelectHost,
+			onRename,
+			onGroupsChange,
+			onAutoUpdateToggle,
+			onNavigate,
+			onRebootHost,
+			canEditHosts,
+			canReboot,
+			canFavourite,
+			toggleFavourite,
+			favouritesLoaded,
+			favouritesFull,
+			clientMode,
+		],
+	);
+	const scrollerRef = useRef(null);
+	useEffect(() => {
+		if (paginationResetSignature && scrollerRef.current) {
+			scrollerRef.current.scrollTop = 0;
+		}
+	}, [paginationResetSignature]);
+	const tickBucketNow = Math.floor(tickNow / 60000) * 60000;
+	const allLoaded = !chunkedAll || allHosts.complete;
+	const loadedCount = visibleHosts.length;
+	const remainingCount = Math.max(0, totalHosts - loadedCount);
+	const selectAllLabel = !isAllMode
+		? "Select all hosts in this group"
+		: allLoaded
+			? `Select all ${loadedCount.toLocaleString()} ${groupBy === "none" ? "matching hosts" : "hosts in this group"}`
+			: `Select all ${loadedCount.toLocaleString()} loaded hosts (${remainingCount.toLocaleString()} still loading)`;
 
 	const resetFilters = (changes = {}) => {
 		setSearchTerm("");
@@ -1695,16 +1693,14 @@ const Hosts = () => {
 	};
 
 	const handleNeedsUpdatesClick = () => {
-		setShowFilters(true);
 		updateFilters({ filter: "needsUpdates", status: "", reboot: "" });
 	};
 
 	const handleConnectionFilterClick = (value) => {
-		setShowFilters(true);
 		resetFilters({ connection: value });
 	};
 
-	if (isLoading && !hostsResponse) {
+	if (activeIsLoading && !activeResponse) {
 		return (
 			<div className="flex items-center justify-center h-64">
 				<RefreshCw className="h-8 w-8 animate-spin text-primary-600" />
@@ -1712,177 +1708,524 @@ const Hosts = () => {
 		);
 	}
 
-	if (error) {
+	if (activeError && !activeResponse) {
 		return (
-			<div className="bg-danger-50 border border-danger-200 rounded-md p-4">
-				<div className="flex">
-					<AlertTriangle className="h-5 w-5 text-danger-400" />
-					<div className="ml-3">
-						<h3 className="text-sm font-medium text-danger-800">
-							Error loading hosts
-						</h3>
-						<p className="text-sm text-danger-700 mt-1">
-							{error.message || "Failed to load hosts"}
-						</p>
-						<button
-							type="button"
-							onClick={() => refetch()}
-							className="mt-2 btn-danger text-xs"
-						>
-							Try again
-						</button>
-					</div>
-				</div>
-			</div>
+			<ErrorPanel
+				title="Could not load the hosts"
+				error={activeError}
+				onRetry={activeRefetch}
+			/>
 		);
 	}
 
-	return (
-		<div className="min-h-0 flex flex-col md:h-[calc(100vh-var(--app-main-inset))] md:overflow-hidden">
-			{/* Page Header */}
-			<div className="flex items-center justify-between mb-6">
-				<div>
-					<h1 className="text-2xl font-semibold text-secondary-900 dark:text-white">
-						Hosts
-					</h1>
-					<p className="text-sm text-secondary-600 dark:text-white/80 mt-1">
-						Manage and monitor your connected hosts
-					</p>
-				</div>
-				<div className="flex items-center gap-3">
-					<button
-						type="button"
-						onClick={() => refreshHosts()}
-						disabled={isRefreshing}
-						className="btn-outline flex items-center justify-center p-2"
-						title="Refresh hosts data"
-					>
-						<RefreshCw
-							className={`h-4 w-4 ${isRefreshing ? "animate-spin" : ""}`}
-						/>
-					</button>
-					<button
-						type="button"
-						onClick={() => setShowAddModal(true)}
-						className="btn-primary flex items-center gap-2"
-					>
-						<Plus className="h-4 w-4" />
-						Add Host
-					</button>
-				</div>
-			</div>
+	const STATUS_LABELS = {
+		reporting: "Reporting",
+		overdue: "Overdue",
+		stale: "Stale",
+		awaiting: "Awaiting report",
+	};
+	const URL_FILTER_LABELS = {
+		needsUpdates: "Needs updates",
+		inactive: "Not reporting",
+		upToDate: "Up to date",
+		awaitingData: "Awaiting data",
+		stale: "Stale",
+		selected: "Selected hosts",
+	};
+	const activeFilterChips = [
+		urlFilter &&
+			URL_FILTER_LABELS[urlFilter] && {
+				key: "filter",
+				label: `Showing: ${URL_FILTER_LABELS[urlFilter]}`,
+				clear: () => updateFilters({ filter: "", selected: "" }),
+			},
+		searchParams.get("reboot") === "true" && {
+			key: "reboot",
+			label: "Showing: Needs reboot",
+			clear: () => updateFilters({ reboot: "" }),
+		},
+		groupFilter &&
+			groupFilter !== "all" && {
+				key: "group",
+				label: `Group: ${
+					groupFilter === "ungrouped"
+						? "Ungrouped"
+						: (hostGroups?.find((g) => g.id === groupFilter)?.name ??
+							groupFilter)
+				}`,
+				clear: () => updateFilters({ group: "" }),
+			},
+		statusFilter &&
+			statusFilter !== "all" &&
+			(searchParams.get("status") || !URL_FILTER_LABELS[urlFilter]) && {
+				key: "status",
+				label: `Reporting: ${STATUS_LABELS[statusFilter] ?? statusFilter}`,
+				clear: () => updateFilters({ status: "", filter: "" }),
+			},
+		connectionFilter &&
+			connectionFilter !== "all" && {
+				key: "connection",
+				label: `Connection: ${connectionFilter === "connected" ? "Connected" : "Offline"}`,
+				clear: () => updateFilters({ connection: "" }),
+			},
+		osFilter &&
+			osFilter !== "all" && {
+				key: "os",
+				label: `OS: ${
+					uniqueOsTypes.find((t) => t.toLowerCase() === osFilter) ??
+					`${osFilter.charAt(0).toUpperCase()}${osFilter.slice(1)}`
+				}`,
+				clear: () => updateFilters({ osFilter: "", osVersionFilter: "" }),
+			},
+		osVersionFilter &&
+			osVersionFilter !== "all" && {
+				key: "osVersion",
+				label: `Version: ${osVersionFilter}`,
+				clear: () => updateFilters({ osVersionFilter: "" }),
+			},
+		hypervisorFilter !== "all" && {
+			key: "hypervisor",
+			label: `Hypervisor: ${hypervisorOptions.find((o) => o.value === hypervisorFilter)?.label}`,
+			clear: () => updateFilters({ hypervisor: "" }),
+		},
+		guestKindFilter !== "all" && {
+			key: "guest_kind",
+			label: `Guest type: ${KIND_FILTERS.find((o) => o.value === guestKindFilter)?.label}`,
+			clear: () => updateFilters({ guest_kind: "" }),
+		},
+		...Object.entries(COLUMN_FILTERS)
+			.filter(([, def]) => columnFilters[def.param])
+			.map(([columnId, def]) => {
+				const value = columnFilters[def.param];
+				const columnLabel =
+					default_column_config.find((c) => c.id === columnId)?.label ??
+					columnId;
+				let summary;
+				if (def.kind === "text") {
+					summary =
+						value === HOSTS_COLUMN_BLANK ? "(Blanks)" : `contains "${value}"`;
+				} else {
+					const names = value.map((v) => columnValueLabel(columnId, v));
+					summary =
+						names.length > 3
+							? `${names.slice(0, 3).join(", ")} +${names.length - 3} more`
+							: names.join(", ");
+				}
+				return {
+					key: def.param,
+					label: `${columnLabel}: ${summary}`,
+					clear: () =>
+						updateFilters({ [def.param]: def.kind === "text" ? "" : [] }),
+				};
+			}),
+	].filter(Boolean);
 
-			{/* Stats Summary */}
-			<div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4 mb-6">
+	const filtersPanel = (
+		<>
+			<div className="space-y-3">
+				<div>
+					<label
+						htmlFor={hostGroupFilterId}
+						className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-1"
+					>
+						Host Group
+					</label>
+					<select
+						id={hostGroupFilterId}
+						value={groupFilter}
+						onChange={(e) => updateFilters({ group: e.target.value })}
+						className="w-full border border-secondary-300 dark:border-secondary-600 rounded-lg px-3 py-2 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white min-h-[44px] sm:min-h-0"
+					>
+						<option value="all">All Groups</option>
+						<option value="ungrouped">Ungrouped</option>
+						{hostGroups?.map((group) => (
+							<option key={group.id} value={group.id}>
+								{group.name}
+							</option>
+						))}
+					</select>
+					<LoadError query={groupsQuery} what="the host groups" compact />
+				</div>
+				<div>
+					<label
+						htmlFor={statusFilterId}
+						className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-1"
+					>
+						Reporting
+					</label>
+					<select
+						id={statusFilterId}
+						value={statusFilter}
+						onChange={(e) => updateFilters({ status: e.target.value })}
+						className="w-full border border-secondary-300 dark:border-secondary-600 rounded-lg px-3 py-2 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white min-h-[44px] sm:min-h-0"
+					>
+						<option value="all">All</option>
+						<option value="reporting">Reporting</option>
+						<option value="overdue">Overdue</option>
+						<option value="stale">Stale</option>
+						<option value="awaiting">Awaiting report</option>
+					</select>
+				</div>
+				<div>
+					<label
+						htmlFor={connectionFilterId}
+						className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-1"
+					>
+						Connection
+					</label>
+					<select
+						id={connectionFilterId}
+						value={connectionFilter}
+						onChange={(e) => updateFilters({ connection: e.target.value })}
+						className="w-full border border-secondary-300 dark:border-secondary-600 rounded-lg px-3 py-2 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white min-h-[44px] sm:min-h-0"
+					>
+						<option value="all">All</option>
+						<option value="connected">Connected</option>
+						<option value="offline">Offline</option>
+					</select>
+				</div>
+				<div>
+					<label
+						htmlFor={osFilterId}
+						className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-1"
+					>
+						Operating System
+					</label>
+					<select
+						id={osFilterId}
+						value={osFilter}
+						onChange={(e) =>
+							updateFilters({
+								osFilter: e.target.value,
+								osVersionFilter: "",
+							})
+						}
+						className="w-full border border-secondary-300 dark:border-secondary-600 rounded-lg px-3 py-2 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white min-h-[44px] sm:min-h-0"
+					>
+						<option value="all">All OS</option>
+						{uniqueOsTypes.map((osType) => (
+							<option key={osType} value={osType.toLowerCase()}>
+								{osType}
+							</option>
+						))}
+					</select>
+				</div>
+				{osFilter &&
+					osFilter !== "all" &&
+					(uniqueOsVersionsForFilter.length > 0 ||
+						(osVersionFilter && osVersionFilter !== "all")) && (
+						<div>
+							<label
+								htmlFor={osVersionFilterId}
+								className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-1"
+							>
+								OS Version
+							</label>
+							<select
+								id={osVersionFilterId}
+								value={osVersionFilter}
+								onChange={(e) =>
+									updateFilters({ osVersionFilter: e.target.value })
+								}
+								className="w-full border border-secondary-300 dark:border-secondary-600 rounded-lg px-3 py-2 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white min-h-[44px] sm:min-h-0"
+							>
+								<option value="all">All Versions</option>
+								{(osVersionFilter &&
+								osVersionFilter !== "all" &&
+								!uniqueOsVersionsForFilter.includes(osVersionFilter)
+									? [osVersionFilter, ...uniqueOsVersionsForFilter]
+									: uniqueOsVersionsForFilter
+								).map((ver) => (
+									<option key={ver} value={ver}>
+										{ver}
+									</option>
+								))}
+							</select>
+						</div>
+					)}
+				{(hypervisorOptions.length > 1 || guestKindFilter !== "all") && (
+					<>
+						<div>
+							<label
+								htmlFor={hypervisorFilterId}
+								className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-1"
+							>
+								Hypervisor
+							</label>
+							<select
+								id={hypervisorFilterId}
+								value={hypervisorFilter}
+								onChange={(e) => updateFilters({ hypervisor: e.target.value })}
+								className="w-full border border-secondary-300 dark:border-secondary-600 rounded-lg px-3 py-2 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white min-h-[44px] sm:min-h-0"
+							>
+								{hypervisorOptions.map((o) => (
+									<option key={o.value} value={o.value}>
+										{o.label}
+									</option>
+								))}
+							</select>
+						</div>
+						<div>
+							<label
+								htmlFor={guestKindFilterId}
+								className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-1"
+							>
+								Guest type
+							</label>
+							<select
+								id={guestKindFilterId}
+								value={guestKindFilter}
+								onChange={(e) => updateFilters({ guest_kind: e.target.value })}
+								className="w-full border border-secondary-300 dark:border-secondary-600 rounded-lg px-3 py-2 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white min-h-[44px] sm:min-h-0"
+							>
+								{KIND_FILTERS.map((o) => (
+									<option key={o.value} value={o.value}>
+										{o.label}
+									</option>
+								))}
+							</select>
+						</div>
+					</>
+				)}
+			</div>
+			<div className="flex items-center justify-between gap-2 pt-1">
 				<button
 					type="button"
-					className="card p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 text-left w-full"
+					onClick={() => resetFilters()}
+					className="btn-outline min-h-[44px] sm:min-h-0"
+				>
+					Clear filters
+				</button>
+				<button
+					type="button"
+					onClick={() => closeFilters()}
+					className="btn-primary min-h-[44px] sm:min-h-0"
+				>
+					Done
+				</button>
+			</div>
+		</>
+	);
+
+	const hostsToolbar = (
+		<div className="flex w-full min-w-0 flex-wrap md:flex-nowrap items-center gap-2">
+			<CollapsibleSearch
+				value={searchTerm}
+				onChange={setSearchTerm}
+				placeholder="Search hosts, IP addresses, or OS..."
+				label="Search hosts"
+			/>
+			<div className="flex flex-shrink-0 items-center gap-2">
+				<div ref={filtersRef} className="relative">
+					<button
+						ref={filtersButtonRef}
+						type="button"
+						onClick={() => setShowFilters(!showFilters)}
+						aria-label={
+							activeFilterChips.length > 0
+								? `Filters (${activeFilterChips.length} active)`
+								: "Filters"
+						}
+						aria-expanded={showFilters}
+						aria-haspopup="dialog"
+						className={`btn-outline flex items-center gap-1.5 sm:gap-2 px-2 xl:px-4 min-h-[44px] md:min-h-0 md:h-[38px] text-xs sm:text-sm ${showFilters ? "bg-primary-50 border-primary-300" : ""}`}
+					>
+						<Filter className="h-4 w-4 flex-shrink-0" />
+						<span className="hidden xl:inline">Filters</span>
+						{activeFilterChips.length > 0 && (
+							<span className="inline-flex items-center justify-center min-w-[1.25rem] h-5 px-1 rounded-md bg-primary-600 text-white text-xs font-semibold">
+								{activeFilterChips.length}
+							</span>
+						)}
+					</button>
+					{showFilters && (
+						<div
+							ref={filtersPanelRef}
+							role="dialog"
+							aria-label="Host filters"
+							className="absolute left-0 sm:left-auto sm:right-0 top-full mt-2 z-30 w-[min(20rem,calc(100vw-2rem))] rounded-xl border border-secondary-200 dark:border-secondary-600 bg-white dark:bg-secondary-800 shadow-xl p-4 space-y-3"
+						>
+							{filtersPanel}
+						</div>
+					)}
+				</div>
+				<button
+					type="button"
+					onClick={() => setShowColumnSettings(true)}
+					aria-label="Columns"
+					className="btn-outline flex items-center gap-1.5 sm:gap-2 px-2 xl:px-4 min-h-[44px] md:min-h-0 md:h-[38px] text-xs sm:text-sm"
+				>
+					<Columns className="h-4 w-4 flex-shrink-0" />
+					<span className="hidden xl:inline">Columns</span>
+				</button>
+				<div className="relative">
+					<select
+						value={groupBy}
+						onChange={(e) => updateFilters({ groupBy: e.target.value })}
+						className="appearance-none bg-white dark:bg-secondary-800 border-2 border-secondary-300 dark:border-secondary-600 rounded-lg px-2 py-2 pr-6 text-xs sm:text-sm focus:ring-2 focus:ring-primary-500 focus:border-primary-500 text-secondary-900 dark:text-white hover:border-secondary-400 dark:hover:border-secondary-500 transition-colors min-w-[100px] sm:min-w-[120px] min-h-[44px] md:min-h-0 md:h-[38px] md:py-0"
+					>
+						<option value="none">No Grouping</option>
+						<option value="group">By Group</option>
+						<option value="status">By Status</option>
+						<option value="os">By OS</option>
+					</select>
+					<ChevronDown className="absolute right-1 top-1/2 transform -translate-y-1/2 h-4 w-4 text-secondary-400 dark:text-white pointer-events-none" />
+				</div>
+				<button
+					type="button"
+					onClick={() => updateFilters({ hideStale: !hideStale })}
+					aria-label="Hide Stale"
+					aria-pressed={hideStale}
+					className={`btn-outline flex items-center gap-1.5 sm:gap-2 px-2 xl:px-4 min-h-[44px] md:min-h-0 md:h-[38px] text-xs sm:text-sm ${hideStale ? "bg-primary-50 border-primary-300" : ""}`}
+				>
+					<AlertTriangle className="h-4 w-4 flex-shrink-0" />
+					<span className="hidden xl:inline">Hide Stale</span>
+				</button>
+				{!clientMode && (
+					<button
+						type="button"
+						onClick={handleExport}
+						disabled={isExporting}
+						aria-label="Export hosts as CSV"
+						title="Export the hosts matching your filters, with the visible columns, as CSV"
+						className="btn-outline flex items-center gap-1.5 sm:gap-2 px-2 xl:px-4 min-h-[44px] md:min-h-0 md:h-[38px] text-xs sm:text-sm disabled:opacity-60 disabled:cursor-wait"
+					>
+						{isExporting ? (
+							<RefreshCw className="h-4 w-4 flex-shrink-0 animate-spin" />
+						) : (
+							<Download className="h-4 w-4 flex-shrink-0" />
+						)}
+						<span className="hidden xl:inline">Export</span>
+					</button>
+				)}
+			</div>
+		</div>
+	);
+
+	return (
+		<div
+			className={`min-h-0 flex flex-col md:h-[calc(100vh-var(--app-main-inset))] md:overflow-hidden ${selectedHosts.length > 0 ? "pb-24 sm:pb-20" : ""}`}
+		>
+			<PageHeader
+				title="Hosts"
+				toolbar={hostsToolbar}
+				actions={
+					<>
+						{canManageHosts() && (
+							<button
+								type="button"
+								onClick={() => setShowAddModal(true)}
+								className="btn-primary flex items-center gap-2 whitespace-nowrap"
+							>
+								<Plus className="h-4 w-4" />
+								Add Host
+							</button>
+						)}
+						<HeaderIconButton
+							icon={RefreshCw}
+							label="Refresh hosts data"
+							onClick={() => refreshHosts()}
+							disabled={isRefreshing}
+							spinning={isRefreshing}
+						/>
+					</>
+				}
+			/>
+
+			<PageStats count={clientMode ? 3 : 5}>
+				<StatPill
+					icon={Server}
+					iconClass="text-primary-600"
+					label="Total Hosts"
+					short="Hosts"
+					value={<CountUp value={hostCounts?.total ?? totalHosts} />}
 					onClick={handleTotalHostsClick}
-				>
-					<div className="flex items-center">
-						<Server className="h-5 w-5 text-primary-600 mr-2" />
-						<div>
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Total Hosts
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{hostCounts?.total ?? totalHosts}
-							</p>
-						</div>
-					</div>
-				</button>
-				<button
-					type="button"
-					className="card p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 text-left w-full"
+				/>
+				<StatPill
+					icon={Clock}
+					iconClass="text-warning-600"
+					label="Needs Updates"
+					short="Updates"
+					value={
+						<CountUp
+							value={
+								countsFailed
+									? "-"
+									: (hostCounts?.needsUpdates ??
+										hosts.filter((h) => h.updatesCount > 0).length)
+							}
+						/>
+					}
 					onClick={handleNeedsUpdatesClick}
-				>
-					<div className="flex items-center">
-						<Clock className="h-5 w-5 text-warning-600 mr-2" />
-						<div>
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Needs Updates
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{hostCounts?.needsUpdates ??
-									hosts.filter((h) => h.updatesCount > 0).length}
-							</p>
-						</div>
-					</div>
-				</button>
-				<button
-					type="button"
-					className="card p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 text-left w-full"
+				/>
+				<StatPill
+					icon={Power}
+					iconClass="text-orange-600"
+					label="Needs Reboots"
+					short="Reboots"
+					value={
+						<CountUp
+							value={
+								countsFailed
+									? "-"
+									: (hostCounts?.needsReboot ??
+										hosts.filter((h) => h.needs_reboot === true).length)
+							}
+						/>
+					}
 					onClick={() => {
 						setSearchTerm("");
 						navigate("/hosts?reboot=true", { replace: true });
 					}}
-				>
-					<div className="flex items-center">
-						<RotateCcw className="h-5 w-5 text-orange-600 mr-2" />
-						<div>
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Needs Reboots
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{hostCounts?.needsReboot ??
-									hosts.filter((h) => h.needs_reboot === true).length}
-							</p>
-						</div>
-					</div>
-				</button>
-				<div className="card p-4">
-					<div className="flex items-center">
-						<Wifi className="h-5 w-5 text-primary-600 mr-2 shrink-0" />
-						<div className="flex-1 min-w-0">
-							{(() => {
-								const totalForStatus = hostCounts?.total ?? 0;
-								const connectedCount = wsStatusSummary?.connected ?? 0;
-								const offlineCount = Math.max(
-									totalForStatus - connectedCount,
-									0,
-								);
-								return (
-									<div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-										<button
-											type="button"
-											onClick={() => handleConnectionFilterClick("connected")}
-											title="Click to filter hosts that are connected"
-											className="flex items-center gap-1.5 rounded-md px-2 py-1 -ml-2 min-h-[44px] cursor-pointer hover:bg-secondary-100 dark:hover:bg-secondary-700 transition-colors"
-										>
-											<div className="w-2 h-2 bg-green-500 rounded-full shrink-0"></div>
-											<span className="text-xl font-semibold text-secondary-900 dark:text-white">
-												{connectedCount}
-											</span>
-											<span className="text-sm text-secondary-500 dark:text-white">
-												Connected
-											</span>
-										</button>
-										<button
-											type="button"
-											onClick={() => handleConnectionFilterClick("offline")}
-											title="Click to filter hosts that are offline"
-											className="flex items-center gap-1.5 rounded-md px-2 py-1 min-h-[44px] cursor-pointer hover:bg-secondary-100 dark:hover:bg-secondary-700 transition-colors"
-										>
-											<div className="w-2 h-2 bg-red-500 rounded-full shrink-0"></div>
-											<span className="text-xl font-semibold text-secondary-900 dark:text-white">
-												{offlineCount}
-											</span>
-											<span className="text-sm text-secondary-500 dark:text-white">
-												Offline
-											</span>
-										</button>
-									</div>
-								);
-							})()}
-						</div>
-					</div>
-				</div>
-			</div>
+				/>
+				{!clientMode && (
+					<StatPill
+						icon={Wifi}
+						iconClass="text-success-600"
+						label="Online"
+						value={
+							<CountUp
+								value={
+									connectedFailed ? "-" : (wsStatusSummary?.connected ?? 0)
+								}
+							/>
+						}
+						valueClass="text-success-700 dark:text-success-300"
+						onClick={() => handleConnectionFilterClick("connected")}
+						title="Filter hosts that are connected"
+					/>
+				)}
+				{!clientMode && (
+					<StatPill
+						icon={WifiOff}
+						iconClass="text-danger-600"
+						label="Offline"
+						value={
+							<CountUp
+								value={
+									countsFailed || connectedFailed
+										? "-"
+										: Math.max(
+												(hostCounts?.total ?? 0) -
+													(wsStatusSummary?.connected ?? 0),
+												0,
+											)
+								}
+							/>
+						}
+						valueClass="text-danger-700 dark:text-danger-300"
+						onClick={() => handleConnectionFilterClick("offline")}
+						title="Filter hosts that are offline"
+					/>
+				)}
+			</PageStats>
 
 			{/* Hosts List */}
 			<div className="card flex-1 flex flex-col md:overflow-hidden min-h-0">
 				<div className="px-4 py-4 sm:p-4 flex-1 flex flex-col md:overflow-hidden min-h-0">
-					<div className="flex flex-col sm:flex-row sm:items-center sm:justify-end gap-3 mb-4">
+					<div
+						className={`flex flex-col sm:flex-row sm:items-center sm:justify-end gap-3 ${bulkFetchReportMessage.text ? "mb-4" : ""}`}
+					>
 						{bulkFetchReportMessage.text && (
 							<div
 								className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm ${
@@ -1899,277 +2242,69 @@ const Hosts = () => {
 								<span>{bulkFetchReportMessage.text}</span>
 							</div>
 						)}
-						{selectedHosts.length > 0 && (
-							<div className="flex flex-wrap items-center gap-2 sm:gap-3">
-								<span className="text-sm text-secondary-600 dark:text-white/80 flex-shrink-0">
-									{selectedHosts.length} host
-									{selectedHosts.length !== 1 ? "s" : ""} selected
-								</span>
-								<button
-									type="button"
-									onClick={handleBulkFetchReport}
-									disabled={bulkFetchReportMutation.isPending}
-									className="btn-outline flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 min-h-[44px] text-xs sm:text-sm"
-									title="Fetch reports from selected hosts"
-								>
-									<Download
-										className={`h-4 w-4 flex-shrink-0 ${
-											bulkFetchReportMutation.isPending ? "animate-spin" : ""
-										}`}
-									/>
-									<span className="hidden sm:inline">Fetch Reports</span>
-									<span className="sm:hidden">Fetch</span>
-								</button>
-								<button
-									type="button"
-									onClick={() => setShowBulkAssignModal(true)}
-									className="btn-outline flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 min-h-[44px] text-xs sm:text-sm"
-								>
-									<FolderPlus className="h-4 w-4 flex-shrink-0" />
-									<span className="hidden sm:inline">Assign to Group</span>
-									<span className="sm:hidden">Assign</span>
-								</button>
-								<button
-									type="button"
-									onClick={() => setShowBulkDeleteModal(true)}
-									className="btn-danger flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 min-h-[44px] text-xs sm:text-sm"
-								>
-									<Trash2 className="h-4 w-4 flex-shrink-0" />
-									<span>Delete</span>
-								</button>
-								<button
-									type="button"
-									onClick={() => setSelectedHosts([])}
-									className="text-xs sm:text-sm text-secondary-500 dark:text-white/70 hover:text-secondary-700 dark:hover:text-white/90 min-h-[44px] px-2"
-								>
-									<span className="hidden sm:inline">Clear Selection</span>
-									<span className="sm:hidden">Clear</span>
-								</button>
-							</div>
-						)}
 					</div>
 
-					{/* Table Controls */}
-					<div className="mb-4 space-y-4">
-						{/* Search and Filter Bar */}
-						<div className="flex flex-col sm:flex-row gap-4">
-							<div className="flex-1">
-								<div className="relative">
-									<Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-secondary-400 dark:text-white" />
-									<input
-										type="text"
-										placeholder="Search hosts, IP addresses, or OS..."
-										value={searchTerm}
-										onChange={(e) => setSearchTerm(e.target.value)}
-										className="pl-10 pr-4 py-2 w-full border border-secondary-300 dark:border-secondary-600 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white placeholder-secondary-500 dark:placeholder-secondary-400"
-									/>
-								</div>
-							</div>
-							<div className="flex flex-wrap gap-2">
-								<button
-									type="button"
-									onClick={() => setShowFilters(!showFilters)}
-									className={`btn-outline flex items-center gap-1.5 sm:gap-2 px-2 sm:px-4 py-2 min-h-[44px] text-xs sm:text-sm ${showFilters ? "bg-primary-50 border-primary-300" : ""}`}
-								>
-									<Filter className="h-4 w-4 flex-shrink-0" />
-									<span className="hidden sm:inline">Filters</span>
-								</button>
-								<button
-									type="button"
-									onClick={() => setShowColumnSettings(true)}
-									className="btn-outline flex items-center gap-1.5 sm:gap-2 px-2 sm:px-4 py-2 min-h-[44px] text-xs sm:text-sm"
-								>
-									<Columns className="h-4 w-4 flex-shrink-0" />
-									<span className="hidden sm:inline">Columns</span>
-								</button>
-								<div className="relative">
-									<select
-										value={groupBy}
-										onChange={(e) => updateFilters({ groupBy: e.target.value })}
-										className="appearance-none bg-white dark:bg-secondary-800 border-2 border-secondary-300 dark:border-secondary-600 rounded-lg px-2 py-2 pr-6 text-xs sm:text-sm focus:ring-2 focus:ring-primary-500 focus:border-primary-500 text-secondary-900 dark:text-white hover:border-secondary-400 dark:hover:border-secondary-500 transition-colors min-w-[100px] sm:min-w-[120px] min-h-[44px]"
+					{activeFilterChips.length > 0 && (
+						<div className="mb-4">
+							<div
+								ref={chipRowRef}
+								className="flex flex-wrap items-center gap-2"
+							>
+								{activeFilterChips.map((chip, index) => (
+									<button
+										key={chip.key}
+										type="button"
+										data-filter-chip={chip.key}
+										onClick={() => removeChip(chip, index)}
+										aria-label={`Remove filter ${chip.label}`}
+										className="relative inline-flex items-center gap-1 h-7 px-2 rounded-md text-xs font-medium bg-primary-50 text-primary-700 hover:bg-primary-100 dark:bg-primary-900/30 dark:text-primary-200 dark:hover:bg-primary-900/50 transition-colors before:absolute before:inset-x-0 before:-inset-y-2 before:content-[''] sm:before:hidden"
 									>
-										<option value="none">No Grouping</option>
-										<option value="group">By Group</option>
-										<option value="status">By Status</option>
-										<option value="os">By OS</option>
-									</select>
-									<ChevronDown className="absolute right-1 top-1/2 transform -translate-y-1/2 h-4 w-4 text-secondary-400 dark:text-white pointer-events-none" />
-								</div>
+										{chip.label}
+										<X className="h-3.5 w-3.5" />
+									</button>
+								))}
 								<button
 									type="button"
-									onClick={() => updateFilters({ hideStale: !hideStale })}
-									className={`btn-outline flex items-center gap-1.5 sm:gap-2 px-2 sm:px-4 py-2 min-h-[44px] text-xs sm:text-sm ${hideStale ? "bg-primary-50 border-primary-300" : ""}`}
+									onClick={() => {
+										pendingChipFocus.current = { key: "*", index: 0 };
+										resetFilters();
+									}}
+									className="text-xs font-medium text-secondary-600 hover:text-secondary-900 dark:text-secondary-300 dark:hover:text-white min-h-[44px] sm:min-h-0 px-1"
 								>
-									<AlertTriangle className="h-4 w-4 flex-shrink-0" />
-									<span className="hidden sm:inline">Hide Stale</span>
+									Clear all
 								</button>
 							</div>
-						</div>
-
-						{/* Advanced Filters */}
-						{showFilters && (
-							<div className="bg-secondary-50 dark:bg-secondary-700 p-3 sm:p-4 rounded-lg border dark:border-secondary-600">
-								<div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-									<div>
-										<label
-											htmlFor={hostGroupFilterId}
-											className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-1"
-										>
-											Host Group
-										</label>
-										<select
-											id={hostGroupFilterId}
-											value={groupFilter}
-											onChange={(e) => updateFilters({ group: e.target.value })}
-											className="w-full border border-secondary-300 dark:border-secondary-600 rounded-lg px-3 py-2.5 sm:py-2 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white min-h-[44px]"
-										>
-											<option value="all">All Groups</option>
-											<option value="ungrouped">Ungrouped</option>
-											{hostGroups?.map((group) => (
-												<option key={group.id} value={group.id}>
-													{group.name}
-												</option>
-											))}
-										</select>
-									</div>
-									<div>
-										<label
-											htmlFor={statusFilterId}
-											className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-1"
-										>
-											Reporting
-										</label>
-										<select
-											id={statusFilterId}
-											value={statusFilter}
-											onChange={(e) =>
-												updateFilters({ status: e.target.value })
-											}
-											className="w-full border border-secondary-300 dark:border-secondary-600 rounded-lg px-3 py-2.5 sm:py-2 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white min-h-[44px]"
-										>
-											<option value="all">All</option>
-											<option value="reporting">Reporting</option>
-											<option value="overdue">Overdue</option>
-											<option value="stale">Stale</option>
-											<option value="awaiting">Awaiting report</option>
-										</select>
-									</div>
-									<div>
-										<label
-											htmlFor={connectionFilterId}
-											className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-1"
-										>
-											Connection
-										</label>
-										<select
-											id={connectionFilterId}
-											value={connectionFilter}
-											onChange={(e) =>
-												updateFilters({ connection: e.target.value })
-											}
-											className="w-full border border-secondary-300 dark:border-secondary-600 rounded-lg px-3 py-2.5 sm:py-2 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white min-h-[44px]"
-										>
-											<option value="all">All</option>
-											<option value="connected">Connected</option>
-											<option value="offline">Offline</option>
-										</select>
-									</div>
-									<div>
-										<label
-											htmlFor={osFilterId}
-											className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-1"
-										>
-											Operating System
-										</label>
-										<select
-											id={osFilterId}
-											value={osFilter}
-											onChange={(e) =>
-												updateFilters({
-													osFilter: e.target.value,
-													osVersionFilter: "",
-												})
-											}
-											className="w-full border border-secondary-300 dark:border-secondary-600 rounded-lg px-3 py-2.5 sm:py-2 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white min-h-[44px]"
-										>
-											<option value="all">All OS</option>
-											{uniqueOsTypes.map((osType) => (
-												<option key={osType} value={osType.toLowerCase()}>
-													{osType}
-												</option>
-											))}
-										</select>
-									</div>
-									{osFilter &&
-										osFilter !== "all" &&
-										(uniqueOsVersionsForFilter.length > 0 ||
-											(osVersionFilter && osVersionFilter !== "all")) && (
-											<div>
-												<label
-													htmlFor={osVersionFilterId}
-													className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-1"
-												>
-													OS Version
-												</label>
-												<select
-													id={osVersionFilterId}
-													value={osVersionFilter}
-													onChange={(e) =>
-														updateFilters({ osVersionFilter: e.target.value })
-													}
-													className="w-full border border-secondary-300 dark:border-secondary-600 rounded-lg px-3 py-2.5 sm:py-2 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white min-h-[44px]"
-												>
-													<option value="all">All Versions</option>
-													{(osVersionFilter &&
-													osVersionFilter !== "all" &&
-													!uniqueOsVersionsForFilter.includes(osVersionFilter)
-														? [osVersionFilter, ...uniqueOsVersionsForFilter]
-														: uniqueOsVersionsForFilter
-													).map((ver) => (
-														<option key={ver} value={ver}>
-															{ver}
-														</option>
-													))}
-												</select>
-											</div>
-										)}
-									<div className="flex items-end">
-										<button
-											type="button"
-											onClick={() => resetFilters()}
-											className="btn-outline w-full min-h-[44px]"
-										>
-											Clear Filters
-										</button>
-									</div>
-								</div>
-							</div>
-						)}
-					</div>
-
-					{liveFilterTruncated && (
-						<div className="mb-4 flex items-start gap-2 rounded-md border border-warning-200 dark:border-warning-700 bg-warning-50 dark:bg-warning-900 p-3">
-							<AlertTriangle className="h-4 w-4 flex-shrink-0 mt-0.5 text-warning-600 dark:text-warning-300" />
-							<p className="text-sm text-warning-800 dark:text-warning-200">
-								The Reporting and Connection filters are applied to the first{" "}
-								{LIVE_FILTER_FETCH_LIMIT.toLocaleString()} hosts only, out of{" "}
-								{serverTotalHosts.toLocaleString()} matching your other filters.
-								Narrow the search, group or OS filters to cover every host.
-							</p>
 						</div>
 					)}
 
 					<div className="flex-1 md:overflow-hidden">
-						{!hosts || hosts.length === 0 ? (
-							<div className="text-center py-8">
+						{(hostCounts?.total ?? hosts?.length ?? 0) === 0 &&
+						activeFilterChips.length === 0 &&
+						!searchTerm ? (
+							<div className="text-center py-12">
 								<Server className="h-12 w-12 text-secondary-400 mx-auto mb-4" />
-								<p className="text-secondary-500">No hosts registered yet</p>
-								<p className="text-sm text-secondary-400 mt-2">
-									Click "Add Host" to manually register a new host and get API
-									credentials
+								<h3 className="text-lg font-medium text-secondary-900 dark:text-white mb-2">
+									No hosts yet
+								</h3>
+								<p className="text-secondary-600 dark:text-secondary-300 mb-6">
+									{canManageHosts()
+										? "Add a host to get the install command for its agent."
+										: clientMode
+											? "Your provider has not shared any hosts with you yet."
+											: "Ask someone who can manage hosts to add one."}
 								</p>
+								{canManageHosts() && (
+									<button
+										type="button"
+										onClick={() => setShowAddModal(true)}
+										className="btn-primary flex items-center gap-2 mx-auto min-h-[44px] md:min-h-0"
+									>
+										<Plus className="h-4 w-4" />
+										Add Host
+									</button>
+								)}
 							</div>
-						) : visibleHosts.length === 0 ? (
+						) : !hosts || hosts.length === 0 || visibleHosts.length === 0 ? (
 							<div className="text-center py-8">
 								<Search className="h-12 w-12 text-secondary-400 mx-auto mb-4" />
 								<p className="text-secondary-500">
@@ -2180,463 +2315,47 @@ const Hosts = () => {
 								</p>
 							</div>
 						) : (
-							<div className="md:h-full overflow-auto">
-								<div className="space-y-6">
-									{Object.entries(groupedHosts).map(
-										([groupName, groupHosts]) => (
-											<div key={groupName} className="space-y-3">
-												{/* Group Header */}
-												{groupBy !== "none" && (
-													<div className="flex items-center justify-between bg-secondary-100 dark:bg-secondary-700 px-4 py-2 rounded-lg">
-														<h3 className="text-sm font-medium text-secondary-900 dark:text-white">
-															{groupName} ({groupHosts.length})
-														</h3>
-													</div>
-												)}
-
-												{/* Mobile Card Layout */}
-												<div className="md:hidden space-y-3">
-													{groupHosts.map((host) => {
-														const isInactive =
-															(host.effectiveStatus || host.status) ===
-															"inactive";
-														const isSelected = selectedHostsSet.has(host.id);
-														const wsStatus = wsStatusMap[host.api_id];
-														const groupIds =
-															host.host_group_memberships?.map(
-																(membership) => membership.host_groups.id,
-															) || [];
-														const groups =
-															hostGroups?.filter((g) =>
-																groupIds.includes(g.id),
-															) || [];
-
-														return (
-															<div
-																key={host.id}
-																className={`card p-4 space-y-3 ${
-																	isSelected
-																		? "ring-2 ring-primary-500 bg-primary-50 dark:bg-primary-900/20"
-																		: isInactive
-																			? "bg-red-50 dark:bg-red-900/20"
-																			: ""
-																}`}
-															>
-																{/* Header with select and main info */}
-																<div className="flex items-start justify-between gap-3">
-																	<div className="flex items-center gap-2 flex-1 min-w-0">
-																		{visibleColumns.some(
-																			(col) => col.id === "select",
-																		) && (
-																			<button
-																				type="button"
-																				onClick={() =>
-																					handleSelectHost(host.id)
-																				}
-																				className="flex-shrink-0 min-w-[44px] min-h-[44px] flex items-center justify-center"
-																			>
-																				{isSelected ? (
-																					<CheckSquare className="h-5 w-5 text-primary-600" />
-																				) : (
-																					<Square className="h-5 w-5 text-secondary-400" />
-																				)}
-																			</button>
-																		)}
-																		<div className="flex-1 min-w-0">
-																			{visibleColumns.some(
-																				(col) => col.id === "host",
-																			) && (
-																				<Link
-																					to={`/hosts/${host.id}`}
-																					className="text-base font-semibold text-secondary-900 dark:text-white hover:text-primary-600 dark:hover:text-primary-400 block truncate"
-																				>
-																					{host.friendly_name || "Unnamed Host"}
-																				</Link>
-																			)}
-																			{visibleColumns.some(
-																				(col) => col.id === "hostname",
-																			) &&
-																				host.hostname && (
-																					<div className="text-sm text-secondary-500 dark:text-white font-mono truncate">
-																						{host.hostname}
-																					</div>
-																				)}
-																		</div>
-																	</div>
-																	{visibleColumns.some(
-																		(col) => col.id === "actions",
-																	) && (
-																		<Link
-																			to={`/hosts/${host.id}`}
-																			className="btn-primary text-sm px-3 py-2 min-h-[44px] flex items-center gap-1 flex-shrink-0"
-																		>
-																			View
-																			<ExternalLink className="h-4 w-4" />
-																		</Link>
-																	)}
-																</div>
-
-																{/* OS + status pills */}
-																<div className="flex items-center justify-between gap-2 flex-wrap">
-																	{visibleColumns.some(
-																		(col) => col.id === "os",
-																	) && (
-																		<div className="flex items-center gap-2 text-sm">
-																			<OSIcon
-																				osType={host.os_type}
-																				className="h-4 w-4"
-																			/>
-																			<span className="text-secondary-700 dark:text-white">
-																				{getOSDisplayName(host.os_type)}
-																			</span>
-																		</div>
-																	)}
-																	<HostStatusPills
-																		host={host}
-																		wsStatus={wsStatus}
-																		hostDownThresholdSeconds={
-																			hostDownThresholdSeconds
-																		}
-																		updateIntervalMinutes={
-																			updateIntervalMinutes
-																		}
-																		compact
-																	/>
-																</div>
-
-																{(visibleColumns.some(
-																	(col) => col.id === "config_version",
-																) ||
-																	hasConfigVersionMismatch(host) ||
-																	hasHostIdMismatch(host) ||
-																	hasIdentityConflict(host)) && (
-																	<div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
-																		<div className="flex items-center gap-1.5">
-																			<span className="text-secondary-500 dark:text-white">
-																				Agent:
-																			</span>
-																			<span className="text-secondary-700 dark:text-white">
-																				{host.agent_version || "N/A"}
-																			</span>
-																			<AgentVersionIndicators host={host} />
-																		</div>
-																		{visibleColumns.some(
-																			(col) => col.id === "config_version",
-																		) && (
-																			<div className="flex items-center gap-1.5">
-																				<span className="text-secondary-500 dark:text-white">
-																					Config:
-																				</span>
-																				<span className="text-secondary-700 dark:text-white">
-																					<ConfigVersionValue
-																						host={host}
-																						emptyLabel="N/A"
-																					/>
-																				</span>
-																			</div>
-																		)}
-																	</div>
-																)}
-
-																{/* Group info */}
-																<div className="flex flex-wrap items-center gap-3 text-sm">
-																	{visibleColumns.some(
-																		(col) => col.id === "group",
-																	) &&
-																		groups.length > 0 && (
-																			<div className="flex items-center gap-1 flex-wrap">
-																				<span className="text-secondary-500 dark:text-white">
-																					Groups:
-																				</span>
-																				{groups.map((g, idx) => (
-																					<span
-																						key={g.id}
-																						className="text-secondary-700 dark:text-white"
-																					>
-																						{g.name}
-																						{idx < groups.length - 1 ? "," : ""}
-																					</span>
-																				))}
-																			</div>
-																		)}
-																</div>
-
-																{/* Updates info */}
-																<div className="flex items-center gap-4 pt-2 border-t border-secondary-200 dark:border-secondary-600">
-																	{visibleColumns.some(
-																		(col) => col.id === "updates",
-																	) && (
-																		<button
-																			type="button"
-																			onClick={() =>
-																				navigate(
-																					`/packages?host=${host.id}&filter=outdated`,
-																				)
-																			}
-																			className="text-sm text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 font-medium min-h-[44px] flex items-center"
-																		>
-																			{host.updatesCount || 0} Updates
-																		</button>
-																	)}
-																	{visibleColumns.some(
-																		(col) => col.id === "security_updates",
-																	) && (
-																		<button
-																			type="button"
-																			onClick={() =>
-																				navigate(
-																					`/packages?host=${host.id}&filter=security-updates`,
-																				)
-																			}
-																			className="text-sm text-danger-600 hover:text-danger-700 dark:text-danger-400 dark:hover:text-danger-300 font-medium min-h-[44px] flex items-center"
-																		>
-																			{host.securityUpdatesCount || 0} Security
-																		</button>
-																	)}
-																	{visibleColumns.some(
-																		(col) => col.id === "last_update",
-																	) && (
-																		<div className="text-xs text-secondary-500 dark:text-white ml-auto">
-																			Updated{" "}
-																			{formatRelativeTime(host.last_update)}
-																		</div>
-																	)}
-																</div>
-															</div>
-														);
-													})}
-												</div>
-
-												{/* Desktop Table Layout */}
-												<div className="hidden md:block">
-													<table className="w-full divide-y divide-secondary-200 dark:divide-secondary-600">
-														<thead className="bg-secondary-50 dark:bg-secondary-700">
-															<tr>
-																{visibleColumns.map((column) => (
-																	<th
-																		key={column.id}
-																		className="px-3 sm:px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider whitespace-nowrap"
-																	>
-																		{column.id === "select" ? (
-																			<button
-																				type="button"
-																				onClick={() =>
-																					handleSelectAll(groupHosts)
-																				}
-																				className="flex items-center gap-2 hover:text-secondary-700"
-																			>
-																				{groupHosts.every((host) =>
-																					selectedHostsSet.has(host.id),
-																				) ? (
-																					<CheckSquare className="h-4 w-4" />
-																				) : (
-																					<Square className="h-4 w-4" />
-																				)}
-																			</button>
-																		) : column.id === "host" ? (
-																			<button
-																				type="button"
-																				onClick={() =>
-																					handleSort("friendlyName")
-																				}
-																				className="flex items-center gap-2 hover:text-secondary-700"
-																			>
-																				{column.label}
-																				{getSortIcon("friendlyName")}
-																			</button>
-																		) : column.id === "hostname" ? (
-																			<button
-																				type="button"
-																				onClick={() => handleSort("hostname")}
-																				className="flex items-center gap-2 hover:text-secondary-700"
-																			>
-																				{column.label}
-																				{getSortIcon("hostname")}
-																			</button>
-																		) : column.id === "ip" ? (
-																			<button
-																				type="button"
-																				onClick={() => handleSort("ip")}
-																				className="flex items-center gap-2 hover:text-secondary-700"
-																			>
-																				{column.label}
-																				{getSortIcon("ip")}
-																			</button>
-																		) : column.id === "group" ? (
-																			<button
-																				type="button"
-																				onClick={() => handleSort("group")}
-																				className="flex items-center gap-2 hover:text-secondary-700"
-																			>
-																				{column.label}
-																				{getSortIcon("group")}
-																			</button>
-																		) : column.id === "os" ? (
-																			<button
-																				type="button"
-																				onClick={() => handleSort("os")}
-																				className="flex items-center gap-2 hover:text-secondary-700"
-																			>
-																				{column.label}
-																				{getSortIcon("os")}
-																			</button>
-																		) : column.id === "os_version" ? (
-																			<button
-																				type="button"
-																				onClick={() => handleSort("os_version")}
-																				className="flex items-center gap-2 hover:text-secondary-700"
-																			>
-																				{column.label}
-																				{getSortIcon("os_version")}
-																			</button>
-																		) : column.id === "agent_version" ? (
-																			<button
-																				type="button"
-																				onClick={() =>
-																					handleSort("agent_version")
-																				}
-																				className="flex items-center gap-2 hover:text-secondary-700"
-																			>
-																				{column.label}
-																				{getSortIcon("agent_version")}
-																			</button>
-																		) : column.id === "config_version" ? (
-																			<button
-																				type="button"
-																				onClick={() =>
-																					handleSort("config_version")
-																				}
-																				className="flex items-center gap-2 hover:text-secondary-700"
-																			>
-																				{column.label}
-																				{getSortIcon("config_version")}
-																			</button>
-																		) : column.id === "auto_update" ? (
-																			<div className="flex items-center gap-2 font-normal text-xs text-secondary-500 dark:text-white normal-case tracking-wider">
-																				{column.label}
-																			</div>
-																		) : column.id === "ws_status" ? (
-																			<div className="flex items-center gap-2 font-normal text-xs text-secondary-500 dark:text-white normal-case tracking-wider">
-																				<Wifi className="h-3 w-3" />
-																				{column.label}
-																			</div>
-																		) : column.id === "integrations" ? (
-																			<button
-																				type="button"
-																				onClick={() =>
-																					handleSort("integrations")
-																				}
-																				className="flex items-center gap-2 hover:text-secondary-700 font-normal text-xs text-secondary-500 dark:text-white normal-case tracking-wider"
-																			>
-																				{column.label}
-																				{getSortIcon("integrations")}
-																			</button>
-																		) : column.id === "status" ? (
-																			<button
-																				type="button"
-																				onClick={() => handleSort("status")}
-																				className="flex items-center gap-2 hover:text-secondary-700"
-																			>
-																				{column.label}
-																				{getSortIcon("status")}
-																			</button>
-																		) : column.id === "updates" ? (
-																			<button
-																				type="button"
-																				onClick={() => handleSort("updates")}
-																				className="flex items-center gap-2 hover:text-secondary-700"
-																			>
-																				{column.label}
-																				{getSortIcon("updates")}
-																			</button>
-																		) : column.id === "security_updates" ? (
-																			<button
-																				type="button"
-																				onClick={() =>
-																					handleSort("security_updates")
-																				}
-																				className="flex items-center gap-2 hover:text-secondary-700"
-																			>
-																				{column.label}
-																				{getSortIcon("security_updates")}
-																			</button>
-																		) : column.id === "needs_reboot" ? (
-																			<button
-																				type="button"
-																				onClick={() =>
-																					handleSort("needs_reboot")
-																				}
-																				className="flex items-center gap-2 hover:text-secondary-700"
-																			>
-																				{column.label}
-																				{getSortIcon("needs_reboot")}
-																			</button>
-																		) : column.id === "uptime" ? (
-																			<button
-																				type="button"
-																				onClick={() => handleSort("uptime")}
-																				className="flex items-center gap-2 hover:text-secondary-700 normal-case"
-																			>
-																				{column.label}
-																				{getSortIcon("uptime")}
-																			</button>
-																		) : column.id === "last_update" ? (
-																			<button
-																				type="button"
-																				onClick={() =>
-																					handleSort("last_update")
-																				}
-																				className="flex items-center gap-2 hover:text-secondary-700"
-																			>
-																				{column.label}
-																				{getSortIcon("last_update")}
-																			</button>
-																		) : (
-																			column.label
-																		)}
-																	</th>
-																))}
-															</tr>
-														</thead>
-														<tbody className="bg-white dark:bg-secondary-800 divide-y divide-secondary-200 dark:divide-secondary-600">
-															{groupHosts.map((host) => {
-																const isInactive =
-																	(host.effectiveStatus || host.status) ===
-																	"inactive";
-																const isSelected = selectedHostsSet.has(
-																	host.id,
-																);
-
-																let rowClasses =
-																	"hover:bg-secondary-50 dark:hover:bg-secondary-700";
-
-																if (isSelected) {
-																	rowClasses +=
-																		" bg-primary-50 dark:bg-primary-600";
-																} else if (isInactive) {
-																	rowClasses += " bg-red-50 dark:bg-red-900/20";
-																}
-
-																return (
-																	<tr key={host.id} className={rowClasses}>
-																		{visibleColumns.map((column) => (
-																			<td
-																				key={column.id}
-																				className="px-3 sm:px-4 py-2 whitespace-nowrap text-center"
-																			>
-																				{renderCellContent(column, host)}
-																			</td>
-																		))}
-																	</tr>
-																);
-															})}
-														</tbody>
-													</table>
-												</div>
-											</div>
-										),
-									)}
+							<div className="relative md:h-full">
+								<div
+									ref={scrollerRef}
+									data-hosts-scroller=""
+									className="md:h-full overflow-auto rounded-xl"
+								>
+									<div
+										className="group/hosts space-y-6 md:w-fit md:min-w-full"
+										data-selecting={selectedHosts.length > 0 ? "true" : "false"}
+										onClick={handleRowClick}
+									>
+										{Object.entries(groupedHosts).map(
+											([groupName, groupHosts]) => (
+												<HostsGroupSection
+													key={groupName}
+													groupName={groupName}
+													groupHosts={groupHosts}
+													showHeader={groupBy !== "none"}
+													windowed={isAllMode}
+													scrollerRef={scrollerRef}
+													columns={columns}
+													selectedHostsSet={selectedHostsSet}
+													wsStatusMap={wsStatusMap}
+													tickNow={tickBucketNow}
+													rowCtx={rowCtx}
+													isFavourite={isFavourite}
+													sortField={sortField}
+													sortDirection={sortDirection}
+													onSort={handleSort}
+													onSelectAll={handleSelectAll}
+													selectAllLabel={selectAllLabel}
+													onWindowIds={chunkedAll ? handleWindowIds : undefined}
+													resetKey={paginationResetSignature}
+													filterFor={filterFor}
+													facetParams={facetParams}
+												/>
+											),
+										)}
+									</div>
 								</div>
+								<ScrollFades scrollerRef={scrollerRef} />
 							</div>
 						)}
 					</div>
@@ -2648,9 +2367,9 @@ const Hosts = () => {
 										Rows per page:
 									</span>
 									<select
-										value={pageSize}
+										value={pageSizeSetting}
 										onChange={(e) =>
-											setPageSizeParam(Number.parseInt(e.target.value, 10))
+											setPageSizeParam(normalisePageSize(e.target.value))
 										}
 										className="text-sm border border-secondary-300 dark:border-secondary-600 rounded px-2 py-1 bg-white dark:bg-secondary-700 text-secondary-900 dark:text-white min-h-[36px]"
 									>
@@ -2659,43 +2378,158 @@ const Hosts = () => {
 												{size}
 											</option>
 										))}
+										<option value={HOSTS_PAGE_SIZE_ALL}>All</option>
 									</select>
 								</div>
-								<span className="text-sm text-secondary-700 dark:text-white">
-									{pageStart}-{pageEnd} of {totalHosts}
-								</span>
+								{isAllMode ? (
+									<span
+										role="status"
+										aria-live="polite"
+										className="flex items-center gap-2 text-sm text-secondary-700 dark:text-white"
+									>
+										{chunkedAll && allHosts.isFetchNextPageError ? (
+											<>
+												Loaded {allHosts.loaded.toLocaleString()} of{" "}
+												{allHosts.total.toLocaleString()}, loading stopped
+												<button
+													type="button"
+													onClick={() => allHosts.retry()}
+													className="btn-outline min-h-[36px] text-xs"
+												>
+													Retry
+												</button>
+											</>
+										) : chunkedAll && !allHosts.complete ? (
+											<>
+												<RefreshCw className="h-4 w-4 animate-spin" />
+												{allHosts.total > 0
+													? `Loaded ${allHosts.loaded.toLocaleString()} of ${allHosts.total.toLocaleString()}`
+													: "Loading hosts"}
+											</>
+										) : (
+											`${totalHosts.toLocaleString()} ${totalHosts === 1 ? "host" : "hosts"}`
+										)}
+									</span>
+								) : (
+									<span className="text-sm text-secondary-700 dark:text-white">
+										{pageStart}-{pageEnd} of {totalHosts}
+									</span>
+								)}
 							</div>
-							<div className="flex items-center gap-2">
-								<button
-									type="button"
-									onClick={() => setPageParam(page - 1)}
-									disabled={page <= 1}
-									className="p-2 rounded border border-secondary-300 dark:border-secondary-600 hover:bg-secondary-100 dark:hover:bg-secondary-600 disabled:opacity-50 disabled:cursor-not-allowed"
-									aria-label="Previous hosts page"
-								>
-									<ChevronLeft className="h-4 w-4" />
-								</button>
-								<span className="text-sm text-secondary-700 dark:text-white">
-									Page {page} of {totalPages}
-								</span>
-								<button
-									type="button"
-									onClick={() => setPageParam(page + 1)}
-									disabled={page >= totalPages}
-									className="p-2 rounded border border-secondary-300 dark:border-secondary-600 hover:bg-secondary-100 dark:hover:bg-secondary-600 disabled:opacity-50 disabled:cursor-not-allowed"
-									aria-label="Next hosts page"
-								>
-									<ChevronRight className="h-4 w-4" />
-								</button>
-							</div>
+							{!isAllMode && (
+								<div className="flex items-center gap-2">
+									<button
+										type="button"
+										onClick={() => setPageParam(page - 1)}
+										disabled={page <= 1}
+										className="p-2 rounded border border-secondary-300 dark:border-secondary-600 hover:bg-secondary-100 dark:hover:bg-secondary-600 disabled:opacity-50 disabled:cursor-not-allowed"
+										aria-label="Previous hosts page"
+									>
+										<ChevronLeft className="h-4 w-4" />
+									</button>
+									<span className="text-sm text-secondary-700 dark:text-white">
+										Page {page} of {totalPages}
+									</span>
+									<button
+										type="button"
+										onClick={() => setPageParam(page + 1)}
+										disabled={page >= totalPages}
+										className="p-2 rounded border border-secondary-300 dark:border-secondary-600 hover:bg-secondary-100 dark:hover:bg-secondary-600 disabled:opacity-50 disabled:cursor-not-allowed"
+										aria-label="Next hosts page"
+									>
+										<ChevronRight className="h-4 w-4" />
+									</button>
+								</div>
+							)}
 						</div>
 					)}
 				</div>
 			</div>
 
 			{/* Modals */}
+			<BulkActionBar
+				open={canSelectHosts && selectedHosts.length > 0}
+				summary={`${selectedHosts.length} ${selectedHosts.length === 1 ? "host" : "hosts"} selected`}
+				onClear={() => setSelectedHosts([])}
+				label="Bulk host actions"
+				spacer={false}
+			>
+				{canManageHosts() && (
+					<>
+						<button
+							type="button"
+							onClick={handleBulkFetchReport}
+							disabled={bulkFetchReportMutation.isPending}
+							aria-label="Fetch Reports (selected hosts)"
+							className="btn-outline flex items-center gap-1.5 px-3 min-h-[44px] sm:min-h-[36px] text-sm"
+						>
+							<Download
+								className={`h-4 w-4 flex-shrink-0 ${
+									bulkFetchReportMutation.isPending ? "animate-spin" : ""
+								}`}
+							/>
+							<span className="hidden sm:inline">Fetch Reports</span>
+						</button>
+						<button
+							type="button"
+							onClick={() => setShowBulkAssignModal(true)}
+							aria-label="Assign to Group (selected hosts)"
+							className="btn-outline flex items-center gap-1.5 px-3 min-h-[44px] sm:min-h-[36px] text-sm"
+						>
+							<FolderPlus className="h-4 w-4 flex-shrink-0" />
+							<span className="hidden sm:inline">Assign to Group</span>
+						</button>
+					</>
+				)}
+				{canManagePatching() && (
+					<button
+						type="button"
+						onClick={() => setShowBulkPatchWizard(true)}
+						aria-label="Patch selected hosts"
+						className="btn-outline flex items-center gap-1.5 px-3 min-h-[44px] sm:min-h-[36px] text-sm"
+					>
+						<Wrench className="h-4 w-4 flex-shrink-0" />
+						<span className="hidden sm:inline">Patch selected</span>
+					</button>
+				)}
+				{canManageHosts() && (
+					<button
+						type="button"
+						onClick={() => setShowBulkApplyModal(true)}
+						aria-label="Apply changes (selected hosts)"
+						className="btn-outline flex items-center gap-1.5 px-3 min-h-[44px] sm:min-h-[36px] text-sm"
+					>
+						<Send className="h-4 w-4 flex-shrink-0" />
+						<span className="hidden sm:inline 2xl:hidden">Apply changes</span>
+						<span className="hidden 2xl:inline">Apply pending changes</span>
+					</button>
+				)}
+				{canRebootHosts() && (
+					<button
+						type="button"
+						onClick={() => setShowBulkRebootModal(true)}
+						aria-label="Reboot selected hosts"
+						className="btn-outline flex items-center gap-1.5 px-3 min-h-[44px] sm:min-h-[36px] text-sm"
+					>
+						<Power className="h-4 w-4 flex-shrink-0" />
+						<span className="hidden sm:inline">Reboot selected</span>
+					</button>
+				)}
+				{canManageHosts() && (
+					<button
+						type="button"
+						onClick={() => setShowBulkDeleteModal(true)}
+						aria-label="Delete (selected hosts)"
+						className="btn-danger flex items-center gap-1.5 px-3 min-h-[44px] sm:min-h-[36px] text-sm"
+					>
+						<Trash2 className="h-4 w-4 flex-shrink-0" />
+						<span className="hidden sm:inline">Delete</span>
+					</button>
+				)}
+			</BulkActionBar>
+
 			<AddHostWizard
-				isOpen={showAddModal}
+				isOpen={showAddModal && !clientMode}
 				onClose={() => setShowAddModal(false)}
 				onSuccess={() => queryClient.invalidateQueries({ queryKey: ["hosts"] })}
 			/>
@@ -2710,6 +2544,69 @@ const Hosts = () => {
 					isLoading={bulkUpdateGroupMutation.isPending}
 				/>
 			)}
+
+			{showBulkPatchWizard && (
+				<PatchWizard
+					isOpen={showBulkPatchWizard}
+					onClose={() => setShowBulkPatchWizard(false)}
+					mode="trigger"
+					patchType="patch_all"
+					lockHosts
+					presetHosts={selectedHostRecords}
+					onSuccess={(mode, info) => {
+						setShowBulkPatchWizard(false);
+						queryClient.invalidateQueries({ queryKey: ["patching-dashboard"] });
+						queryClient.invalidateQueries({ queryKey: ["patching-runs"] });
+						const runs = info?.runs || [];
+						if (runs.length === 0) return;
+						setSelectedHosts([]);
+						if (mode === "approval") {
+							toast.success(
+								`Submitted ${runs.length} ${runs.length === 1 ? "run" : "runs"} for approval`,
+							);
+							return;
+						}
+						const t = patchRunsToast(runs);
+						toast[t.type](t.message);
+					}}
+				/>
+			)}
+
+			<BulkApplyModal
+				isOpen={showBulkApplyModal}
+				onClose={() => setShowBulkApplyModal(false)}
+				hostIds={selectedHosts}
+				hostNames={
+					new Map(
+						selectedHostRecords.map((h) => [
+							h.id,
+							h.friendly_name || h.hostname || h.id,
+						]),
+					)
+				}
+			/>
+
+			<RebootHostsModal
+				isOpen={showBulkRebootModal}
+				onClose={() => setShowBulkRebootModal(false)}
+				hosts={selectedHostRecords}
+				canReboot={canRebootHosts()}
+				onDone={(result) => {
+					if (result.skipped.length === 0) setSelectedHosts([]);
+				}}
+			/>
+
+			<RebootHostsModal
+				isOpen={!!rowRebootHost}
+				onClose={() => setRowRebootHost(null)}
+				hosts={rowRebootHost ? [rowRebootHost] : []}
+				canReboot={canRebootHosts()}
+				connected={
+					rowRebootHost
+						? wsStatusMap?.[rowRebootHost.api_id]?.connected
+						: undefined
+				}
+			/>
 
 			{/* Bulk Delete Modal */}
 			{showBulkDeleteModal && (
@@ -2730,6 +2627,7 @@ const Hosts = () => {
 					onToggleVisibility={toggleColumnVisibility}
 					onReorder={reorderColumns}
 					onReset={resetColumns}
+					preferencesQuery={preferencesQuery}
 				/>
 			)}
 
@@ -2737,14 +2635,23 @@ const Hosts = () => {
 			{autoUpdateDialog.show && (
 				<ModalPortal>
 					<div className="fixed inset-0 bg-black/50 flex items-center justify-center z-[120]">
-						<div className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-md w-full mx-4 overflow-hidden">
+						<div
+							ref={autoUpdateDialogRef}
+							role="dialog"
+							aria-modal="true"
+							aria-labelledby="hosts-auto-update-dialog-title"
+							className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-md w-full mx-4 overflow-hidden"
+						>
 							<div className="p-6">
 								<div className="flex items-start gap-4">
 									<div className="flex-shrink-0 w-10 h-10 rounded-full bg-amber-100 dark:bg-amber-900/30 flex items-center justify-center">
 										<AlertTriangle className="h-5 w-5 text-amber-600 dark:text-amber-400" />
 									</div>
 									<div className="flex-1">
-										<h3 className="text-lg font-semibold text-secondary-900 dark:text-white">
+										<h3
+											id="hosts-auto-update-dialog-title"
+											className="text-lg font-semibold text-secondary-900 dark:text-white"
+										>
 											Global Auto-Updates Disabled
 										</h3>
 										<p className="mt-2 text-sm text-secondary-600 dark:text-white">
@@ -2769,14 +2676,14 @@ const Hosts = () => {
 											hostName: null,
 										})
 									}
-									className="px-4 py-2 text-sm font-medium text-secondary-700 dark:text-secondary-200 bg-white dark:bg-secondary-600 border border-secondary-300 dark:border-secondary-500 rounded-md hover:bg-secondary-50 dark:hover:bg-secondary-500 transition-colors"
+									className="btn-outline"
 								>
 									Cancel
 								</button>
 								<button
 									type="button"
 									onClick={handleEnableHostOnly}
-									className="px-4 py-2 text-sm font-medium text-secondary-700 dark:text-secondary-200 bg-white dark:bg-secondary-600 border border-secondary-300 dark:border-secondary-500 rounded-md hover:bg-secondary-50 dark:hover:bg-secondary-500 transition-colors"
+									className="btn-outline"
 								>
 									Enable Host Only
 								</button>
@@ -2784,7 +2691,7 @@ const Hosts = () => {
 									type="button"
 									onClick={handleEnableBoth}
 									disabled={enableGlobalAutoUpdateMutation.isPending}
-									className="px-4 py-2 text-sm font-medium text-white bg-primary-600 rounded-md hover:bg-primary-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+									className="btn-primary disabled:opacity-50 disabled:cursor-not-allowed"
 								>
 									{enableGlobalAutoUpdateMutation.isPending
 										? "Enabling..."
@@ -2808,19 +2715,23 @@ const BulkAssignModal = ({
 	isLoading,
 }) => {
 	const [selectedGroupIds, setSelectedGroupIds] = useState([]);
+	const panelRef = useRef(null);
+	useDialogFocus(panelRef, { isOpen: true, onClose });
 
-	// Fetch host groups for selection
-	const { data: hostGroups } = useQuery({
+	const groupsQuery = useQuery({
 		queryKey: ["hostGroups"],
 		queryFn: () => hostGroupsAPI.list().then((res) => res.data),
 	});
+	const { data: hostGroups } = groupsQuery;
 
+	const selectedHostsLookup = new Set(selectedHosts);
 	const selectedHostNames = hosts
-		.filter((host) => selectedHosts.includes(host.id))
+		.filter((host) => selectedHostsLookup.has(host.id))
 		.map((host) => host.friendly_name);
 
 	const handleSubmit = (e) => {
 		e.preventDefault();
+		if (selectedGroupIds.length === 0) return;
 		onAssign(selectedGroupIds);
 	};
 
@@ -2836,14 +2747,31 @@ const BulkAssignModal = ({
 
 	const modal = (
 		<div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[120]">
-			<div className="bg-white dark:bg-secondary-800 rounded-lg p-6 w-full max-w-md">
+			<button
+				type="button"
+				onClick={onClose}
+				className="fixed inset-0 cursor-default"
+				aria-label="Close"
+				tabIndex={-1}
+			/>
+			<div
+				ref={panelRef}
+				role="dialog"
+				aria-modal="true"
+				aria-labelledby="bulk-assign-groups-title"
+				className="bg-white dark:bg-secondary-800 rounded-lg p-6 w-full max-w-md relative z-10"
+			>
 				<div className="flex justify-between items-center mb-4">
-					<h3 className="text-lg font-semibold text-secondary-900 dark:text-white">
+					<h3
+						id="bulk-assign-groups-title"
+						className="text-lg font-semibold text-secondary-900 dark:text-white"
+					>
 						Assign to Host Groups
 					</h3>
 					<button
 						type="button"
 						onClick={onClose}
+						aria-label="Close"
 						className="text-secondary-400 hover:text-secondary-600 dark:text-white dark:hover:text-secondary-100"
 					>
 						<X className="h-5 w-5" />
@@ -2852,8 +2780,8 @@ const BulkAssignModal = ({
 
 				<div className="mb-4">
 					<p className="text-sm text-secondary-600 dark:text-white mb-2">
-						Assigning {selectedHosts.length} host
-						{selectedHosts.length !== 1 ? "s" : ""}:
+						Adding {selectedHosts.length} host
+						{selectedHosts.length !== 1 ? "s" : ""} to groups:
 					</p>
 					<div className="max-h-32 overflow-y-auto bg-secondary-50 dark:bg-secondary-700 rounded-md p-3">
 						{selectedHostNames.map((friendlyName) => (
@@ -2873,7 +2801,7 @@ const BulkAssignModal = ({
 							Host Groups
 						</span>
 						<div className="space-y-2 max-h-48 overflow-y-auto">
-							{/* Host Group Options */}
+							<LoadError query={groupsQuery} what="the host groups" compact />
 							{hostGroups?.map((group) => (
 								<label
 									key={group.id}
@@ -2903,9 +2831,12 @@ const BulkAssignModal = ({
 								</label>
 							))}
 						</div>
-						<p className="mt-2 text-sm text-secondary-500 dark:text-white">
-							Select one or more groups to assign these hosts to, or leave
-							ungrouped.
+						<p
+							id="bulk-assign-groups-hint"
+							className="mt-2 text-sm text-secondary-500 dark:text-white"
+						>
+							Select at least one group. The hosts are added to the groups you
+							tick and keep the groups they are already in.
 						</p>
 					</div>
 
@@ -2918,8 +2849,13 @@ const BulkAssignModal = ({
 						>
 							Cancel
 						</button>
-						<button type="submit" className="btn-primary" disabled={isLoading}>
-							{isLoading ? "Assigning..." : "Assign to Groups"}
+						<button
+							type="submit"
+							className="btn-primary disabled:opacity-50 disabled:cursor-not-allowed"
+							disabled={isLoading || selectedGroupIds.length === 0}
+							aria-describedby="bulk-assign-groups-hint"
+						>
+							{isLoading ? "Adding..." : "Add to Groups"}
 						</button>
 					</div>
 				</form>
@@ -2938,9 +2874,17 @@ const BulkDeleteModal = ({
 	onDelete,
 	isLoading,
 }) => {
+	const selectedHostsLookup = new Set(selectedHosts);
 	const selectedHostNames = hosts
-		.filter((host) => selectedHosts.includes(host.id))
+		.filter((host) => selectedHostsLookup.has(host.id))
 		.map((host) => host.friendly_name || host.hostname || host.id);
+	const panelRef = useRef(null);
+	useDialogFocus(panelRef, {
+		isOpen: true,
+		onClose: () => {
+			if (!isLoading) onClose();
+		},
+	});
 
 	const handleSubmit = (e) => {
 		e.preventDefault();
@@ -2949,15 +2893,25 @@ const BulkDeleteModal = ({
 
 	const modal = (
 		<div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[120]">
-			<div className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-md w-full mx-4">
+			<div
+				ref={panelRef}
+				role="dialog"
+				aria-modal="true"
+				aria-labelledby="bulk-delete-hosts-title"
+				className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-md w-full mx-4"
+			>
 				<div className="px-6 py-4 border-b border-secondary-200 dark:border-secondary-600">
 					<div className="flex items-center justify-between">
-						<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
+						<h3
+							id="bulk-delete-hosts-title"
+							className="text-lg font-medium text-secondary-900 dark:text-white"
+						>
 							Delete Hosts
 						</h3>
 						<button
 							type="button"
 							onClick={onClose}
+							aria-label="Close"
 							className="text-secondary-400 hover:text-secondary-600 dark:text-white dark:hover:text-secondary-300"
 							disabled={isLoading}
 						>
@@ -2998,6 +2952,8 @@ const BulkDeleteModal = ({
 						</div>
 					</div>
 
+					<OpenSnapshotsWarning hostIds={selectedHosts} />
+
 					<form onSubmit={handleSubmit} className="space-y-4">
 						<div className="flex justify-end gap-3 pt-4">
 							<button
@@ -3030,8 +2986,12 @@ const ColumnSettingsModal = ({
 	onToggleVisibility,
 	onReorder,
 	onReset,
+	preferencesQuery,
 }) => {
+	const locked = isUnknown(preferencesQuery);
 	const [draggedIndex, setDraggedIndex] = useState(null);
+	const panelRef = useRef(null);
+	useDialogFocus(panelRef, { isOpen: true, onClose });
 
 	const handleDragStart = (e, index) => {
 		setDraggedIndex(index);
@@ -3057,24 +3017,45 @@ const ColumnSettingsModal = ({
 
 	const modal = (
 		<div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[120] p-4">
-			<div className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-lg w-full max-h-[85vh] flex flex-col">
+			<div
+				ref={panelRef}
+				role="dialog"
+				aria-modal="true"
+				aria-labelledby="hosts-column-settings-title"
+				className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-lg w-full max-h-[85vh] flex flex-col"
+			>
 				{/* Header */}
 				<div className="px-6 py-4 border-b border-secondary-200 dark:border-secondary-600 flex-shrink-0">
 					<div className="flex items-center justify-between">
-						<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
+						<h3
+							id="hosts-column-settings-title"
+							className="text-lg font-medium text-secondary-900 dark:text-white"
+						>
 							Column Settings
 						</h3>
 						<button
 							type="button"
 							onClick={onClose}
+							aria-label="Close"
 							className="text-secondary-400 hover:text-secondary-600 dark:text-white dark:hover:text-secondary-300"
 						>
 							<X className="h-5 w-5" />
 						</button>
 					</div>
-					<p className="text-sm text-secondary-600 dark:text-white mt-2">
-						Drag to reorder columns or toggle visibility
-					</p>
+					{!preferencesQuery.isError || !locked ? (
+						<p className="text-sm text-secondary-600 dark:text-white mt-2">
+							{locked
+								? "Loading your saved columns..."
+								: "Drag to reorder columns or toggle visibility"}
+						</p>
+					) : (
+						<LoadError
+							query={preferencesQuery}
+							what="your saved columns"
+							note="They cannot be changed until they are loaded."
+							compact
+						/>
+					)}
 				</div>
 
 				{/* Scrollable content */}
@@ -3084,7 +3065,7 @@ const ColumnSettingsModal = ({
 							<button
 								key={column.id}
 								type="button"
-								draggable
+								draggable={!locked}
 								aria-label={`Drag to reorder ${column.label} column`}
 								onDragStart={(e) => handleDragStart(e, index)}
 								onDragOver={handleDragOver}
@@ -3110,11 +3091,12 @@ const ColumnSettingsModal = ({
 								</div>
 								<button
 									type="button"
+									disabled={locked}
 									onClick={(e) => {
 										e.stopPropagation();
 										onToggleVisibility(column.id);
 									}}
-									className={`p-1 rounded transition-colors flex-shrink-0 min-w-[44px] min-h-[44px] flex items-center justify-center ${
+									className={`p-1 rounded transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex-shrink-0 min-w-[44px] min-h-[44px] flex items-center justify-center ${
 										column.visible
 											? "text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300"
 											: "text-secondary-400 hover:text-secondary-600 dark:text-white dark:hover:text-secondary-300"
@@ -3139,7 +3121,12 @@ const ColumnSettingsModal = ({
 				{/* Footer */}
 				<div className="px-6 py-4 border-t border-secondary-200 dark:border-secondary-600 flex-shrink-0">
 					<div className="flex justify-between">
-						<button type="button" onClick={onReset} className="btn-outline">
+						<button
+							type="button"
+							onClick={onReset}
+							disabled={locked}
+							className="btn-outline disabled:opacity-50 disabled:cursor-not-allowed"
+						>
 							Reset to Default
 						</button>
 						<button type="button" onClick={onClose} className="btn-primary">

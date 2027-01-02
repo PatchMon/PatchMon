@@ -9,6 +9,7 @@ import {
 	useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { placeInWindow } from "../../utils/popoverPosition";
 
 /**
  * Lightweight tooltip used for explainer copy on status pills and similar
@@ -23,14 +24,25 @@ import { createPortal } from "react-dom";
  * Props:
  *   content   string | ReactNode — body of the tooltip
  *   side      "top" | "bottom" | "left" | "right" (default "top")
+ *   variant   "explainer" (default, wrapping 8-16rem) | "label" (single line, sized to the text)
+ *             | "large" (sized by its content, kept inside the window, no arrow)
  *   className optional extra classes for the bubble
  *   children  the trigger element (must be a single React element)
  */
-const Tooltip = ({ content, side = "top", className = "", children }) => {
+const Tooltip = ({
+	content,
+	side = "top",
+	variant = "explainer",
+	className = "",
+	children,
+}) => {
 	const [open, setOpen] = useState(false);
 	const [resolvedSide, setResolvedSide] = useState(side);
 	const [coords, setCoords] = useState(null);
+	const [placed, setPlaced] = useState(null);
 	const triggerRef = useRef(null);
+	const bubbleRef = useRef(null);
+	const large = variant === "large";
 	const openRef = useRef(false);
 	const openedAtRef = useRef(0);
 	const id = useId();
@@ -90,6 +102,19 @@ const Tooltip = ({ content, side = "top", className = "", children }) => {
 			window.removeEventListener("resize", handler);
 		};
 	}, [open, computePosition]);
+
+	// biome-ignore lint/correctness/useExhaustiveDependencies: other content has another size
+	useLayoutEffect(() => {
+		const bubble = bubbleRef.current;
+		if (!large || !open || !coords || !bubble) return;
+		setPlaced(
+			placeInWindow(
+				coords,
+				{ width: bubble.offsetWidth, height: bubble.offsetHeight },
+				side,
+			),
+		);
+	}, [large, open, coords, side, content]);
 
 	// Tap-elsewhere-to-dismiss for touch devices, and Escape to close
 	// (a11y: tooltips must be dismissible without moving focus).
@@ -152,6 +177,11 @@ const Tooltip = ({ content, side = "top", className = "", children }) => {
 	// Compute fixed-position style from the trigger rect + resolved side.
 	const bubbleStyle = (() => {
 		if (!coords) return { visibility: "hidden" };
+		if (large) {
+			return placed
+				? { position: "fixed", ...placed }
+				: { position: "fixed", top: 0, left: 0, visibility: "hidden" };
+		}
 		const gap = 8;
 		const centerX = coords.left + coords.width / 2;
 		const centerY = coords.top + coords.height / 2;
@@ -208,20 +238,33 @@ const Tooltip = ({ content, side = "top", className = "", children }) => {
 	const tooltipBubble = open
 		? createPortal(
 				<span
+					ref={bubbleRef}
 					role="tooltip"
 					id={id}
 					style={bubbleStyle}
 					className={`pointer-events-none z-[200] whitespace-normal rounded-md bg-secondary-900 px-2 py-1 text-xs font-medium text-white shadow-lg ${className}`}
 				>
 					<span
-						style={{ minWidth: "8rem", maxWidth: "16rem", display: "block" }}
+						style={
+							large
+								? {
+										display: "block",
+										width: "max-content",
+										maxWidth: "calc(100vw - 2rem)",
+									}
+								: variant === "label"
+									? { display: "block", whiteSpace: "nowrap" }
+									: { minWidth: "8rem", maxWidth: "16rem", display: "block" }
+						}
 					>
 						{content}
 					</span>
-					<span
-						aria-hidden="true"
-						className={`absolute h-0 w-0 ${arrowSide} ${arrowClasses}`}
-					/>
+					{!large && (
+						<span
+							aria-hidden="true"
+							className={`absolute h-0 w-0 ${arrowSide} ${arrowClasses}`}
+						/>
+					)}
 				</span>,
 				document.body,
 			)

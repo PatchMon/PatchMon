@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -12,7 +11,6 @@ import (
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
-	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 )
 
 const (
@@ -112,20 +110,17 @@ func (h *IntegrationsHandler) ReceiveDockerImageChecks(w http.ResponseWriter, r 
 		JSON(w, http.StatusUnauthorized, map[string]string{"error": "API credentials required"})
 		return
 	}
-	host, err := h.hosts.GetByApiID(r.Context(), apiID)
-	if err != nil || host == nil {
-		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid API credentials"})
-		return
-	}
-	ok, err := util.VerifyAPIKey(apiKey, host.ApiKey)
-	if err != nil || !ok {
-		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid API credentials"})
+	host := AuthenticateAgentKey(r.Context(), w, h.hosts, apiID, apiKey)
+	if host == nil {
 		return
 	}
 
 	var payload dockerImageChecksReq
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON body"})
+	done, err := decodeAgentBody(r, dockerImageChecksShape, &payload)
+	defer done()
+	if err != nil {
+		status, message := agentBodyRefusal(w, err)
+		JSON(w, status, map[string]string{"error": message})
 		return
 	}
 	if err := validateDockerImageChecks(&payload); err != nil {

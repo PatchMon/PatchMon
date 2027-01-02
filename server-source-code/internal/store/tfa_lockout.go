@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"strconv"
 	"time"
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
@@ -20,6 +19,17 @@ type TfaLockoutStore struct {
 	cfgResolver     *hostctx.ConfigResolver
 	maxAttempts     int
 	lockoutDuration time.Duration
+	apart           string
+}
+
+// Apart counts under a key of its own with the same limits, so that wrong codes there do not lock the sign-in.
+func (s *TfaLockoutStore) Apart(name string) *TfaLockoutStore {
+	if s == nil {
+		return nil
+	}
+	own := *s
+	own.apart = name + "|"
+	return &own
 }
 
 // NewTfaLockoutStore creates a TFA lockout store. cfgResolver supplies the
@@ -55,37 +65,42 @@ func (s *TfaLockoutStore) IsTFALocked(ctx context.Context, userID string) (locke
 	if rdb == nil {
 		return false, 0
 	}
-	key := hostctx.TenantKey(ctx, TfaLockoutPrefix+userID)
-	ttl, err := rdb.TTL(ctx, key).Result()
+	ttl, err := rdb.TTL(ctx, s.keys(ctx, userID)[1]).Result()
 	if err != nil || ttl <= 0 {
 		return false, 0
 	}
 	return true, int(ttl.Seconds())
 }
 
-// RecordFailedAttempt increments failed attempts. Returns attempts count and whether locked.
-func (s *TfaLockoutStore) RecordFailedAttempt(ctx context.Context, userID string) (attempts int, locked bool) {
+// Reserve counts an attempt before its code is checked, so parallel requests cannot pass the limit together.
+// It is refused while the user is locked out or every attempt is taken. Without Redis it is allowed, as attempt 0.
+func (s *TfaLockoutStore) Reserve(ctx context.Context, userID string) (attempt int, allowed bool) {
 	rdb := s.rdb.RDB(ctx)
 	if rdb == nil {
-		return 0, false
-	}
-	key := hostctx.TenantKey(ctx, TfaFailedPrefix+userID)
-	attempts64, err := rdb.Incr(ctx, key).Result()
-	if err != nil {
-		return 0, false
+		return 0, true
 	}
 	maxAttempts, lockoutDuration := s.limits(ctx)
-	attempts = int(attempts64)
-	if attempts == 1 {
-		_ = rdb.Expire(ctx, key, lockoutDuration)
+	return reserveAttempt(ctx, rdb, s.keys(ctx, userID), maxAttempts, lockoutDuration)
+}
+
+// Fail reports whether the reserved attempt was the last one allowed, and locks the user out when it was.
+// It does not when a sign-in has cleared the count since, as when a right code is sent twice.
+func (s *TfaLockoutStore) Fail(ctx context.Context, userID string, attempt int) (locked bool) {
+	maxAttempts, lockoutDuration := s.limits(ctx)
+	rdb := s.rdb.RDB(ctx)
+	return rdb != nil && failAttempt(ctx, rdb, s.keys(ctx, userID), attempt, maxAttempts, lockoutDuration)
+}
+
+// Release gives a reserved attempt back when its code could not be checked.
+func (s *TfaLockoutStore) Release(ctx context.Context, userID string) {
+	if rdb := s.rdb.RDB(ctx); rdb != nil {
+		releaseAttempt(ctx, rdb, s.keys(ctx, userID))
 	}
-	if attempts >= maxAttempts {
-		lockKey := hostctx.TenantKey(ctx, TfaLockoutPrefix+userID)
-		_ = rdb.Set(ctx, lockKey, strconv.FormatInt(time.Now().UnixMilli(), 10), lockoutDuration).Err()
-		_ = rdb.Del(ctx, key).Err()
-		return attempts, true
-	}
-	return attempts, false
+}
+
+func (s *TfaLockoutStore) keys(ctx context.Context, userID string) []string {
+	userID = s.apart + userID
+	return []string{hostctx.TenantKey(ctx, TfaFailedPrefix+userID), hostctx.TenantKey(ctx, TfaLockoutPrefix+userID)}
 }
 
 // ClearLockout removes both the failed-attempt counter and any active lockout.
@@ -94,15 +109,5 @@ func (s *TfaLockoutStore) ClearLockout(ctx context.Context, userID string) {
 	if rdb == nil {
 		return
 	}
-	_ = rdb.Del(ctx, hostctx.TenantKey(ctx, TfaFailedPrefix+userID), hostctx.TenantKey(ctx, TfaLockoutPrefix+userID)).Err()
-}
-
-// ClearFailedAttempts removes failed attempt counter (call on success).
-func (s *TfaLockoutStore) ClearFailedAttempts(ctx context.Context, userID string) {
-	rdb := s.rdb.RDB(ctx)
-	if rdb == nil {
-		return
-	}
-	key := hostctx.TenantKey(ctx, TfaFailedPrefix+userID)
-	_ = rdb.Del(ctx, key).Err()
+	_ = rdb.Del(ctx, s.keys(ctx, userID)...).Err()
 }

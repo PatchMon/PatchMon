@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -52,10 +55,10 @@ func (h *NotificationsHandler) q(ctx context.Context) *db.Queries {
 func (h *NotificationsHandler) timezoneForRequest(ctx context.Context) string {
 	if h.settings != nil {
 		if s, err := h.settings.GetFirst(ctx); err == nil {
-			return config.ResolveTimezone(s.Timezone, h.cfg)
+			return config.ResolveTimezone(s.Timezone, ContextConfig(ctx, h.cfg))
 		}
 	}
-	if h.resolved != nil && h.resolved.Timezone != "" {
+	if h.resolved != nil && h.resolved.Timezone != "" && !inWorkspace(ctx) {
 		return h.resolved.Timezone
 	}
 	return "UTC"
@@ -63,7 +66,7 @@ func (h *NotificationsHandler) timezoneForRequest(ctx context.Context) string {
 
 // ListDestinations GET /notifications/destinations
 func (h *NotificationsHandler) ListDestinations(w http.ResponseWriter, r *http.Request) {
-	rows, err := h.q(r.Context()).ListNotificationDestinations(r.Context())
+	rows, err := h.q(r.Context()).ListNotificationDestinationNames(r.Context())
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to list destinations")
 		return
@@ -75,7 +78,7 @@ func (h *NotificationsHandler) ListDestinations(w http.ResponseWriter, r *http.R
 			"channel_type": d.ChannelType,
 			"display_name": d.DisplayName,
 			"enabled":      d.Enabled,
-			"has_secret":   d.ConfigEncrypted != "",
+			"has_secret":   d.HasSecret,
 			"created_at":   pgTime(d.CreatedAt),
 			"updated_at":   pgTime(d.UpdatedAt),
 		}
@@ -98,38 +101,51 @@ func destinationConfigURL(channelType string, cfg map[string]interface{}) string
 	}
 }
 
-// validateDestinationOutbound rejects destinations whose URL would target a
-// cloud-metadata or loopback address. RFC-1918/ULA stay allowed.
-func validateDestinationOutbound(channelType string, cfg map[string]interface{}) error {
+// validateDestinationOutbound rejects destinations the outbound guard would refuse to dial.
+func validateDestinationOutbound(ctx context.Context, channelType string, cfg map[string]interface{}) error {
+	if isEmailChannel(channelType) {
+		host, _ := cfg["smtp_host"].(string)
+		if strings.TrimSpace(host) == "" {
+			return nil
+		}
+		port, _ := cfg["smtp_port"].(float64)
+		if port == 0 {
+			port = 587
+		}
+		return netguard.ValidateMailServer(ctx, host, int(port))
+	}
 	raw := destinationConfigURL(channelType, cfg)
 	if strings.TrimSpace(raw) == "" {
 		return nil
 	}
-	return netguard.ValidateOutboundURL(raw)
+	return netguard.ValidateOutboundURL(ctx, raw)
+}
+
+func isEmailChannel(channelType string) bool {
+	return strings.EqualFold(strings.TrimSpace(channelType), "email")
 }
 
 // CreateDestination POST /notifications/destinations
 func (h *NotificationsHandler) CreateDestination(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		ChannelType string                 `json:"channel_type"`
-		DisplayName string                 `json:"display_name"`
-		Config      map[string]interface{} `json:"config"`
+		ChannelType string                 `json:"channel_type" max:"50"`
+		DisplayName string                 `json:"display_name" max:"255"`
+		Config      map[string]interface{} `json:"config" max:"65536"`
 		Enabled     *bool                  `json:"enabled"`
 	}
 	if err := decodeJSON(r, &req); err != nil || req.ChannelType == "" || req.DisplayName == "" {
 		Error(w, http.StatusBadRequest, "channel_type, display_name, and config required")
 		return
 	}
-	if err := validateDestinationOutbound(req.ChannelType, req.Config); err != nil {
+	if err := validateDestinationOutbound(r.Context(), req.ChannelType, req.Config); err != nil {
 		Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	cfgJSON, _ := json.Marshal(req.Config)
-	encStr := string(cfgJSON)
-	if h.enc != nil {
-		if e, err := h.enc.Encrypt(encStr); err == nil {
-			encStr = e
-		}
+	encStr, err := encryptSecret(h.enc, "notification_destination_config", string(cfgJSON))
+	if err != nil {
+		Error(w, http.StatusInternalServerError, secretEncryptionFailedMsg)
+		return
 	}
 	en := true
 	if req.Enabled != nil {
@@ -159,8 +175,8 @@ func (h *NotificationsHandler) UpdateDestination(w http.ResponseWriter, r *http.
 		return
 	}
 	var req struct {
-		DisplayName string                 `json:"display_name"`
-		Config      map[string]interface{} `json:"config"`
+		DisplayName string                 `json:"display_name" max:"255"`
+		Config      map[string]interface{} `json:"config" max:"65536"`
 		Enabled     *bool                  `json:"enabled"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
@@ -173,7 +189,7 @@ func (h *NotificationsHandler) UpdateDestination(w http.ResponseWriter, r *http.
 		return
 	}
 	if req.Config != nil {
-		if err := validateDestinationOutbound(existing.ChannelType, req.Config); err != nil {
+		if err := validateDestinationOutbound(r.Context(), existing.ChannelType, req.Config); err != nil {
 			Error(w, http.StatusBadRequest, err.Error())
 			return
 		}
@@ -181,11 +197,10 @@ func (h *NotificationsHandler) UpdateDestination(w http.ResponseWriter, r *http.
 	encStr := existing.ConfigEncrypted
 	if req.Config != nil {
 		b, _ := json.Marshal(req.Config)
-		encStr = string(b)
-		if h.enc != nil {
-			if e, err := h.enc.Encrypt(encStr); err == nil {
-				encStr = e
-			}
+		encStr, err = encryptSecret(h.enc, "notification_destination_config", string(b))
+		if err != nil {
+			Error(w, http.StatusInternalServerError, secretEncryptionFailedMsg)
+			return
 		}
 	}
 	en := existing.Enabled
@@ -253,6 +268,11 @@ func (h *NotificationsHandler) DeleteDestination(w http.ResponseWriter, r *http.
 
 // ListRoutes GET /notifications/routes
 func (h *NotificationsHandler) ListRoutes(w http.ResponseWriter, r *http.Request) {
+	place := placeForStored(w, r, h.db, store.EventRules)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	rows, err := h.q(r.Context()).ListNotificationRoutes(r.Context())
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to list routes")
@@ -275,7 +295,7 @@ func (h *NotificationsHandler) ListRoutes(w http.ResponseWriter, r *http.Request
 			"updated_at":               pgTime(row.UpdatedAt),
 		}
 	}
-	JSON(w, http.StatusOK, out)
+	place.json(out)
 }
 
 func jsonOrEmpty(b []byte) json.RawMessage {
@@ -289,11 +309,11 @@ func jsonOrEmpty(b []byte) json.RawMessage {
 func (h *NotificationsHandler) CreateRoute(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		DestinationID string                 `json:"destination_id"`
-		EventTypes    []string               `json:"event_types"`
-		MinSeverity   string                 `json:"min_severity"`
-		HostGroupIDs  []string               `json:"host_group_ids"`
-		HostIDs       []string               `json:"host_ids"`
-		MatchRules    map[string]interface{} `json:"match_rules"`
+		EventTypes    []string               `json:"event_types" max:"16384"`
+		MinSeverity   string                 `json:"min_severity" max:"50"`
+		HostGroupIDs  []string               `json:"host_group_ids" max:"1048576"`
+		HostIDs       []string               `json:"host_ids" max:"1048576"`
+		MatchRules    map[string]interface{} `json:"match_rules" max:"16384"`
 		Enabled       *bool                  `json:"enabled"`
 	}
 	if err := decodeJSON(r, &req); err != nil || req.DestinationID == "" {
@@ -324,16 +344,24 @@ func (h *NotificationsHandler) CreateRoute(w http.ResponseWriter, r *http.Reques
 	if req.Enabled != nil {
 		en = *req.Enabled
 	}
-	row, err := h.q(r.Context()).CreateNotificationRoute(r.Context(), db.CreateNotificationRouteParams{
-		ID:            uuid.New().String(),
-		DestinationID: req.DestinationID,
-		EventTypes:    eventTypes,
-		MinSeverity:   ms,
-		HostGroupIds:  hostGroupIDs,
-		HostIds:       hostIDs,
-		MatchRules:    rules,
-		Enabled:       en,
+	id := uuid.New().String()
+	var row db.NotificationRoute
+	err := store.EventRules.Write(r.Context(), h.db.DB(r.Context()), id, func(q *db.Queries) (err error) {
+		row, err = q.CreateNotificationRoute(r.Context(), db.CreateNotificationRouteParams{
+			ID:            id,
+			DestinationID: req.DestinationID,
+			EventTypes:    eventTypes,
+			MinSeverity:   ms,
+			HostGroupIds:  hostGroupIDs,
+			HostIds:       hostIDs,
+			MatchRules:    rules,
+			Enabled:       en,
+		})
+		return err
 	})
+	if writeNoRoom(w, err) {
+		return
+	}
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to create route")
 		return
@@ -346,11 +374,11 @@ func (h *NotificationsHandler) UpdateRoute(w http.ResponseWriter, r *http.Reques
 	id := chi.URLParam(r, "id")
 	var req struct {
 		DestinationID string                 `json:"destination_id"`
-		EventTypes    []string               `json:"event_types"`
-		MinSeverity   string                 `json:"min_severity"`
-		HostGroupIDs  []string               `json:"host_group_ids"`
-		HostIDs       []string               `json:"host_ids"`
-		MatchRules    map[string]interface{} `json:"match_rules"`
+		EventTypes    []string               `json:"event_types" max:"16384"`
+		MinSeverity   string                 `json:"min_severity" max:"50"`
+		HostGroupIDs  []string               `json:"host_group_ids" max:"1048576"`
+		HostIDs       []string               `json:"host_ids" max:"1048576"`
+		MatchRules    map[string]interface{} `json:"match_rules" max:"16384"`
 		Enabled       *bool                  `json:"enabled"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
@@ -390,16 +418,23 @@ func (h *NotificationsHandler) UpdateRoute(w http.ResponseWriter, r *http.Reques
 	if req.Enabled != nil {
 		en = *req.Enabled
 	}
-	row, err := h.q(r.Context()).UpdateNotificationRoute(r.Context(), db.UpdateNotificationRouteParams{
-		ID:            id,
-		DestinationID: did,
-		EventTypes:    eventTypes,
-		MinSeverity:   ms,
-		HostGroupIds:  hostGroupIDs,
-		HostIds:       hostIDs,
-		MatchRules:    rules,
-		Enabled:       en,
+	var row db.NotificationRoute
+	err = store.EventRules.Write(r.Context(), h.db.DB(r.Context()), id, func(q *db.Queries) (err error) {
+		row, err = q.UpdateNotificationRoute(r.Context(), db.UpdateNotificationRouteParams{
+			ID:            id,
+			DestinationID: did,
+			EventTypes:    eventTypes,
+			MinSeverity:   ms,
+			HostGroupIds:  hostGroupIDs,
+			HostIds:       hostIDs,
+			MatchRules:    rules,
+			Enabled:       en,
+		})
+		return err
 	})
+	if writeNoRoom(w, err) {
+		return
+	}
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to update route")
 		return
@@ -449,7 +484,7 @@ func (h *NotificationsHandler) ListDeliveryLog(w http.ResponseWriter, r *http.Re
 			"destination_id":      row.DestinationID,
 			"event_type":          row.EventType,
 			"status":              row.Status,
-			"error_message":       row.ErrorMessage,
+			"error_message":       notifications.StoredDeliveryError(nonEmptyText(row.ErrorMessage)),
 			"attempt_count":       row.AttemptCount,
 			"provider_message_id": row.ProviderMessageID,
 			"created_at":          pgTime(row.CreatedAt),
@@ -538,8 +573,11 @@ func (h *NotificationsHandler) TestSMTP(w http.ResponseWriter, r *http.Request) 
 	var override testSMTPRequest
 	hasOverride := false
 	if r.Body != nil && r.ContentLength != 0 {
-		dec := json.NewDecoder(r.Body)
-		if err := dec.Decode(&override); err == nil {
+		err := decodeJSON(r, &override)
+		if refusedBody(w, err) {
+			return
+		}
+		if err == nil {
 			// AllowInsecureAuth is deliberately absent from this list. Including it would
 			// let a caller post {"allow_insecure_auth":true} alone to flip hasOverride and
 			// probe a saved destination with cleartext auth it never opted in to. Leaving
@@ -550,13 +588,18 @@ func (h *NotificationsHandler) TestSMTP(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
+	dest, err := h.q(r.Context()).GetNotificationDestinationByID(r.Context(), id)
+	if err != nil {
+		Error(w, http.StatusNotFound, "Not found")
+		return
+	}
+	if !isEmailChannel(dest.ChannelType) {
+		Error(w, http.StatusBadRequest, "Not an email destination")
+		return
+	}
+
 	cfg := override
 	if !hasOverride {
-		dest, err := h.q(r.Context()).GetNotificationDestinationByID(r.Context(), id)
-		if err != nil {
-			Error(w, http.StatusNotFound, "Not found")
-			return
-		}
 		plain := dest.ConfigEncrypted
 		if dest.ConfigEncrypted != "" && h.enc != nil {
 			if d, derr := h.enc.Decrypt(dest.ConfigEncrypted); derr == nil {
@@ -613,18 +656,13 @@ func (h *NotificationsHandler) TestSMTP(w http.ResponseWriter, r *http.Request) 
 	if err := mailer.Send(ctx, mc, msg); err != nil {
 		var se *mailer.SendError
 		if errors.As(err, &se) {
-			out := map[string]interface{}{
+			slog.Warn("smtp test failed", "destination_id", id, "stage", string(se.Stage), "tls_mode", string(mode), "error", se.Err)
+			JSON(w, http.StatusOK, map[string]interface{}{
 				"ok":       false,
 				"stage":    string(se.Stage),
 				"tls_mode": string(mode),
-				"message":  "",
-			}
-			if se.Err != nil {
-				out["message"] = se.Err.Error()
-			} else {
-				out["message"] = se.Error()
-			}
-			JSON(w, http.StatusOK, out)
+				"message":  se.PublicMessage(),
+			})
 			return
 		}
 		JSON(w, http.StatusOK, map[string]interface{}{
@@ -674,6 +712,11 @@ func (h *NotificationsHandler) scheduledReportToMap(row db.ScheduledReport) map[
 
 // ListScheduledReports GET /notifications/scheduled-reports
 func (h *NotificationsHandler) ListScheduledReports(w http.ResponseWriter, r *http.Request) {
+	place := placeForStored(w, r, h.db, store.ScheduledReports)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	rows, err := h.q(r.Context()).ListScheduledReports(r.Context())
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to list")
@@ -683,17 +726,37 @@ func (h *NotificationsHandler) ListScheduledReports(w http.ResponseWriter, r *ht
 	for i := range rows {
 		out[i] = h.scheduledReportToMap(rows[i])
 	}
-	JSON(w, http.StatusOK, out)
+	place.json(out)
+}
+
+// reportDestinations returns the IDs to store: each existing destination once. It answers the request when there are too many.
+func (h *NotificationsHandler) reportDestinations(w http.ResponseWriter, r *http.Request, ids []string) ([]byte, bool) {
+	rows, err := h.q(r.Context()).ListNotificationDestinationNames(r.Context())
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "Failed to read the destinations")
+		return nil, false
+	}
+	exists := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		exists[row.ID] = true
+	}
+	ids = slices.DeleteFunc(notifications.UniqueDestinationIDs(ids), func(id string) bool { return !exists[id] })
+	if len(ids) > notifications.MaxReportDestinations {
+		Error(w, http.StatusBadRequest, fmt.Sprintf("A report can be sent to at most %d destinations. This one has %d: remove some and save again.", notifications.MaxReportDestinations, len(ids)))
+		return nil, false
+	}
+	b, _ := json.Marshal(ids)
+	return b, true
 }
 
 // CreateScheduledReport POST /notifications/scheduled-reports
 func (h *NotificationsHandler) CreateScheduledReport(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Name           string                 `json:"name"`
-		CronExpr       string                 `json:"cron_expr"`
+		Name           string                 `json:"name" max:"255"`
+		CronExpr       string                 `json:"cron_expr" max:"255"`
 		Enabled        *bool                  `json:"enabled"`
-		Definition     map[string]interface{} `json:"definition"`
-		DestinationIDs []string               `json:"destination_ids"`
+		Definition     map[string]interface{} `json:"definition" max:"524288"`
+		DestinationIDs []string               `json:"destination_ids" max:"65536"`
 	}
 	if err := decodeJSON(r, &req); err != nil || req.Name == "" {
 		Error(w, http.StatusBadRequest, "name required")
@@ -708,7 +771,19 @@ func (h *NotificationsHandler) CreateScheduledReport(w http.ResponseWriter, r *h
 	if len(def) == 0 || string(def) == "null" {
 		def = []byte("{}")
 	}
-	dest, _ := json.Marshal(req.DestinationIDs)
+	if err := notifications.CheckReportDefinition(def); err != nil {
+		Error(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	def, err := notifications.SetReportClient(r.Context(), h.db.DB(r.Context()), def)
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "Failed to read the host groups")
+		return
+	}
+	dest, ok := h.reportDestinations(w, r, req.DestinationIDs)
+	if !ok {
+		return
+	}
 	en := true
 	if req.Enabled != nil {
 		en = *req.Enabled
@@ -719,17 +794,24 @@ func (h *NotificationsHandler) CreateScheduledReport(w http.ResponseWriter, r *h
 		return
 	}
 	id := uuid.New().String()
-	row, err := h.q(r.Context()).CreateScheduledReport(r.Context(), db.CreateScheduledReportParams{
-		ID:             id,
-		Name:           req.Name,
-		CronExpr:       cron,
-		Enabled:        en,
-		Definition:     def,
-		DestinationIds: dest,
-		Timezone:       tz,
-		NextRunAt:      pgtime.From(next),
-		LastRunAt:      pgtype.Timestamp{Valid: false},
+	var row db.ScheduledReport
+	err = store.ScheduledReports.Write(r.Context(), h.db.DB(r.Context()), id, func(q *db.Queries) (err error) {
+		row, err = q.CreateScheduledReport(r.Context(), db.CreateScheduledReportParams{
+			ID:             id,
+			Name:           req.Name,
+			CronExpr:       cron,
+			Enabled:        en,
+			Definition:     def,
+			DestinationIds: dest,
+			Timezone:       tz,
+			NextRunAt:      pgtime.From(next),
+			LastRunAt:      pgtype.Timestamp{Valid: false},
+		})
+		return err
 	})
+	if writeNoRoom(w, err) {
+		return
+	}
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to create")
 		return
@@ -741,15 +823,37 @@ func (h *NotificationsHandler) CreateScheduledReport(w http.ResponseWriter, r *h
 	JSON(w, http.StatusCreated, h.scheduledReportToMap(row))
 }
 
+var errReportLeavesClient = errors.New("The host groups of this report no longer belong to the client it was saved for. Choose other host groups, or create a new report.") //nolint:staticcheck // shown to the user as it is
+
+// reportKeepsClient holds the row until the save ends, so that the hourly job cannot store a client in between.
+func reportKeepsClient(ctx context.Context, q *db.Queries, id string, def []byte) error {
+	stored, err := q.LockScheduledReportDefinition(ctx, id)
+	if err != nil {
+		return err
+	}
+	groups, err := q.ListHostGroups(ctx)
+	if err != nil {
+		return err
+	}
+	existing := make([]string, len(groups))
+	for i, g := range groups {
+		existing[i] = g.ID
+	}
+	if notifications.ReportLeavesClient(stored, def, existing) {
+		return errReportLeavesClient
+	}
+	return nil
+}
+
 // UpdateScheduledReport PUT /notifications/scheduled-reports/{id}
 func (h *NotificationsHandler) UpdateScheduledReport(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	var req struct {
-		Name           string                 `json:"name"`
-		CronExpr       string                 `json:"cron_expr"`
+		Name           string                 `json:"name" max:"255"`
+		CronExpr       string                 `json:"cron_expr" max:"255"`
 		Enabled        *bool                  `json:"enabled"`
-		Definition     map[string]interface{} `json:"definition"`
-		DestinationIDs []string               `json:"destination_ids"`
+		Definition     map[string]interface{} `json:"definition" max:"524288"`
+		DestinationIDs []string               `json:"destination_ids" max:"65536"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid JSON")
@@ -778,13 +882,24 @@ func (h *NotificationsHandler) UpdateScheduledReport(w http.ResponseWriter, r *h
 	if req.Enabled != nil {
 		en = *req.Enabled
 	}
-	def := ex.Definition
+	var def []byte
 	if req.Definition != nil {
 		def, _ = json.Marshal(req.Definition)
+		if err := notifications.CheckReportDefinition(def); err != nil {
+			Error(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if def, err = notifications.SetReportClient(r.Context(), h.db.DB(r.Context()), def); err != nil {
+			Error(w, http.StatusInternalServerError, "Failed to read the host groups")
+			return
+		}
 	}
 	dest := ex.DestinationIds
 	if req.DestinationIDs != nil {
-		dest, _ = json.Marshal(req.DestinationIDs)
+		var ok bool
+		if dest, ok = h.reportDestinations(w, r, req.DestinationIDs); !ok {
+			return
+		}
 	}
 	nextAt := ex.NextRunAt
 	if req.CronExpr != "" {
@@ -792,17 +907,33 @@ func (h *NotificationsHandler) UpdateScheduledReport(w http.ResponseWriter, r *h
 			nextAt = pgtime.From(n)
 		}
 	}
-	row, err := h.q(r.Context()).UpdateScheduledReport(r.Context(), db.UpdateScheduledReportParams{
-		ID:             id,
-		Name:           name,
-		CronExpr:       cron,
-		Enabled:        en,
-		Definition:     def,
-		DestinationIds: dest,
-		Timezone:       tz,
-		NextRunAt:      nextAt,
-		LastRunAt:      ex.LastRunAt,
+	var row db.ScheduledReport
+	err = store.ScheduledReports.Write(r.Context(), h.db.DB(r.Context()), id, func(q *db.Queries) (err error) {
+		if def != nil {
+			if err := reportKeepsClient(r.Context(), q, id, def); err != nil {
+				return err
+			}
+		}
+		row, err = q.UpdateScheduledReport(r.Context(), db.UpdateScheduledReportParams{
+			ID:             id,
+			Name:           name,
+			CronExpr:       cron,
+			Enabled:        en,
+			Definition:     def,
+			DestinationIds: dest,
+			Timezone:       tz,
+			NextRunAt:      nextAt,
+			LastRunAt:      ex.LastRunAt,
+		})
+		return err
 	})
+	if writeNoRoom(w, err) {
+		return
+	}
+	if errors.Is(err, errReportLeavesClient) {
+		Error(w, http.StatusConflict, err.Error())
+		return
+	}
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to update")
 		return

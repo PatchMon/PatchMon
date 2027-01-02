@@ -4,7 +4,6 @@ import {
 	useQueryClient,
 } from "@tanstack/react-query";
 import {
-	AlertTriangle,
 	ArrowDown,
 	ArrowUp,
 	ArrowUpDown,
@@ -14,30 +13,67 @@ import {
 	Columns,
 	Eye as EyeIcon,
 	EyeOff as EyeOffIcon,
+	Filter,
 	GripVertical,
 	Info,
 	Package,
 	RefreshCw,
-	Search,
 	Server,
 	Shield,
 	Square,
 	Wrench,
 	X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
+import BulkActionBar from "../components/BulkActionBar";
+import CountUp from "../components/glass/CountUp";
+import LoadError from "../components/LoadError";
+import CollapsibleSearch from "../components/layout/CollapsibleSearch";
+import PageHeader, { HeaderIconButton } from "../components/layout/PageHeader";
+import PageStats from "../components/layout/PageStats";
 import PatchWizard from "../components/PatchWizard";
+import PatchAllLeftOut from "../components/patching/PatchAllLeftOut";
+import MobileSelectAll from "../components/ui/MobileSelectAll";
 import ModalPortal from "../components/ui/ModalPortal";
+import StatPill from "../components/ui/StatPill";
+import TableShell from "../components/ui/TableShell";
+import Toggle from "../components/ui/Toggle";
 import Tooltip from "../components/ui/Tooltip";
+import { useDialogFocus } from "../components/ui/useDialogFocus";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
+import {
+	BrewStatusBadges,
+	DeprecatedOnMacsHint,
+	HomepageLink,
+	MacPackageSourceBadge,
+	PossibleAppStoreUpdate,
+} from "../ee/macos/MacPackageSourceBadge";
+import {
+	APP_STORE_PATCH_NOTE,
+	MACOS_PATCH_ALL_TITLE,
+	macRowSource,
+	onlyMacHostRow,
+	possibleAppStoreUpdate,
+} from "../ee/macos/macosAgent";
+import { MAC_PACKAGE_SOURCE_SEGMENTS } from "../ee/macos/macSourceSegments";
+import { useClientMode } from "../ee/msp/useClientMode";
+import { useHasMacHosts } from "../hooks/useHasMacHosts";
 import { usePageRefresh } from "../hooks/usePageRefresh";
+import { useRangeSelect } from "../hooks/useRangeSelect";
 import { dashboardAPI, packagesAPI } from "../utils/api";
+import { fetchHostPackages } from "../utils/hostPackages";
+import { isMacOSHost } from "../utils/hostPlatform";
+import { failedToLoad } from "../utils/loadErrors";
+import { packageCategoryLabel } from "../utils/packageCategory";
+import { patchAllHint } from "../utils/patchAllLeftOut";
+import { patchRunsToast } from "../utils/patchingApi";
 import {
 	isPacmanHost,
 	PACMAN_SELECTED_PATCH_UNSUPPORTED,
 } from "../utils/patchSupport";
+import { securityUpdatesCoverage } from "../utils/securityCoverage";
 import {
 	isPendingRestart,
 	RESTART_REQUIRED_BADGE,
@@ -67,17 +103,17 @@ const PACKAGES_SORTABLE_COLUMNS = new Set([
 ]);
 
 function formatRepoName(name) {
-	if (!name) return "\u2014";
+	if (!name) return "-";
 	if (name.startsWith("deb-src-")) return name.slice(8);
 	if (name.startsWith("deb-")) return name.slice(4);
 	return name;
 }
 
 const PACKAGE_COLUMN_WIDTH = {
-	packageHosts: "w-28",
+	name: "w-[26rem]",
+	packageHosts: "w-32",
 	status: "w-56",
 	latestVersion: "w-40",
-	sourceRepos: "w-48",
 };
 
 const WindowsPackageTags = ({ info }) => {
@@ -111,8 +147,13 @@ const Packages = () => {
 	const navigate = useNavigate();
 	const queryClient = useQueryClient();
 	const toast = useToast();
-	const { canManageHosts } = useAuth();
-	const [searchTerm, setSearchTerm] = useState("");
+	const { canManagePatching, canViewDashboard, canViewHosts } = useAuth();
+	const clientMode = useClientMode();
+	const dashboardClosed = clientMode && !canViewDashboard();
+	const hostsClosed = clientMode && !canViewHosts();
+	const [searchParams, setSearchParams] = useSearchParams();
+	const searchParam = searchParams.get("search");
+	const [searchTerm, setSearchTerm] = useState(() => searchParam || "");
 	const [categoryFilter, setCategoryFilter] = useState("all");
 	const [updateStatusFilter, setUpdateStatusFilter] = useState("all-packages");
 	const [hostFilter, setHostFilter] = useState("all");
@@ -120,6 +161,11 @@ const Packages = () => {
 	const [sortDirection, setSortDirection] = useState("asc");
 	const [showColumnSettings, setShowColumnSettings] = useState(false);
 	const [descriptionModal, setDescriptionModal] = useState(null); // { packageName, description }
+	const descriptionPanelRef = useRef(null);
+	useDialogFocus(descriptionPanelRef, {
+		isOpen: Boolean(descriptionModal),
+		onClose: () => setDescriptionModal(null),
+	});
 	const [showPatchConfirmModal, setShowPatchConfirmModal] = useState(false);
 	const [showPatchPackageMultiHostModal, setShowPatchPackageMultiHostModal] =
 		useState(false);
@@ -137,10 +183,14 @@ const Packages = () => {
 		}
 		return 25; // Default fallback
 	});
-	const [searchParams, setSearchParams] = useSearchParams();
+	useEffect(() => {
+		if (searchParam !== null) setSearchTerm(searchParam);
+	}, [searchParam]);
 
 	// Debounce search for backend (avoid refetch on every keystroke)
-	const [debouncedSearch, setDebouncedSearch] = useState("");
+	const [debouncedSearch, setDebouncedSearch] = useState(() =>
+		(searchParam || "").trim(),
+	);
 	const searchDebounceRef = useRef(null);
 	useEffect(() => {
 		if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
@@ -156,6 +206,34 @@ const Packages = () => {
 	// on its own param so writing one cannot reset the other.
 	const hostParam = searchParams.get("host");
 	const filterParam = searchParams.get("filter");
+	const categoryParam = searchParams.get("category");
+	const deprecatedOnly = searchParams.get("deprecated") === "1";
+	const requestedOnly = searchParams.get("requested") === "1";
+	const hasMacHosts = useHasMacHosts(!hostsClosed);
+
+	const setBooleanParam = (key, value) => {
+		const next = new URLSearchParams(searchParams);
+		if (value) {
+			next.set(key, "1");
+		} else {
+			next.delete(key);
+		}
+		setSearchParams(next, { replace: true });
+	};
+
+	useEffect(() => {
+		setCategoryFilter(categoryParam || "all");
+	}, [categoryParam]);
+
+	const selectCategoryFilter = (value) => {
+		const next = new URLSearchParams(searchParams);
+		if (value && value !== "all") {
+			next.set("category", value);
+		} else {
+			next.delete("category");
+		}
+		setSearchParams(next, { replace: true });
+	};
 
 	useEffect(() => {
 		setHostFilter(hostParam || "all");
@@ -195,6 +273,10 @@ const Packages = () => {
 
 	// Handle hosts click (view hosts where package is installed)
 	const handlePackageHostsClick = async (pkg) => {
+		if (hostsClosed) {
+			navigate(`/packages/${encodeURIComponent(pkg.id)}`);
+			return;
+		}
 		if (hostFilter && hostFilter !== "all") {
 			const params = new URLSearchParams();
 			params.set("selected", hostFilter);
@@ -235,35 +317,28 @@ const Packages = () => {
 
 	useEffect(() => {
 		if (filterParam === "outdated") {
-			setCategoryFilter("all");
 			setUpdateStatusFilter("needs-updates");
 		} else if (
 			filterParam === "security" ||
 			filterParam === "security-updates"
 		) {
 			setUpdateStatusFilter("security-updates");
-			setCategoryFilter("all");
 		} else if (filterParam === "regular") {
 			setUpdateStatusFilter("regular-updates");
-			setCategoryFilter("all");
 		} else {
 			// No filter in URL (fresh visit to /packages) - show all packages
 			setUpdateStatusFilter("all-packages");
-			setCategoryFilter("all");
 		}
 	}, [filterParam]);
 
-	const {
-		data: packagesResponse,
-		isLoading,
-		error,
-		refetch,
-	} = useQuery({
+	const packagesQuery = useQuery({
 		queryKey: [
 			"packages",
 			hostFilter,
 			updateStatusFilter,
 			categoryFilter,
+			deprecatedOnly,
+			requestedOnly,
 			debouncedSearch,
 			currentPage,
 			pageSize,
@@ -283,6 +358,12 @@ const Packages = () => {
 			if (categoryFilter && categoryFilter !== "all") {
 				params.category = categoryFilter;
 			}
+			if (deprecatedOnly) {
+				params.deprecated = "true";
+			}
+			if (requestedOnly && hostFilter && hostFilter !== "all") {
+				params.requested_only = "true";
+			}
 			if (debouncedSearch) {
 				params.search = debouncedSearch;
 			}
@@ -300,6 +381,8 @@ const Packages = () => {
 		placeholderData: keepPreviousData,
 		staleTime: 5 * 60 * 1000, // Data stays fresh for 5 minutes
 	});
+
+	const { data: packagesResponse, isLoading } = packagesQuery;
 
 	// Extract packages from the response and normalise the data structure
 	const packages = useMemo(() => {
@@ -323,16 +406,22 @@ const Packages = () => {
 	const endIndex = Math.min(startIndex + packages.length, totalPackages);
 
 	// Fetch dashboard stats for card counts (consistent with homepage)
-	const { data: dashboardStats } = useQuery({
+	const statsQuery = useQuery({
 		queryKey: ["dashboardStats"],
 		queryFn: () => dashboardAPI.getStats().then((res) => res.data),
+		enabled: !dashboardClosed,
 	});
 
-	const { data: categories = [] } = useQuery({
+	const { data: dashboardStats } = statsQuery;
+	const statsFailed = failedToLoad(statsQuery);
+
+	const categoriesQuery = useQuery({
 		queryKey: ["packageCategories"],
 		queryFn: () => packagesAPI.getCategories().then((res) => res.data),
 		staleTime: 5 * 60 * 1000,
 	});
+
+	const { data: categories = [] } = categoriesQuery;
 
 	const { refresh: handleRefresh, isRefreshing } = usePageRefresh(
 		PACKAGES_REFRESH_KEYS,
@@ -350,7 +439,8 @@ const Packages = () => {
 			navigate(`/patching/runs/${immediate[0].runId}`);
 			return;
 		}
-		toast.success("Patch all queued. View progress in Patching.");
+		const t = patchRunsToast(runs);
+		toast[t.type](t.message);
 	};
 
 	const rememberMeta = (pkgs) => {
@@ -367,6 +457,51 @@ const Packages = () => {
 			return next;
 		});
 	};
+
+	const selectParam = searchParams.get("select");
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the link's own host and reason decide what is selected.
+	useEffect(() => {
+		if (!selectParam || !hostParam) return undefined;
+		let left = false;
+		fetchHostPackages(hostParam, { needsUpdate: "true" })
+			.then((pkgs) => {
+				if (left) return;
+				const chosen = pkgs
+					.map((p) => [
+						p.name,
+						windowsPatchInfo(
+							p.packageHosts?.find((h) => h.hostId === hostParam),
+						),
+					])
+					.filter(
+						([, info]) =>
+							info.patchable && info.patchAllLeftOut === selectParam,
+					);
+				setSelectedPackages(chosen.map(([name]) => name));
+				setSelectedPackageMeta(
+					Object.fromEntries(
+						chosen.map(([name, { source, featureUpgrade }]) => [
+							name,
+							{ source, featureUpgrade },
+						]),
+					),
+				);
+				setSearchParams(
+					(prev) => {
+						const next = new URLSearchParams(prev);
+						next.delete("select");
+						return next;
+					},
+					{ replace: true },
+				);
+			})
+			.catch(() => {
+				if (!left) toast.error("The updates could not be selected.");
+			});
+		return () => {
+			left = true;
+		};
+	}, [selectParam, hostParam]);
 
 	const handleSelectPackage = (pkg) => {
 		if (!isPackageSelectable(pkg)) return;
@@ -398,13 +533,16 @@ const Packages = () => {
 	};
 
 	// Lightweight host options for the host filter and patch wizard labels.
-	const { data: hosts } = useQuery({
+	const hostOptionsQuery = useQuery({
 		queryKey: ["hostOptions", "packages"],
 		queryFn: () =>
 			dashboardAPI.getHostOptions({ limit: 5000 }).then((res) => res.data),
+		enabled: !hostsClosed,
 		staleTime: 5 * 60 * 1000, // Data stays fresh for 5 minutes
 		refetchOnWindowFocus: false, // Don't refetch when window regains focus
 	});
+
+	const { data: hosts } = hostOptionsQuery;
 
 	const patchModalHostName =
 		hosts?.find((h) => h.id === hostFilter)?.friendly_name ||
@@ -418,15 +556,23 @@ const Packages = () => {
 	// Host-scoped card figures. The fleet numbers come from a periodic
 	// system_statistics snapshot and are never host-aware, so a single host
 	// needs its own live counts.
-	const { data: scopedHost } = useQuery({
+	const scopedHostQuery = useQuery({
 		queryKey: ["packagesHostStats", hostFilter],
 		queryFn: () =>
 			dashboardAPI
 				.getHostDetail(hostFilter, { limit: 1 })
 				.then((res) => res.data),
-		enabled: isHostScoped,
+		enabled: isHostScoped && !hostsClosed,
 		staleTime: 60 * 1000,
 	});
+
+	const { data: scopedHost } = scopedHostQuery;
+	const patchAllNote =
+		canManagePatching() && scopedHost?.ws_status?.connected
+			? patchAllHint(scopedHost.patch_all, scopedHost.stats?.security_updates)
+			: null;
+	const noHostFigure = failedToLoad(scopedHostQuery) ? "-" : 0;
+	const noFleetFigure = dashboardClosed || statsFailed ? "-" : 0;
 
 	const selectHostFilter = (value) => {
 		const next = new URLSearchParams(searchParams);
@@ -441,10 +587,11 @@ const Packages = () => {
 	const clearHostFilter = () => {
 		setHostFilter("all");
 		setUpdateStatusFilter("all-packages");
-		setCategoryFilter("all");
 		const next = new URLSearchParams(searchParams);
 		next.delete("host");
 		next.delete("filter");
+		next.delete("category");
+		next.delete("requested");
 		setSearchParams(next, { replace: true });
 	};
 
@@ -459,12 +606,32 @@ const Packages = () => {
 		hostFilter !== "all" &&
 		isPacmanHost(hosts?.find((h) => h.id === hostFilter));
 
+	const isMacOSHostFilter =
+		hostFilter &&
+		hostFilter !== "all" &&
+		isMacOSHost(hosts?.find((h) => h.id === hostFilter));
+
 	const windowsInfoFor = (pkg) =>
 		windowsPatchInfo(
 			pkg.packageHosts?.find((h) => h.hostId === hostFilter) || {
 				needsUpdate: (pkg.stats?.updatesNeeded || 0) > 0,
 			},
 		);
+
+	const hostScopedRow = (pkg) =>
+		hostFilter && hostFilter !== "all"
+			? pkg.packageHosts?.find((h) => h.hostId === hostFilter)
+			: undefined;
+
+	const macRowFor = (pkg) =>
+		hostFilter && hostFilter !== "all"
+			? hostScopedRow(pkg)
+			: onlyMacHostRow(pkg.packageHosts);
+
+	const possibleUpdateRowFor = (pkg) =>
+		hostFilter && hostFilter !== "all"
+			? pkg.packageHosts?.find((h) => h.hostId === hostFilter)
+			: pkg.packageHosts?.find((h) => possibleAppStoreUpdate(pkg, h));
 
 	const isPackageSelectable = (pkg) =>
 		!isWindowsHostFilter || windowsInfoFor(pkg).patchable;
@@ -474,10 +641,36 @@ const Packages = () => {
 		return packages || [];
 	}, [packages]);
 	const paginatedPackages = filteredAndSortedPackages;
+	const selectedIncludesAppStore = paginatedPackages.some(
+		(p) =>
+			selectedPackages.includes(p.name) &&
+			macRowSource(p, macRowFor(p)) === "app-store",
+	);
 	const selectableOnPage = paginatedPackages.filter(isPackageSelectable);
 	const allSelectableOnPageSelected =
 		selectableOnPage.length > 0 &&
 		selectableOnPage.every((p) => selectedPackages.includes(p.name));
+	const selectableNames = selectableOnPage.map((p) => p.name);
+	const {
+		handleToggle: handleRangeToggle,
+		handleMouseDown: handleRangeMouseDown,
+	} = useRangeSelect({
+		orderedIds: selectableNames,
+		isSelected: (name) => selectedPackages.includes(name),
+		toggle: (name) => {
+			const pkg = selectableOnPage.find((p) => p.name === name);
+			if (pkg) handleSelectPackage(pkg);
+		},
+		applyRange: (names, select) => {
+			const nameSet = new Set(names);
+			if (select) {
+				rememberMeta(selectableOnPage.filter((p) => nameSet.has(p.name)));
+				setSelectedPackages((prev) => [...new Set([...prev, ...names])]);
+			} else {
+				setSelectedPackages((prev) => prev.filter((n) => !nameSet.has(n)));
+			}
+		},
+	});
 
 	// Reset to first page when filters or page size change
 	// biome-ignore lint/correctness/useExhaustiveDependencies: We want this effect to run when filter values or page size change to reset pagination
@@ -509,7 +702,10 @@ const Packages = () => {
 	};
 
 	// Get visible columns in order
-	const visibleColumns = columnConfig
+	const openColumns = clientMode
+		? columnConfig.filter((column) => column.id !== "sourceRepos")
+		: columnConfig;
+	const visibleColumns = openColumns
 		.filter((col) => col.visible)
 		.sort((a, b) => a.order - b.order);
 
@@ -542,7 +738,7 @@ const Packages = () => {
 	};
 
 	const reorderColumns = (fromIndex, toIndex) => {
-		const newConfig = [...columnConfig];
+		const newConfig = [...openColumns];
 		const [movedColumn] = newConfig.splice(fromIndex, 1);
 		newConfig.splice(toIndex, 0, movedColumn);
 
@@ -576,17 +772,22 @@ const Packages = () => {
 							onClick={() => navigate(`/packages/${pkg.id}`)}
 							className="flex items-center text-left hover:bg-secondary-100 dark:hover:bg-secondary-700 rounded p-2 -m-2 transition-colors group flex-1 min-w-0"
 						>
-							<Package className="h-5 w-5 text-secondary-400 mr-3 flex-shrink-0" />
 							<div className="flex-1 min-w-0">
-								<div
-									className="text-sm font-medium text-secondary-900 dark:text-white group-hover:text-primary-600 dark:group-hover:text-primary-400 line-clamp-2 [overflow-wrap:anywhere]"
-									title={pkg.name}
-								>
-									{pkg.name}
+								<Tooltip content={pkg.name} variant="label">
+									<div className="text-sm font-medium text-secondary-900 dark:text-white group-hover:text-primary-600 dark:group-hover:text-primary-400 truncate">
+										{pkg.name}
+									</div>
+								</Tooltip>
+								<div className="mt-0.5 flex flex-wrap items-center gap-1 empty:hidden">
+									<BrewStatusBadges pkg={pkg} hostRow={hostScopedRow(pkg)} />
+									{!hostScopedRow(pkg) && <DeprecatedOnMacsHint pkg={pkg} />}
 								</div>
-								{pkg.category && (
-									<div className="text-xs text-secondary-400 dark:text-white">
-										Category: {pkg.category}
+								{macRowSource(pkg, macRowFor(pkg)) && pkg.description && (
+									<div
+										className="mt-0.5 text-xs text-secondary-500 dark:text-secondary-300 line-clamp-1"
+										title={pkg.description}
+									>
+										{pkg.description}
 									</div>
 								)}
 								{isWindowsHostFilter && (
@@ -594,6 +795,7 @@ const Packages = () => {
 								)}
 							</div>
 						</button>
+						<HomepageLink pkg={pkg} hostRow={hostScopedRow(pkg)} compact />
 						{pkg.description && (
 							<button
 								type="button"
@@ -658,7 +860,13 @@ const Packages = () => {
 							{RESTART_REQUIRED_BADGE.label}
 						</span>
 					) : (
-						<span className="badge-success">Up to Date</span>
+						<div className="flex flex-col gap-1">
+							<span className="badge-success w-fit">Up to date</span>
+							<PossibleAppStoreUpdate
+								pkg={pkg}
+								hostRow={possibleUpdateRowFor(pkg)}
+							/>
+						</div>
 					);
 				}
 
@@ -673,19 +881,24 @@ const Packages = () => {
 			}
 			case "latestVersion":
 				return (
-					<div
-						className="text-sm text-secondary-900 dark:text-white max-w-[10rem] mx-auto truncate"
-						title={pkg.latestVersion || "N/A"}
-					>
+					<div className="text-sm text-secondary-900 dark:text-white whitespace-normal break-all">
 						{pkg.latestVersion || "N/A"}
 					</div>
 				);
 			case "sourceRepos": {
 				const repos = pkg.sourceRepos || [];
+				if (repos.length === 0 && macRowSource(pkg, macRowFor(pkg)))
+					return <MacPackageSourceBadge pkg={pkg} hostRow={macRowFor(pkg)} />;
+				if (repos.length === 0 && pkg.category)
+					return (
+						<span className="badge-secondary text-xs" title={pkg.category}>
+							{packageCategoryLabel(pkg.category)}
+						</span>
+					);
 				if (repos.length === 0)
 					return (
 						<span className="text-xs text-secondary-400 dark:text-secondary-500">
-							&mdash;
+							-
 						</span>
 					);
 				return (
@@ -721,7 +934,7 @@ const Packages = () => {
 	// summary move as you click through it is how "12" and "19" ended up side by
 	// side meaning different things.
 	const totalPackagesCount = isHostScoped
-		? (scopedHost?.stats?.total_packages ?? 0)
+		? (scopedHost?.stats?.total_packages ?? noHostFigure)
 		: totalPackages;
 
 	// Backend aggregate across the whole filtered set, not just this page. Only
@@ -730,12 +943,303 @@ const Packages = () => {
 	const totalInstallationsCount = packagesResponse?.totalInstalls ?? 0;
 
 	const outdatedPackagesCount = isHostScoped
-		? (scopedHost?.stats?.outdated_packages ?? 0)
-		: (dashboardStats?.cards?.totalOutdatedPackages ?? 0);
+		? (scopedHost?.stats?.outdated_packages ?? noHostFigure)
+		: (dashboardStats?.cards?.totalOutdatedPackages ?? noFleetFigure);
 
 	const securityUpdatesCount = isHostScoped
-		? (scopedHost?.stats?.security_updates ?? 0)
-		: (dashboardStats?.cards?.securityUpdates ?? 0);
+		? (scopedHost?.stats?.security_updates ?? noHostFigure)
+		: (dashboardStats?.cards?.securityUpdates ?? noFleetFigure);
+	const securityCoverage = isHostScoped
+		? null
+		: securityUpdatesCoverage(dashboardStats);
+
+	const [showFilters, setShowFilters] = useState(false);
+	const filtersRef = useRef(null);
+	const filtersButtonRef = useRef(null);
+	const filtersPanelRef = useRef(null);
+	const chipRowRef = useRef(null);
+	const pendingChipFocus = useRef(null);
+	const categoryFilterId = useId();
+	const updateStatusFilterId = useId();
+	const hostFilterId = useId();
+
+	useEffect(() => {
+		if (!showFilters) return undefined;
+		filtersPanelRef.current?.querySelector("select, button")?.focus();
+		const onPointer = (e) => {
+			if (filtersRef.current && !filtersRef.current.contains(e.target)) {
+				setShowFilters(false);
+				if (
+					!e.target.closest?.("a, button, input, select, textarea, [tabindex]")
+				) {
+					setTimeout(() => filtersButtonRef.current?.focus(), 0);
+				}
+			}
+		};
+		const onKey = (e) => {
+			if (e.key === "Escape") {
+				e.preventDefault();
+				setShowFilters(false);
+				filtersButtonRef.current?.focus();
+			}
+		};
+		document.addEventListener("mousedown", onPointer);
+		document.addEventListener("keydown", onKey);
+		return () => {
+			document.removeEventListener("mousedown", onPointer);
+			document.removeEventListener("keydown", onKey);
+		};
+	}, [showFilters]);
+
+	useEffect(() => {
+		const pending = pendingChipFocus.current;
+		if (!pending) return;
+		const chips = [
+			...(chipRowRef.current?.querySelectorAll("[data-filter-chip]") ?? []),
+		];
+		const stillThere =
+			pending.key === "*"
+				? chips.length > 0
+				: chips.some((c) => c.dataset.filterChip === pending.key);
+		if (stillThere) return;
+		pendingChipFocus.current = null;
+		(
+			chips[Math.min(pending.index, chips.length - 1)] ??
+			filtersButtonRef.current
+		)?.focus();
+	});
+
+	const closeFilters = () => {
+		setShowFilters(false);
+		filtersButtonRef.current?.focus();
+	};
+
+	const UPDATE_STATUS_LABELS = {
+		"needs-updates": "Needing updates",
+		"security-updates": "Security updates",
+		"regular-updates": "Regular updates",
+	};
+	const activeFilterChips = [
+		updateStatusFilter !== "all-packages" && {
+			key: "status",
+			label: `Showing: ${UPDATE_STATUS_LABELS[updateStatusFilter] ?? updateStatusFilter}`,
+			clear: () => setUpdateStatusFilter("all-packages"),
+		},
+		categoryFilter !== "all" && {
+			key: "category",
+			label: isMacOSHostFilter
+				? `Source: ${MAC_PACKAGE_SOURCE_SEGMENTS.find((seg) => seg.value === categoryFilter)?.label ?? categoryFilter}`
+				: `Category: ${packageCategoryLabel(categoryFilter)}`,
+			clear: () => selectCategoryFilter("all"),
+		},
+		deprecatedOnly && {
+			key: "deprecated",
+			label: "Deprecated only",
+			clear: () => setBooleanParam("deprecated", false),
+		},
+		requestedOnly &&
+			isMacOSHostFilter && {
+				key: "requested",
+				label: "Requested only",
+				clear: () => setBooleanParam("requested", false),
+			},
+		isHostScoped && {
+			key: "host",
+			label: `Host: ${patchModalHostName || "Selected host"}`,
+			clear: () => selectHostFilter("all"),
+		},
+	].filter(Boolean);
+
+	const removeChip = (chip, index) => {
+		pendingChipFocus.current = { key: chip.key, index };
+		chip.clear();
+	};
+
+	const resetFilters = () => {
+		setUpdateStatusFilter("all-packages");
+		const next = new URLSearchParams(searchParams);
+		next.delete("host");
+		next.delete("filter");
+		next.delete("category");
+		next.delete("deprecated");
+		next.delete("requested");
+		setSearchParams(next, { replace: true });
+	};
+
+	const selectClass =
+		"w-full border border-secondary-300 dark:border-secondary-600 rounded-lg px-3 py-2 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white min-h-[44px] sm:min-h-0";
+	const labelClass =
+		"block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-1";
+
+	const packagesToolbar = (
+		<div className="flex w-full min-w-0 flex-wrap md:flex-nowrap items-center gap-2">
+			<CollapsibleSearch
+				value={searchTerm}
+				onChange={setSearchTerm}
+				placeholder="Search packages..."
+				label="Search packages"
+			/>
+			<div className="flex flex-shrink-0 items-center gap-2">
+				<div ref={filtersRef} className="relative">
+					<button
+						ref={filtersButtonRef}
+						type="button"
+						onClick={() => setShowFilters(!showFilters)}
+						aria-label={
+							activeFilterChips.length > 0
+								? `Filters (${activeFilterChips.length} active)`
+								: "Filters"
+						}
+						aria-expanded={showFilters}
+						aria-haspopup="dialog"
+						className={`btn-outline flex items-center gap-1.5 sm:gap-2 px-2 xl:px-4 min-h-[44px] md:min-h-0 md:h-[38px] text-xs sm:text-sm ${showFilters ? "bg-primary-50 border-primary-300" : ""}`}
+					>
+						<Filter className="h-4 w-4 flex-shrink-0" />
+						<span className="hidden xl:inline">Filters</span>
+						{activeFilterChips.length > 0 && (
+							<span className="inline-flex items-center justify-center min-w-[1.25rem] h-5 px-1 rounded-md bg-primary-600 text-white text-xs font-semibold">
+								{activeFilterChips.length}
+							</span>
+						)}
+					</button>
+					{showFilters && (
+						<div
+							ref={filtersPanelRef}
+							role="dialog"
+							aria-label="Package filters"
+							className="absolute left-0 sm:left-auto sm:right-0 top-full mt-2 z-30 w-[min(20rem,calc(100vw-2rem))] rounded-xl border border-secondary-200 dark:border-secondary-600 bg-white dark:bg-secondary-800 shadow-xl p-4 space-y-3"
+						>
+							<div className="space-y-3">
+								<div>
+									<label htmlFor={categoryFilterId} className={labelClass}>
+										{isMacOSHostFilter ? "Source" : "Category"}
+									</label>
+									<select
+										id={categoryFilterId}
+										value={categoryFilter}
+										onChange={(e) => selectCategoryFilter(e.target.value)}
+										className={selectClass}
+									>
+										{isMacOSHostFilter ? (
+											MAC_PACKAGE_SOURCE_SEGMENTS.map((segment) => (
+												<option key={segment.value} value={segment.value}>
+													{segment.value === "all"
+														? "All sources"
+														: segment.label}
+												</option>
+											))
+										) : (
+											<>
+												<option value="all">All Categories</option>
+												{categories.map((category) => (
+													<option key={category} value={category}>
+														{packageCategoryLabel(category)}
+													</option>
+												))}
+											</>
+										)}
+									</select>
+									<LoadError
+										query={categoriesQuery}
+										what="the categories"
+										compact
+									/>
+								</div>
+								<div>
+									<label htmlFor={updateStatusFilterId} className={labelClass}>
+										Update status
+									</label>
+									<select
+										id={updateStatusFilterId}
+										value={updateStatusFilter}
+										onChange={(e) => setUpdateStatusFilter(e.target.value)}
+										className={selectClass}
+									>
+										<option value="all-packages">All Packages</option>
+										<option value="needs-updates">
+											Packages Needing Updates
+										</option>
+										<option value="security-updates">
+											Security Updates Only
+										</option>
+										<option value="regular-updates">
+											Regular Updates Only
+										</option>
+									</select>
+								</div>
+								<div>
+									<label htmlFor={hostFilterId} className={labelClass}>
+										Host
+									</label>
+									<select
+										id={hostFilterId}
+										value={hostFilter}
+										onChange={(e) => selectHostFilter(e.target.value)}
+										className={selectClass}
+									>
+										<option value="all">All Hosts</option>
+										{hosts?.map((host) => (
+											<option key={host.id} value={host.id}>
+												{host.friendly_name}
+											</option>
+										))}
+									</select>
+									<LoadError
+										query={hostOptionsQuery}
+										what="the hosts"
+										compact
+									/>
+								</div>
+								{hasMacHosts && (
+									<Toggle
+										checked={deprecatedOnly}
+										onChange={(value) => setBooleanParam("deprecated", value)}
+										label="Deprecated only"
+										description="Deprecated packages across the fleet"
+										size="sm"
+									/>
+								)}
+								{isMacOSHostFilter && (
+									<Toggle
+										checked={requestedOnly}
+										onChange={(value) => setBooleanParam("requested", value)}
+										label="Requested only"
+										description="Hide Homebrew dependencies that were not installed on request"
+										size="sm"
+									/>
+								)}
+							</div>
+							<div className="flex items-center justify-between gap-2 pt-1">
+								<button
+									type="button"
+									onClick={() => resetFilters()}
+									className="btn-outline min-h-[44px] sm:min-h-0"
+								>
+									Clear filters
+								</button>
+								<button
+									type="button"
+									onClick={() => closeFilters()}
+									className="btn-primary min-h-[44px] sm:min-h-0"
+								>
+									Done
+								</button>
+							</div>
+						</div>
+					)}
+				</div>
+				<button
+					type="button"
+					onClick={() => setShowColumnSettings(true)}
+					aria-label="Columns"
+					className="btn-outline hidden md:flex items-center gap-1.5 sm:gap-2 px-2 xl:px-4 md:h-[38px] text-xs sm:text-sm"
+				>
+					<Columns className="h-4 w-4 flex-shrink-0" />
+					<span className="hidden xl:inline">Columns</span>
+				</button>
+			</div>
+		</div>
+	);
 
 	if (isLoading) {
 		return (
@@ -745,363 +1249,213 @@ const Packages = () => {
 		);
 	}
 
-	if (error) {
-		return (
-			<div className="space-y-6">
-				<div className="bg-danger-50 border border-danger-200 rounded-md p-4">
-					<div className="flex">
-						<AlertTriangle className="h-5 w-5 text-danger-400" />
-						<div className="ml-3">
-							<h3 className="text-sm font-medium text-danger-800">
-								Error loading packages
-							</h3>
-							<p className="text-sm text-danger-700 mt-1">
-								{error.message || "Failed to load packages"}
-							</p>
-							<button
-								type="button"
-								onClick={() => refetch()}
-								className="mt-2 btn-danger text-xs"
-							>
-								Try again
-							</button>
-						</div>
-					</div>
-				</div>
-			</div>
-		);
+	if (failedToLoad(packagesQuery)) {
+		return <LoadError query={packagesQuery} what="the packages" />;
 	}
 
 	return (
 		<div className="min-h-0 flex flex-col md:h-[calc(100vh-var(--app-main-inset))] md:overflow-hidden">
-			{/* Page Header */}
-			<div className="flex items-center justify-between mb-6">
-				<div>
-					<div className="flex flex-wrap items-center gap-2 sm:gap-3">
-						<h1 className="text-2xl font-semibold text-secondary-900 dark:text-white">
-							{isHostScoped
-								? `Packages for ${patchModalHostName || "this"} Host`
-								: "Packages on all Hosts"}
-						</h1>
-						{isHostScoped && (
+			<PageHeader
+				toolbar={packagesToolbar}
+				actions={
+					<>
+						{hostFilter && hostFilter !== "all" && canManagePatching() && (
 							<button
 								type="button"
-								onClick={clearHostFilter}
-								className="btn-outline flex items-center gap-1.5 px-3 py-1.5 min-h-[44px] sm:min-h-0 text-xs sm:text-sm"
-								title="Show packages across every host"
-							>
-								<X className="h-3.5 w-3.5" />
-								Clear filter
-							</button>
-						)}
-					</div>
-					<p className="text-sm text-secondary-600 dark:text-white mt-1">
-						{isHostScoped
-							? "Every figure below counts this host only"
-							: "Manage package updates and security patches"}
-					</p>
-				</div>
-				<div className="flex items-center gap-3">
-					{selectedPackages.length > 0 &&
-						canManageHosts() &&
-						isPacmanHostFilter && (
-							<Tooltip content={PACMAN_SELECTED_PATCH_UNSUPPORTED}>
-								<span
-									// biome-ignore lint/a11y/noNoninteractiveTabindex: a disabled button cannot take focus, so the wrapper carries the explanation
-									tabIndex={0}
-									className="inline-flex"
-								>
-									<button
-										type="button"
-										disabled
-										className="btn-primary flex items-center gap-2 pointer-events-none disabled:opacity-50 disabled:cursor-not-allowed"
-									>
-										<Wrench className="h-4 w-4" />
-										Patch selected ({selectedPackages.length})
-									</button>
-								</span>
-							</Tooltip>
-						)}
-					{selectedPackages.length > 0 &&
-						canManageHosts() &&
-						!isPacmanHostFilter && (
-							<button
-								type="button"
-								onClick={() => setShowPatchPackageMultiHostModal(true)}
-								className="btn-primary flex items-center gap-2"
+								onClick={() => setShowPatchConfirmModal(true)}
+								aria-label="Patch all packages on this host"
+								aria-describedby={patchAllNote ? "patch-all-hint" : undefined}
+								className="btn-primary flex items-center gap-2 min-h-[44px] md:min-h-0"
 								title={
-									hostFilter && hostFilter !== "all"
-										? `Patch ${selectedPackages.length} selected package(s) on ${
-												patchModalHostName || "this host"
-											}`
-										: `Patch ${selectedPackages.length} selected package(s) on chosen hosts`
+									isWindowsHostFilter
+										? "Install pending Windows updates and winget app upgrades on this host"
+										: isMacOSHostFilter
+											? MACOS_PATCH_ALL_TITLE
+											: "Run system package updates on this host"
 								}
 							>
 								<Wrench className="h-4 w-4" />
-								Patch selected ({selectedPackages.length})
+								<span className="hidden sm:inline">Patch all</span>
 							</button>
 						)}
-					{hostFilter && hostFilter !== "all" && canManageHosts() && (
-						<button
-							type="button"
-							onClick={() => setShowPatchConfirmModal(true)}
-							className="btn-primary flex items-center gap-2"
-							title={
-								isWindowsHostFilter
-									? "Install pending Windows updates and winget app upgrades on this host"
-									: "Run system package updates on this host"
-							}
-						>
-							<Wrench className="h-4 w-4" />
-							Patch all
-						</button>
-					)}
+						<HeaderIconButton
+							icon={RefreshCw}
+							label="Refresh packages data"
+							onClick={() => handleRefresh()}
+							disabled={isRefreshing}
+							spinning={isRefreshing}
+						/>
+					</>
+				}
+			/>
+
+			{isHostScoped && patchAllNote && (
+				<div className="mb-4">
+					<p
+						id="patch-all-hint"
+						className="text-sm text-secondary-600 dark:text-secondary-300"
+					>
+						{patchAllNote}
+					</p>
+					<PatchAllLeftOut
+						leftOut={scopedHost.patch_all.left_out}
+						hostId={hostFilter}
+						canChoose
+						className="mt-1"
+					/>
+				</div>
+			)}
+
+			{isHostScoped && (
+				<div className="flex flex-wrap items-center gap-2 sm:gap-3 mb-4 text-sm text-secondary-700 dark:text-secondary-200">
+					<span>
+						Packages on{" "}
+						<span className="font-semibold text-secondary-900 dark:text-white">
+							{patchModalHostName || "this host"}
+						</span>
+						. Every figure below counts this host only.
+					</span>
 					<button
 						type="button"
-						onClick={() => handleRefresh()}
-						disabled={isRefreshing}
-						className="btn-outline flex items-center gap-2"
-						title="Refresh packages and statistics data"
+						onClick={clearHostFilter}
+						className="btn-outline flex items-center gap-1.5 px-3 py-1.5 min-h-[44px] sm:min-h-0 text-xs sm:text-sm"
+						title="Show packages across every host"
 					>
-						<RefreshCw
-							className={`h-4 w-4 ${isRefreshing ? "animate-spin" : ""}`}
-						/>
-						{isRefreshing ? "Refreshing..." : "Refresh"}
+						<X className="h-3.5 w-3.5" />
+						Clear filter
 					</button>
 				</div>
-			</div>
+			)}
 
-			{/* Summary Stats. Host-scoped drops Installations (one host installs
-			    each package once, so it duplicates Packages) and Outdated Hosts
-			    (a single host is not a fleet figure). */}
-			<div
-				className={`grid grid-cols-2 gap-3 sm:gap-4 mb-6 ${
-					isHostScoped ? "sm:grid-cols-3" : "sm:grid-cols-4 lg:grid-cols-5"
-				}`}
+			<PageStats
+				count={isHostScoped ? 3 : dashboardClosed || hostsClosed ? 4 : 5}
 			>
-				<button
-					type="button"
+				<StatPill
+					icon={Package}
+					iconClass="text-primary-600"
+					label="Packages"
+					short="All"
+					value={<CountUp value={totalPackagesCount} />}
 					onClick={() => {
 						setUpdateStatusFilter("all-packages");
-						setCategoryFilter("all");
 						setSearchTerm("");
 						const next = new URLSearchParams(searchParams);
 						next.delete("filter");
+						next.delete("category");
 						setSearchParams(next, { replace: true });
 					}}
-					className="card p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 text-left w-full min-h-[44px]"
 					title={
 						isHostScoped
 							? "Click to show all of this host's packages"
 							: "Click to show all packages"
 					}
-				>
-					<div className="flex items-center">
-						<Package className="h-5 w-5 text-primary-600 mr-2" />
-						<div>
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Packages
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{totalPackagesCount}
-							</p>
-						</div>
-					</div>
-				</button>
+				/>
 
 				{!isHostScoped && (
-					<div className="card p-4">
-						<div className="flex items-center">
-							<Package className="h-5 w-5 text-blue-600 mr-2" />
-							<div>
-								<p className="text-sm text-secondary-500 dark:text-white">
-									Installations
-								</p>
-								<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-									{totalInstallationsCount}
-								</p>
-							</div>
-						</div>
-					</div>
+					<StatPill
+						icon={Package}
+						iconClass="text-blue-600"
+						label="Installations"
+						short="Installs"
+						value={<CountUp value={totalInstallationsCount} />}
+					/>
 				)}
 
-				<button
-					type="button"
+				<StatPill
+					icon={Package}
+					iconClass="text-warning-600"
+					label="Outdated Packages"
+					short="Outdated"
+					value={<CountUp value={outdatedPackagesCount} />}
 					onClick={() => {
 						setUpdateStatusFilter("needs-updates");
-						setCategoryFilter("all");
+						selectCategoryFilter("all");
 						setSearchTerm("");
 					}}
-					className="card p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 text-left w-full"
 					title={
 						isHostScoped
 							? "Click to filter this host's packages that need updates"
 							: "Click to filter packages that need updates"
 					}
-				>
-					<div className="flex items-center">
-						<Package className="h-5 w-5 text-warning-600 mr-2" />
-						<div>
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Outdated Packages
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{outdatedPackagesCount}
-							</p>
-						</div>
-					</div>
-				</button>
+				/>
 
-				<button
-					type="button"
+				<StatPill
+					icon={Shield}
+					iconClass="text-danger-600"
+					label="Security Packages"
+					short="Security"
+					value={<CountUp value={securityUpdatesCount} />}
+					suffix={securityCoverage?.suffix}
+					keepSuffix
 					onClick={() => {
 						setUpdateStatusFilter("security-updates");
-						setCategoryFilter("all");
+						selectCategoryFilter("all");
 						setSearchTerm("");
 					}}
-					className="card p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 text-left w-full"
 					title={
 						isHostScoped
 							? "Click to filter this host's packages with security updates"
-							: "Click to filter packages with security updates"
+							: [
+									securityCoverage?.sentence,
+									"Click to filter packages with security updates",
+								]
+									.filter(Boolean)
+									.join(" ")
 					}
-				>
-					<div className="flex items-center">
-						<Shield className="h-5 w-5 text-danger-600 mr-2" />
-						<div>
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Security Packages
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{securityUpdatesCount}
-							</p>
-						</div>
-					</div>
-				</button>
+				/>
 
-				{!isHostScoped && (
-					<button
-						type="button"
+				{!isHostScoped && !dashboardClosed && !hostsClosed && (
+					<StatPill
+						icon={Server}
+						iconClass="text-warning-600"
+						label="Outdated Hosts"
+						short="Hosts"
+						value={
+							<CountUp
+								value={dashboardStats?.cards?.hostsNeedingUpdates ?? 0}
+							/>
+						}
 						onClick={() => navigate("/hosts?filter=needsUpdates")}
-						className="card p-4 cursor-pointer hover:shadow-card-hover dark:hover:shadow-card-hover-dark transition-shadow duration-200 text-left w-full"
 						title="Click to view hosts that need updates"
-					>
-						<div className="flex items-center">
-							<Server className="h-5 w-5 text-warning-600 mr-2" />
-							<div>
-								<p className="text-sm text-secondary-500 dark:text-white">
-									Outdated Hosts
-								</p>
-								<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-									{dashboardStats?.cards?.hostsNeedingUpdates ?? 0}
-								</p>
-							</div>
-						</div>
-					</button>
+					/>
 				)}
-			</div>
+			</PageStats>
 
 			{/* Packages List */}
 			<div className="card flex-1 flex flex-col md:overflow-hidden min-h-0">
 				<div className="px-4 py-4 sm:p-4 flex-1 flex flex-col md:overflow-hidden min-h-0">
-					<div className="flex items-center justify-between mb-4">
-						{selectedPackages.length > 0 && (
-							<div className="flex items-center gap-2">
-								<span className="text-sm text-secondary-600 dark:text-white/80">
-									{selectedPackages.length} package
-									{selectedPackages.length !== 1 ? "s" : ""} selected
-								</span>
+					{activeFilterChips.length > 0 && (
+						<div className="mb-4">
+							<div
+								ref={chipRowRef}
+								className="flex flex-wrap items-center gap-2"
+							>
+								{activeFilterChips.map((chip, index) => (
+									<button
+										key={chip.key}
+										type="button"
+										data-filter-chip={chip.key}
+										onClick={() => removeChip(chip, index)}
+										aria-label={`Remove filter ${chip.label}`}
+										className="relative inline-flex items-center gap-1 h-7 px-2 rounded-md text-xs font-medium bg-primary-50 text-primary-700 hover:bg-primary-100 dark:bg-primary-900/30 dark:text-primary-200 dark:hover:bg-primary-900/50 transition-colors before:absolute before:inset-x-0 before:-inset-y-2 before:content-[''] sm:before:hidden"
+									>
+										{chip.label}
+										<X className="h-3.5 w-3.5" />
+									</button>
+								))}
 								<button
 									type="button"
-									onClick={() => setSelectedPackages([])}
-									className="text-sm text-secondary-500 dark:text-white/70 hover:text-secondary-700 dark:hover:text-white/90"
+									onClick={() => {
+										pendingChipFocus.current = { key: "*", index: 0 };
+										resetFilters();
+									}}
+									className="text-xs font-medium text-secondary-600 hover:text-secondary-900 dark:text-secondary-300 dark:hover:text-white min-h-[44px] sm:min-h-0 px-1"
 								>
-									Clear selection
-								</button>
-							</div>
-						)}
-					</div>
-
-					{/* Table Controls */}
-					<div className="mb-4 space-y-4">
-						<div className="flex flex-col sm:flex-row gap-4">
-							{/* Search */}
-							<div className="flex flex-1">
-								<div className="relative w-full">
-									<Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-secondary-400 dark:text-white" />
-									<input
-										type="text"
-										placeholder="Search packages..."
-										value={searchTerm}
-										onChange={(e) => setSearchTerm(e.target.value)}
-										className="w-full pl-10 pr-4 py-2 border border-secondary-300 dark:border-secondary-600 rounded-md focus:ring-2 focus:ring-primary-500 focus:border-transparent bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white placeholder-secondary-500 dark:placeholder-secondary-400"
-									/>
-								</div>
-							</div>
-
-							{/* Category Filter */}
-							<div className="sm:w-48">
-								<select
-									value={categoryFilter}
-									onChange={(e) => setCategoryFilter(e.target.value)}
-									className="w-full px-3 py-2 border border-secondary-300 dark:border-secondary-600 rounded-md focus:ring-2 focus:ring-primary-500 focus:border-transparent bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white"
-								>
-									<option value="all">All Categories</option>
-									{categories.map((category) => (
-										<option key={category} value={category}>
-											{category}
-										</option>
-									))}
-								</select>
-							</div>
-
-							{/* Update Status Filter */}
-							<div className="sm:w-48">
-								<select
-									value={updateStatusFilter}
-									onChange={(e) => setUpdateStatusFilter(e.target.value)}
-									className="w-full px-3 py-2 border border-secondary-300 dark:border-secondary-600 rounded-md focus:ring-2 focus:ring-primary-500 focus:border-transparent bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white"
-								>
-									<option value="all-packages">All Packages</option>
-									<option value="needs-updates">
-										Packages Needing Updates
-									</option>
-									<option value="security-updates">
-										Security Updates Only
-									</option>
-									<option value="regular-updates">Regular Updates Only</option>
-								</select>
-							</div>
-
-							{/* Host Filter */}
-							<div className="sm:w-48">
-								<select
-									value={hostFilter}
-									onChange={(e) => selectHostFilter(e.target.value)}
-									className="w-full px-3 py-2 border border-secondary-300 dark:border-secondary-600 rounded-md focus:ring-2 focus:ring-primary-500 focus:border-transparent bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white"
-								>
-									<option value="all">All Hosts</option>
-									{hosts?.map((host) => (
-										<option key={host.id} value={host.id}>
-											{host.friendly_name}
-										</option>
-									))}
-								</select>
-							</div>
-
-							{/* Columns Button */}
-							<div className="hidden md:flex items-center">
-								<button
-									type="button"
-									onClick={() => setShowColumnSettings(true)}
-									className="flex items-center gap-2 px-3 py-2 text-sm text-secondary-700 dark:text-white bg-white dark:bg-secondary-700 border border-secondary-300 dark:border-secondary-600 rounded-md hover:bg-secondary-50 dark:hover:bg-secondary-600 transition-colors"
-								>
-									<Columns className="h-4 w-4" />
-									Columns
+									Clear all
 								</button>
 							</div>
 						</div>
-					</div>
+					)}
 
 					<div className="flex-1 md:overflow-hidden">
 						{filteredAndSortedPackages.length === 0 ? (
@@ -1123,6 +1477,14 @@ const Packages = () => {
 							<>
 								{/* Mobile Card Layout */}
 								<div className="md:hidden space-y-3 pb-4">
+									{!clientMode && selectableOnPage.length > 0 && (
+										<MobileSelectAll
+											checked={allSelectableOnPageSelected}
+											onToggle={handleSelectAllOnPage}
+											label="Select all on page"
+											checkedLabel="Deselect all on page"
+										/>
+									)}
 									{paginatedPackages.map((pkg) => {
 										const isSelected = selectedPackages.includes(pkg.name);
 										return (
@@ -1136,37 +1498,57 @@ const Packages = () => {
 											>
 												{/* Package Name */}
 												<div className="flex items-center gap-2">
-													<button
-														type="button"
-														onClick={() => handleSelectPackage(pkg)}
-														disabled={!isPackageSelectable(pkg)}
-														title={
-															isPackageSelectable(pkg)
-																? undefined
-																: windowsInfoFor(pkg).reasonText ||
-																	"Not patchable"
-														}
-														className="flex-shrink-0 min-w-[44px] min-h-[44px] flex items-center justify-center disabled:opacity-40 disabled:cursor-not-allowed"
-													>
-														{isSelected ? (
-															<CheckSquare className="h-5 w-5 text-primary-600" />
-														) : (
-															<Square className="h-5 w-5 text-secondary-400" />
-														)}
-													</button>
+													{!clientMode && (
+														<button
+															type="button"
+															onClick={(e) => handleRangeToggle(pkg.name, e)}
+															onMouseDown={handleRangeMouseDown}
+															disabled={!isPackageSelectable(pkg)}
+															title={
+																isPackageSelectable(pkg)
+																	? undefined
+																	: windowsInfoFor(pkg).reasonText ||
+																		"Not patchable"
+															}
+															className="flex-shrink-0 min-w-[44px] min-h-[44px] flex items-center justify-center disabled:opacity-40 disabled:cursor-not-allowed"
+														>
+															{isSelected ? (
+																<CheckSquare className="h-5 w-5 text-primary-600" />
+															) : (
+																<Square className="h-5 w-5 text-secondary-400" />
+															)}
+														</button>
+													)}
 													<button
 														type="button"
 														onClick={() => navigate(`/packages/${pkg.id}`)}
 														className="text-left flex-1 min-w-0"
 													>
 														<div className="flex items-center gap-3">
-															<Package className="h-5 w-5 text-secondary-400 flex-shrink-0" />
 															<div className="text-base font-semibold text-secondary-900 dark:text-white hover:text-primary-600 dark:hover:text-primary-400 min-w-0">
 																<span
 																	className="line-clamp-2 [overflow-wrap:anywhere]"
 																	title={pkg.name}
 																>
 																	{pkg.name}
+																</span>
+																{macRowSource(pkg, macRowFor(pkg)) && (
+																	<span className="flex items-center gap-1.5 text-xs font-normal text-secondary-500 dark:text-secondary-300">
+																		Source:
+																		<MacPackageSourceBadge
+																			pkg={pkg}
+																			hostRow={macRowFor(pkg)}
+																		/>
+																	</span>
+																)}
+																<span className="flex flex-wrap items-center gap-1 empty:hidden">
+																	<BrewStatusBadges
+																		pkg={pkg}
+																		hostRow={hostScopedRow(pkg)}
+																	/>
+																	{!hostScopedRow(pkg) && (
+																		<DeprecatedOnMacsHint pkg={pkg} />
+																	)}
 																</span>
 																{isWindowsHostFilter && (
 																	<WindowsPackageTags
@@ -1176,6 +1558,11 @@ const Packages = () => {
 															</div>
 														</div>
 													</button>
+													<HomepageLink
+														pkg={pkg}
+														hostRow={hostScopedRow(pkg)}
+														compact
+													/>
 													{pkg.description && (
 														<button
 															type="button"
@@ -1211,8 +1598,14 @@ const Packages = () => {
 																		{RESTART_REQUIRED_BADGE.label}
 																	</span>
 																) : (
-																	<span className="badge-success text-xs">
-																		Up to Date
+																	<span className="inline-flex flex-col gap-1">
+																		<span className="badge-success text-xs w-fit">
+																			Up to date
+																		</span>
+																		<PossibleAppStoreUpdate
+																			pkg={pkg}
+																			hostRow={possibleUpdateRowFor(pkg)}
+																		/>
 																	</span>
 																);
 															}
@@ -1277,7 +1670,7 @@ const Packages = () => {
 												</div>
 
 												{/* Source Repos */}
-												{pkg.sourceRepos?.length > 0 && (
+												{!clientMode && pkg.sourceRepos?.length > 0 && (
 													<div className="flex items-center gap-2 flex-wrap">
 														<span className="text-xs text-secondary-500 dark:text-white">
 															Repos:
@@ -1304,11 +1697,11 @@ const Packages = () => {
 								</div>
 
 								{/* Desktop Table Layout */}
-								<div className="hidden md:block h-full overflow-auto">
-									<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
+								<TableShell className="hidden md:block h-full">
+									<table className="w-full min-w-[60rem] table-fixed divide-y divide-secondary-200 dark:divide-secondary-600">
 										<thead className="bg-secondary-50 dark:bg-secondary-700 sticky top-0 z-10">
 											<tr>
-												<th className="w-12 px-2 py-2">
+												<th hidden={clientMode} className="w-12 px-2 py-2">
 													<button
 														type="button"
 														onClick={handleSelectAllOnPage}
@@ -1317,7 +1710,7 @@ const Packages = () => {
 														title={
 															allSelectableOnPageSelected
 																? "Deselect all on page"
-																: "Select all on page"
+																: "Select all on page (shift-click rows to select a range)"
 														}
 													>
 														{allSelectableOnPageSelected ? (
@@ -1330,7 +1723,7 @@ const Packages = () => {
 												{visibleColumns.map((column) => (
 													<th
 														key={column.id}
-														className={`px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider whitespace-nowrap ${
+														className={`px-4 py-2 text-center text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap ${
 															PACKAGE_COLUMN_WIDTH[column.id] || ""
 														}`}
 													>
@@ -1338,7 +1731,7 @@ const Packages = () => {
 															<button
 																type="button"
 																onClick={() => handleSort(column.id)}
-																className="flex items-center gap-1 hover:text-secondary-700 dark:hover:text-secondary-200 transition-colors"
+																className="th-sort"
 															>
 																{column.label}
 																{getSortIcon(column.id)}
@@ -1358,16 +1751,15 @@ const Packages = () => {
 												return (
 													<tr
 														key={pkg.id}
-														className={`hover:bg-secondary-50 dark:hover:bg-secondary-700 transition-colors ${
-															isSelected
-																? "ring-1 ring-inset ring-primary-500 bg-primary-50/50 dark:bg-primary-900/10"
-																: ""
+														className={`transition-colors ${
+															isSelected ? "row-selected" : "row-hover"
 														}`}
 													>
-														<td className="w-12 px-2 py-2">
+														<td hidden={clientMode} className="w-12 px-2 py-2">
 															<button
 																type="button"
-																onClick={() => handleSelectPackage(pkg)}
+																onClick={(e) => handleRangeToggle(pkg.name, e)}
+																onMouseDown={handleRangeMouseDown}
 																disabled={!isPackageSelectable(pkg)}
 																title={
 																	isPackageSelectable(pkg)
@@ -1401,7 +1793,7 @@ const Packages = () => {
 											})}
 										</tbody>
 									</table>
-								</div>
+								</TableShell>
 							</>
 						)}
 					</div>
@@ -1457,10 +1849,57 @@ const Packages = () => {
 				</div>
 			</div>
 
+			<BulkActionBar
+				open={selectedPackages.length > 0}
+				summary={`${selectedPackages.length} ${selectedPackages.length === 1 ? "package" : "packages"} selected`}
+				onClear={() => setSelectedPackages([])}
+				label="Bulk package actions"
+			>
+				{canManagePatching() && isPacmanHostFilter && (
+					<Tooltip content={PACMAN_SELECTED_PATCH_UNSUPPORTED}>
+						<span
+							// biome-ignore lint/a11y/noNoninteractiveTabindex: a disabled button cannot take focus, so the wrapper carries the explanation
+							tabIndex={0}
+							className="inline-flex"
+						>
+							<button
+								type="button"
+								disabled
+								className="btn-primary flex items-center gap-2 min-h-[44px] sm:min-h-[36px] pointer-events-none disabled:opacity-50 disabled:cursor-not-allowed"
+								aria-label={`Patch selected (${selectedPackages.length})`}
+							>
+								<Wrench className="h-4 w-4" />
+								<span className="hidden sm:inline">Patch selected</span>
+								{`(${selectedPackages.length})`}
+							</button>
+						</span>
+					</Tooltip>
+				)}
+				{canManagePatching() && !isPacmanHostFilter && (
+					<button
+						type="button"
+						onClick={() => setShowPatchPackageMultiHostModal(true)}
+						className="btn-primary flex items-center gap-2 min-h-[44px] sm:min-h-[36px]"
+						aria-label={`Patch selected (${selectedPackages.length})`}
+						title={
+							hostFilter && hostFilter !== "all"
+								? `Patch ${selectedPackages.length} selected package(s) on ${
+										patchModalHostName || "this host"
+									}`
+								: `Patch ${selectedPackages.length} selected package(s) on chosen hosts`
+						}
+					>
+						<Wrench className="h-4 w-4" />
+						<span className="hidden sm:inline">Patch selected</span>
+						{`(${selectedPackages.length})`}
+					</button>
+				)}
+			</BulkActionBar>
+
 			{/* Column Settings Modal */}
 			{showColumnSettings && (
 				<ColumnSettingsModal
-					columnConfig={columnConfig}
+					columnConfig={openColumns}
 					onClose={() => setShowColumnSettings(false)}
 					onToggleVisibility={toggleColumnVisibility}
 					onReorder={reorderColumns}
@@ -1478,15 +1917,25 @@ const Packages = () => {
 							className="fixed inset-0 cursor-default"
 							aria-label="Close modal"
 						/>
-						<div className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-lg w-full mx-4 relative z-10">
+						<div
+							ref={descriptionPanelRef}
+							role="dialog"
+							aria-modal="true"
+							aria-labelledby="package-description-title"
+							className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-lg w-full mx-4 relative z-10"
+						>
 							<div className="px-6 py-4 border-b border-secondary-200 dark:border-secondary-600">
 								<div className="flex items-center justify-between">
-									<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
+									<h3
+										id="package-description-title"
+										className="text-lg font-medium text-secondary-900 dark:text-white"
+									>
 										{descriptionModal.packageName}
 									</h3>
 									<button
 										type="button"
 										onClick={() => setDescriptionModal(null)}
+										aria-label="Close"
 										className="text-secondary-400 hover:text-secondary-600 dark:text-white dark:hover:text-secondary-300"
 									>
 										<X className="h-5 w-5" />
@@ -1502,7 +1951,7 @@ const Packages = () => {
 								<button
 									type="button"
 									onClick={() => setDescriptionModal(null)}
-									className="px-4 py-2 text-sm font-medium text-white bg-primary-600 rounded-md hover:bg-primary-700"
+									className="btn-primary"
 								>
 									Close
 								</button>
@@ -1525,6 +1974,7 @@ const Packages = () => {
 					mode="trigger"
 					patchType="patch_package"
 					packageNames={selectedPackages}
+					notice={selectedIncludesAppStore ? APP_STORE_PATCH_NOTE : undefined}
 					{...(hostFilter && hostFilter !== "all"
 						? {
 								lockHosts: true,
@@ -1574,6 +2024,7 @@ const Packages = () => {
 					mode="trigger"
 					patchType="patch_all"
 					lockHosts
+					notice={isMacOSHostFilter ? APP_STORE_PATCH_NOTE : undefined}
 					presetHosts={[
 						{
 							id: hostFilter,
@@ -1597,6 +2048,8 @@ const ColumnSettingsModal = ({
 	onReset,
 }) => {
 	const [draggedIndex, setDraggedIndex] = useState(null);
+	const panelRef = useRef(null);
+	useDialogFocus(panelRef, { isOpen: true, onClose });
 
 	const handleDragStart = (e, index) => {
 		setDraggedIndex(index);
@@ -1622,14 +2075,24 @@ const ColumnSettingsModal = ({
 
 	const modal = (
 		<div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[120]">
-			<div className="bg-white dark:bg-secondary-800 rounded-lg p-6 w-full max-w-md">
+			<div
+				ref={panelRef}
+				role="dialog"
+				aria-modal="true"
+				aria-labelledby="packages-column-settings-title"
+				className="bg-white dark:bg-secondary-800 rounded-lg p-6 w-full max-w-md"
+			>
 				<div className="flex justify-between items-center mb-4">
-					<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
+					<h3
+						id="packages-column-settings-title"
+						className="text-lg font-medium text-secondary-900 dark:text-white"
+					>
 						Customize Columns
 					</h3>
 					<button
 						type="button"
 						onClick={onClose}
+						aria-label="Close"
 						className="text-secondary-400 hover:text-secondary-600 dark:text-white dark:hover:text-secondary-300"
 					>
 						<X className="h-5 w-5" />
@@ -1683,18 +2146,10 @@ const ColumnSettingsModal = ({
 				</div>
 
 				<div className="flex justify-between mt-6">
-					<button
-						type="button"
-						onClick={onReset}
-						className="px-4 py-2 text-sm font-medium text-secondary-700 dark:text-secondary-200 bg-white dark:bg-secondary-700 border border-secondary-300 dark:border-secondary-600 rounded-md hover:bg-secondary-50 dark:hover:bg-secondary-600"
-					>
+					<button type="button" onClick={onReset} className="btn-outline">
 						Reset to Default
 					</button>
-					<button
-						type="button"
-						onClick={onClose}
-						className="px-4 py-2 text-sm font-medium text-white bg-primary-600 rounded-md hover:bg-primary-700"
-					>
+					<button type="button" onClick={onClose} className="btn-primary">
 						Done
 					</button>
 				</div>

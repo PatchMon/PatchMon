@@ -11,6 +11,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/alerts"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/logref"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtime"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -34,23 +35,39 @@ type loggingHandlerImpl struct {
 }
 
 func (h *loggingHandlerImpl) ProcessTask(ctx context.Context, t *asynq.Task) error {
-	payload := string(t.Payload())
-	if len(payload) > 200 {
-		payload = payload[:200] + "..."
+	if h.log.Enabled(ctx, slog.LevelDebug) {
+		h.log.Debug("async task started", "type", h.taskType, "payload", loggedPayload(t))
 	}
-	h.log.Debug("async task started", "type", h.taskType, "payload", payload)
 	err := h.inner.ProcessTask(ctx, t)
-	if errors.Is(err, ErrRetryLater) {
+	var wait *waitError
+	if errors.Is(err, hostctx.ErrUpgrading) || errors.As(err, &wait) {
+		h.log.Debug("async task waits", "type", h.taskType, "reason", err)
+	} else if errors.Is(err, ErrRetryLater) {
 		h.log.Info("async task will retry", "type", h.taskType, "reason", err)
 	} else if err != nil {
-		h.log.Error("async task failed", "type", h.taskType, "error", err, "payload", payload)
+		h.log.Error("async task failed", "type", h.taskType, "error", err, "payload", loggedPayload(t))
 	} else {
 		h.log.Debug("async task completed", "type", h.taskType)
 	}
 	return err
 }
 
+func loggedPayload(t *asynq.Task) string {
+	payload := logref.Payload(t.Payload())
+	if len(payload) > 200 {
+		payload = payload[:200] + "..."
+	}
+	return payload
+}
+
 func retryDelay(n int, err error, t *asynq.Task) time.Duration {
+	if errors.Is(err, hostctx.ErrUpgrading) {
+		return upgradeRetryDelay
+	}
+	var wait *waitError
+	if errors.As(err, &wait) {
+		return wait.after
+	}
 	switch t.Type() {
 	case TypeRunScan:
 		return complianceScanRetryDelay
@@ -58,38 +75,6 @@ func retryDelay(n int, err error, t *asynq.Task) time.Duration {
 		return complianceInstallRetryDelay
 	}
 	return asynq.DefaultRetryDelayFunc(n, err, t)
-}
-
-// NewServer creates an Asynq server with registered handlers.
-func NewServer(opts asynq.RedisClientOpt, registry *agentregistry.Registry, db *database.DB, log *slog.Logger) *asynq.Server {
-	srv := asynq.NewServer(opts, asynq.Config{
-		Concurrency:    10,
-		RetryDelayFunc: retryDelay,
-		Queues: map[string]int{
-			QueueAgentCommands:               3,
-			QueueHostStatus:                  3,
-			QueueAlertCleanup:                1,
-			QueueSessionCleanup:              1,
-			QueueOrphanedRepoCleanup:         1,
-			QueueOrphanedPkgCleanup:          1,
-			QueueDockerInvCleanup:            1,
-			QueueSystemStatistics:            1,
-			QueueVersionUpdateCheck:          1,
-			QueueComplianceScanCleanup:       1,
-			QueuePatchRunCleanup:             1,
-			QueueAgentReportsCleanup:         1,
-			QueuePackageStatsRefresh:         1,
-			QueueSSGUpdateCheck:              1,
-			QueueUpdateThresholdMonitor:      1,
-			QueueCompliance:                  2,
-			QueuePatching:                    2,
-			notifications.QueueNotifications: 2,
-			QueueScheduledReports:            1,
-			QueueMetricsSend:                 1,
-		},
-	})
-
-	return srv
 }
 
 // MuxOpts configures the queue mux.
@@ -114,23 +99,63 @@ type MuxOpts struct {
 	// Same restart-free pattern as GetPatchRunStallTimeoutMin. If nil, the
 	// worker falls back to 30.
 	GetAgentReportsRetentionDays func() int
+	LicenseSweep                 LicenseSweepFunc
+	LicenseRefresh               LicenseRefreshFunc
+	PatchGuard                   PatchGuardFunc
+	ClosedWindow                 ClosedWindowFunc
+	// AccountLink does the account link's background work; nil drops the tasks.
+	AccountLink AccountLinkWorker
+	// PolicySweep runs the host policy scheduler for one context; nil disables it.
+	PolicySweep PolicySweepFunc
+	// RebootsEnabled reads REBOOTS_ENABLED for the context in ctx; nil allows reboots.
+	RebootsEnabled func(context.Context) (bool, error)
+	// PendingApply applies a chunk of a policy's bulk Apply; nil drops the tasks.
+	PendingApply PendingApplyFunc
+	// CalendarRebuild rebuilds one context's pre-generated calendar; nil drops the tasks.
+	CalendarRebuild CalendarRebuildFunc
 }
 
 // Mux returns a ServeMux with all handlers registered.
 // When log is set and LOG_LEVEL=debug, task start/complete/error are logged.
 func Mux(opts MuxOpts) *asynq.ServeMux {
 	mux := asynq.NewServeMux()
+	var upgradeQueue taskQueue
+	if opts.QueueClient != nil {
+		upgradeQueue = opts.QueueClient
+	}
+	mux.Use(canonicalPayloadHost(opts.PoolCache), waitForUpgrade(upgradeQueue), leasePools)
 	registry, db, log := opts.Registry, opts.DB, opts.Log
 	wrap := func(typ string, h asynq.Handler) asynq.Handler { return loggingHandler(typ, h, log) }
 	mux.Handle(TypeReportNow, wrap(TypeReportNow, NewReportNowHandler(registry, db, opts.PoolCache, log)))
+	var schedQueue TaskEnqueuer
+	if opts.QueueClient != nil {
+		schedQueue = opts.QueueClient
+	}
+	policyScheduler := NewPolicySchedulerHandler(db, opts.PoolCache, schedQueue, opts.PolicySweep, log)
+	for _, typ := range []string{TypePolicyScheduler, TypePolicySchedulerContext, TypePolicyHostCheck} {
+		mux.Handle(typ, wrap(typ, policyScheduler))
+	}
+	calendarRebuild := NewCalendarRebuildHandler(db, opts.PoolCache, schedQueue, opts.CalendarRebuild, log)
+	for _, typ := range []string{TypeCalendarRebuild, TypeCalendarMaintain} {
+		mux.Handle(typ, wrap(typ, calendarRebuild))
+	}
+	mux.Handle(TypeCoordinationLoops, wrap(TypeCoordinationLoops, NewCoordinationLoopsHandler(db, opts.PoolCache, opts.RDB, opts.RedisCache, log)))
+	mux.Handle(TypeHypervisorMatch, wrap(TypeHypervisorMatch, NewHypervisorMatchHandler(db, opts.PoolCache, opts.RDB, opts.RedisCache, opts.QueueClient, log)))
+	mux.Handle(TypePendingApply, wrap(TypePendingApply, NewPendingApplyHandler(db, opts.PoolCache, opts.RDB, opts.RedisCache, opts.PendingApply, log)))
 	mux.Handle(TypeRefreshIntegrationStatus, wrap(TypeRefreshIntegrationStatus, NewRefreshIntegrationStatusHandler(registry, db, opts.PoolCache, log)))
 	mux.Handle(TypeDockerInventoryRefresh, wrap(TypeDockerInventoryRefresh, NewDockerInventoryRefreshHandler(registry, db, opts.PoolCache, log)))
+	mux.Handle(TypeScanIntervals, wrap(TypeScanIntervals, NewScanIntervalsHandler(registry, db, opts.PoolCache, schedQueue)))
 	mux.Handle(TypeUpdateAgent, wrap(TypeUpdateAgent, NewUpdateAgentHandler(registry, db, opts.PoolCache, log)))
+	var tasks *asynq.Inspector
+	if opts.RDB != nil {
+		tasks = asynq.NewInspectorFromRedisClient(opts.RDB)
+	}
 	dbResolver := &hostctx.DBResolver{Default: db}
 	mux.Handle(TypeHostStatusMonitor, wrap(TypeHostStatusMonitor, NewHostStatusMonitorHandler(db, opts.PoolCache, registry, opts.Emit, log)))
 	mux.Handle(TypeUpdateThresholdMonitor, wrap(TypeUpdateThresholdMonitor, NewUpdateThresholdMonitorHandler(db, opts.PoolCache, opts.Emit, log)))
 	mux.Handle(notifications.TypeNotificationDeliver, wrap(notifications.TypeNotificationDeliver, NewNotificationDeliverHandler(db, opts.PoolCache, opts.Enc, opts.RDB, log)))
-	mux.Handle(TypeScheduledReportsDispatch, wrap(TypeScheduledReportsDispatch, NewScheduledReportsDispatchHandler(db, opts.PoolCache, opts.QueueClient, log)))
+	mux.Handle(notifications.TypeNotificationHeldBack, wrap(notifications.TypeNotificationHeldBack, NewHeldBackHandler(db, opts.PoolCache, opts.Enc, opts.RDB, opts.Emit, log)))
+	mux.Handle(TypeScheduledReportsDispatch, wrap(TypeScheduledReportsDispatch, NewScheduledReportsDispatchHandler(db, opts.PoolCache, opts.QueueClient, tasks, log)))
 	mux.Handle(TypeScheduledReportRun, wrap(TypeScheduledReportRun, NewScheduledReportRunHandler(db, opts.PoolCache, opts.QueueClient, opts.Enc, log)))
 	mux.Handle(TypeAlertCleanup, wrap(TypeAlertCleanup, NewAlertCleanupHandler(db, opts.PoolCache, store.NewAlertConfigStore(dbResolver), log)))
 	mux.Handle(TypeSessionCleanup, wrap(TypeSessionCleanup, NewSessionCleanupHandler(db, opts.PoolCache, log)))
@@ -140,7 +165,7 @@ func Mux(opts MuxOpts) *asynq.ServeMux {
 	mux.Handle(TypeSystemStatistics, wrap(TypeSystemStatistics, NewSystemStatisticsHandler(db, opts.PoolCache, log)))
 	mux.Handle(TypeVersionUpdateCheck, wrap(TypeVersionUpdateCheck, NewVersionUpdateCheckHandler(db, opts.PoolCache, opts.ServerVersion, opts.Emit, log)))
 	mux.Handle(TypeComplianceScanCleanup, wrap(TypeComplianceScanCleanup, NewComplianceScanCleanupHandler(db, opts.PoolCache, log)))
-	mux.Handle(TypePatchRunCleanup, wrap(TypePatchRunCleanup, NewPatchRunCleanupHandler(db, opts.PoolCache, log, opts.GetPatchRunStallTimeoutMin)))
+	mux.Handle(TypePatchRunCleanup, wrap(TypePatchRunCleanup, NewPatchRunCleanupHandler(db, opts.PoolCache, log, opts.GetPatchRunStallTimeoutMin).WithEmitter(opts.Emit)))
 	mux.Handle(TypeAgentReportsCleanup, wrap(TypeAgentReportsCleanup, NewAgentReportsCleanupHandler(db, opts.PoolCache, log, opts.GetAgentReportsRetentionDays)))
 	mux.Handle(TypePackageStatsRefresh, wrap(TypePackageStatsRefresh, NewPackageStatsRefreshHandler(db, opts.PoolCache, log)))
 	mux.Handle(TypeSSGUpdateCheck, wrap(TypeSSGUpdateCheck, NewSSGUpdateCheckHandler(registry, db, opts.PoolCache, opts.QueueClient, opts.SSGContentDir, log)))
@@ -153,8 +178,22 @@ func Mux(opts MuxOpts) *asynq.ServeMux {
 	mux.Handle(TypeRunScan, wrap(TypeRunScan, NewRunScanHandler(registry, db, opts.PoolCache, complianceStore, integrationStatusStore, log)))
 	mux.Handle(TypeInstallComplianceTools, wrap(TypeInstallComplianceTools, NewInstallComplianceToolsHandler(registry, db, opts.PoolCache, opts.RDB, opts.RedisCache, log)))
 	patchRunsStore := store.NewPatchRunsStore(&hostctx.DBResolver{Default: db})
-	mux.Handle(TypeRunPatch, wrap(TypeRunPatch, NewRunPatchHandler(registry, patchRunsStore, opts.PoolCache, opts.QueueClient, log)))
+	runPatch := NewRunPatchHandler(registry, patchRunsStore, opts.PoolCache, opts.QueueClient, log).WithGuard(opts.PatchGuard).WithClosedWindow(opts.ClosedWindow).WithEmitter(opts.Emit).WithDefaultDB(db)
+	mux.Handle(TypeRunPatch, wrap(TypeRunPatch, runPatch))
+	mux.Handle(TypeAdvanceRunSteps, wrap(TypeAdvanceRunSteps, NewRunStepsHandler(db, opts.PoolCache, registry, runPatch, opts.Emit, log)))
+	rebootHost := NewRebootHostHandler(registry, db, opts.PoolCache, opts.QueueClient, opts.Emit, log).WithClosedWindow(opts.ClosedWindow)
+	rebootHost.enabled = opts.RebootsEnabled
+	mux.Handle(TypeRebootHost, wrap(TypeRebootHost, rebootHost))
+	mux.Handle(TypeLicenseSweep, wrap(TypeLicenseSweep, NewLicenseSweepHandler(db, opts.PoolCache, opts.LicenseSweep, opts.QueueClient, log)))
+	mux.Handle(TypeLicenseRefresh, wrap(TypeLicenseRefresh, NewLicenseRefreshHandler(db, opts.PoolCache, opts.LicenseRefresh)))
+	accountLink := NewAccountLinkHandler(db, opts.PoolCache, opts.AccountLink, schedQueue, log)
+	for _, typ := range []string{TypeAccountLinkSweep, TypeAccountLinkOutbox, TypeAccountLinkContext} {
+		mux.Handle(typ, wrap(typ, accountLink))
+	}
 	mux.Handle(TypeMetricsSend, wrap(TypeMetricsSend, NewMetricsSendHandler(db, opts.PoolCache, opts.ServerVersion, log)))
+	for _, t := range moduleTasks {
+		mux.Handle(t.Type, wrap(t.Type, t.Handler(opts)))
+	}
 	return mux
 }
 
@@ -216,7 +255,7 @@ func NewScheduler(opts asynq.RedisClientOpt, db *database.DB, log *slog.Logger) 
 	}
 
 	hostStatusTask := asynq.NewTask(TypeHostStatusMonitor, nil)
-	if _, err := scheduler.Register(minutesToCron(hostDownInterval), hostStatusTask, asynq.Queue(QueueHostStatus), asynq.Retention(AutomationRetention)); err != nil {
+	if _, err := scheduler.Register(minutesToCron(hostDownInterval), hostStatusTask, asynq.Queue(QueueHostStatus), asynq.Unique(waitingUniqueTTL), asynq.Retention(AutomationRetention)); err != nil {
 		return nil, err
 	}
 
@@ -262,8 +301,23 @@ func NewScheduler(opts asynq.RedisClientOpt, db *database.DB, log *slog.Logger) 
 		return nil, err
 	}
 
+	policySchedulerTask := asynq.NewTask(TypePolicyScheduler, nil)
+	if _, err := scheduler.Register("* * * * *", policySchedulerTask, asynq.Queue(QueuePolicyScheduler), asynq.MaxRetry(0), asynq.Retention(AutomationRetention)); err != nil {
+		return nil, err
+	}
+
+	runStepsTask := asynq.NewTask(TypeAdvanceRunSteps, nil)
+	if _, err := scheduler.Register("* * * * *", runStepsTask, asynq.Queue(QueueContextWork), asynq.MaxRetry(0), asynq.Unique(runStepsUniqueWindow)); err != nil {
+		return nil, err
+	}
+
+	hypervisorTask := asynq.NewTask(TypeHypervisorMatch, nil)
+	if _, err := scheduler.Register("23 * * * *", hypervisorTask, asynq.Queue(QueueContextWork), asynq.MaxRetry(1)); err != nil {
+		return nil, err
+	}
+
 	patchRunCleanupTask := asynq.NewTask(TypePatchRunCleanup, nil)
-	if _, err := scheduler.Register("*/10 * * * *", patchRunCleanupTask, asynq.Queue(QueuePatchRunCleanup), asynq.Retention(AutomationRetention)); err != nil {
+	if _, err := scheduler.Register("*/10 * * * *", patchRunCleanupTask, asynq.Queue(QueuePatchRunCleanup), asynq.Unique(waitingUniqueTTL), asynq.Retention(AutomationRetention)); err != nil {
 		return nil, err
 	}
 
@@ -310,7 +364,18 @@ func NewScheduler(opts asynq.RedisClientOpt, db *database.DB, log *slog.Logger) 
 	}
 
 	metricsSendTask := asynq.NewTask(TypeMetricsSend, nil)
+	calendarMaintainTask := asynq.NewTask(TypeCalendarMaintain, nil)
+	if _, err := scheduler.Register("30 1 * * *", calendarMaintainTask, asynq.Queue(QueueCalendar), asynq.MaxRetry(0), asynq.Retention(AutomationRetention)); err != nil {
+		return nil, err
+	}
+	licenseSweepTask := asynq.NewTask(TypeLicenseSweep, nil)
+	if _, err := scheduler.Register("*/15 * * * *", licenseSweepTask, asynq.Queue(QueueLicense), asynq.Unique(14*time.Minute), asynq.MaxRetry(0), asynq.Retention(AutomationRetention)); err != nil {
+		return nil, err
+	}
 	if _, err := scheduler.Register("0 6 * * *", metricsSendTask, asynq.Queue(QueueMetricsSend), asynq.Retention(AutomationRetention)); err != nil {
+		return nil, err
+	}
+	if err := registerModuleSchedules(scheduler); err != nil {
 		return nil, err
 	}
 
@@ -335,6 +400,7 @@ func RehydrateScheduledReports(qc *asynq.Client, defaultDB *database.DB, poolCac
 	}
 	ctx := context.Background()
 	rehydrateDB := func(d *database.DB, host string) {
+		keepReportClients(ctx, d, log)
 		now := time.Now()
 		// Use a far-future cutoff to get ALL enabled reports with a next_run_at.
 		rows, err := d.Queries.ListScheduledReportsDue(ctx, pgtime.From(now.Add(365*24*time.Hour)))
@@ -369,14 +435,8 @@ func RehydrateScheduledReports(qc *asynq.Client, defaultDB *database.DB, poolCac
 			log.Info("rehydrate scheduled reports", "host", host, "count", len(rows))
 		}
 	}
-	rehydrateDB(defaultDB, "")
-	if poolCache != nil {
-		for _, host := range poolCache.ListHosts() {
-			d, err := poolCache.GetOrCreate(ctx, host)
-			if err != nil || d == nil {
-				continue
-			}
-			rehydrateDB(d, host)
-		}
-	}
+	guarded("rehydrate scheduled reports", "", log, func() { rehydrateDB(defaultDB, "") })
+	onceForEachContext(ctx, poolCache, func(_ context.Context, d *database.DB, host string) {
+		guarded("rehydrate scheduled reports", host, log, func() { rehydrateDB(d, host) })
+	})
 }

@@ -2,8 +2,11 @@ package commands
 
 import (
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
+
+	"patchmon-agent/internal/privileged"
 )
 
 func TestSplitFreeBSDPatchTargets(t *testing.T) {
@@ -39,33 +42,38 @@ func TestAptArgs(t *testing.T) {
 	}{
 		{
 			name: "upgrade disables retries and forces conffile defaults",
-			got:  aptUpgradeArgs(false, true),
+			got:  aptUpgradeArgs(false, true, false),
 			want: []string{"-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "-o", "Acquire::Retries=0", "--with-new-pkgs", "upgrade", "-y"},
 		},
 		{
 			name: "upgrade keeps retries when disabled is off",
-			got:  aptUpgradeArgs(false, false),
+			got:  aptUpgradeArgs(false, false, false),
 			want: []string{"-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "--with-new-pkgs", "upgrade", "-y"},
 		},
 		{
 			name: "simulated upgrade stays unchanged",
-			got:  aptUpgradeArgs(true, true),
+			got:  aptUpgradeArgs(true, true, false),
 			want: []string{"-s", "--with-new-pkgs", "upgrade"},
 		},
 		{
 			name: "package upgrade disables retries and forces conffile defaults",
-			got:  aptOnlyUpgradeArgs(false, true, []string{"curl", "git"}),
-			want: []string{"-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "-o", "Acquire::Retries=0", "--only-upgrade", "install", "-y", "curl", "git"},
+			got:  aptOnlyUpgradeArgs(false, true, false, []string{"curl", "git"}),
+			want: []string{"-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "-o", "Acquire::Retries=0", "--only-upgrade", "install", "-y", "--", "curl", "git"},
 		},
 		{
 			name: "package upgrade keeps retries when disabled is off",
-			got:  aptOnlyUpgradeArgs(false, false, []string{"curl", "git"}),
-			want: []string{"-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "--only-upgrade", "install", "-y", "curl", "git"},
+			got:  aptOnlyUpgradeArgs(false, false, false, []string{"curl", "git"}),
+			want: []string{"-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "--only-upgrade", "install", "-y", "--", "curl", "git"},
+		},
+		{
+			name: "package upgrade that may not remove anything",
+			got:  aptOnlyUpgradeArgs(false, false, true, []string{"curl", "git"}),
+			want: []string{"-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "--only-upgrade", "install", "-y", "--no-remove", "--", "curl", "git"},
 		},
 		{
 			name: "simulated package upgrade stays unchanged",
-			got:  aptOnlyUpgradeArgs(true, true, []string{"curl"}),
-			want: []string{"-s", "--only-upgrade", "install", "curl"},
+			got:  aptOnlyUpgradeArgs(true, true, false, []string{"curl"}),
+			want: []string{"-s", "--only-upgrade", "install", "--", "curl"},
 		},
 	}
 
@@ -82,7 +90,7 @@ func TestAptArgsDoNotShareBacking(t *testing.T) {
 	dpkgWant := []string{"-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold"}
 	retriesWant := []string{"-o", "Acquire::Retries=0"}
 
-	got := aptOnlyUpgradeArgs(false, true, []string{"curl"})
+	got := aptOnlyUpgradeArgs(false, true, false, []string{"curl"})
 	for i := range got {
 		got[i] = "mutated"
 	}
@@ -93,8 +101,8 @@ func TestAptArgsDoNotShareBacking(t *testing.T) {
 		t.Fatalf("aptRetriesOff mutated: %v", aptRetriesOff)
 	}
 
-	first := aptOnlyUpgradeArgs(false, true, []string{"curl"})
-	second := aptUpgradeArgs(false, true)
+	first := aptOnlyUpgradeArgs(false, true, false, []string{"curl"})
+	second := aptUpgradeArgs(false, true, false)
 	if reflect.DeepEqual(first, second) {
 		t.Fatal("expected distinct argument lists")
 	}
@@ -155,5 +163,32 @@ func TestUCSUpgradeArgs(t *testing.T) {
 func TestUCSUpgradeRefusalWithoutRelease(t *testing.T) {
 	if msg := ucsUpgradeRefusal(""); msg == "" {
 		t.Fatal("expected a refusal when the UCS release is unknown")
+	}
+}
+
+func TestAptMultiarchNamesReachOnlyApt(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("macOS names use their own validator")
+	}
+	if !validPatchPackageName("libssl3:i386") {
+		t.Fatal("run_patch dropped an apt multiarch name")
+	}
+	for _, m := range []string{"dnf", "yum", "apk", "zypper", "pkg"} {
+		req := &privileged.Request{Op: privileged.OpPkgPatch, Manager: m, Kind: privileged.KindNamed, Packages: []string{"glibc:i686"}}
+		if _, msg, err := preparePatch(req); err == nil || !strings.Contains(msg, "not valid") {
+			t.Errorf("%s accepted an arch-qualified name: %q %v", m, msg, err)
+		}
+	}
+}
+
+func TestPreparePatchChecksEveryPackageName(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("macOS names use their own validator")
+	}
+	for _, name := range []string{"curl-", "curl.-", "libssl3:i386-", "pkg.deb"} {
+		req := &privileged.Request{Op: privileged.OpPkgPatch, Manager: "apt", Kind: privileged.KindNamed, Packages: []string{"openssl", name}}
+		if _, msg, err := preparePatch(req); err == nil || !strings.Contains(msg, "not valid") {
+			t.Errorf("apt accepted %q: %q %v", name, msg, err)
+		}
 	}
 }

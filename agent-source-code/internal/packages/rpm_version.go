@@ -2,6 +2,9 @@ package packages
 
 import "strings"
 
+// CompareRPMVersions orders two [epoch:]version-release strings the way rpm does, returning -1, 0 or 1.
+func CompareRPMVersions(a, b string) int { return compareRPMEVR(a, b) }
+
 // compareRPMEVR compares [epoch:]version-release strings the way rpm does.
 func compareRPMEVR(a, b string) int {
 	ea, va, ra := splitRPMEVR(a)

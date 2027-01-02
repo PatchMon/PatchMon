@@ -1,7 +1,9 @@
-import { ChevronRight } from "lucide-react";
 import { Doughnut } from "react-chartjs-2";
-import { Link, useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import { useTheme } from "../../../contexts/ThemeContext";
+import { PROFILE_TYPES } from "../../../utils/complianceProfiles";
+import FitChart from "../../charts/FitChart";
+import { ChartCardHeader } from "../../ui/CardLinkIcon";
 import { getDoughnutOptions } from "./chartOptions";
 
 const LABELS = ["Today", "This week", "This month", "Older"];
@@ -12,13 +14,13 @@ const LastScanAgeBar = ({ data, onTabChange }) => {
 	const navigate = useNavigate();
 
 	const scan_age = data?.scan_age_distribution || {};
+	const sumTypes = (bucket) =>
+		PROFILE_TYPES.reduce((total, type) => total + (bucket?.[type] ?? 0), 0);
 	const values = [
-		(scan_age.today?.openscap ?? 0) + (scan_age.today?.["docker-bench"] ?? 0),
-		(scan_age.this_week?.openscap ?? 0) +
-			(scan_age.this_week?.["docker-bench"] ?? 0),
-		(scan_age.this_month?.openscap ?? 0) +
-			(scan_age.this_month?.["docker-bench"] ?? 0),
-		(scan_age.older?.openscap ?? 0) + (scan_age.older?.["docker-bench"] ?? 0),
+		sumTypes(scan_age.today),
+		sumTypes(scan_age.this_week),
+		sumTypes(scan_age.this_month),
+		sumTypes(scan_age.older),
 	];
 	const has_data = values.some((v) => v > 0);
 
@@ -54,13 +56,30 @@ const LastScanAgeBar = ({ data, onTabChange }) => {
 
 	return (
 		<div className="card p-4 sm:p-6 w-full h-full flex flex-col">
-			<h3 className="text-lg font-medium text-secondary-900 dark:text-white mb-4 flex-shrink-0">
-				Last Scan Age
-			</h3>
-			<div className="h-56 w-full flex items-center justify-center flex-1 min-h-0">
-				<div className="w-full h-full max-w-sm">
+			<ChartCardHeader
+				title="Last Scan Age"
+				link={
+					onTabChange
+						? {
+								onClick: () => onTabChange("hosts"),
+								label: "View compliance hosts",
+							}
+						: {
+								to: "/compliance",
+								state: { complianceTab: "hosts" },
+								label: "View compliance hosts",
+							}
+				}
+			/>
+			<div className="relative w-full flex-1 min-h-[12rem]">
+				<div className="absolute inset-0">
 					{has_data ? (
-						<Doughnut data={chart_data} options={options} />
+						<FitChart
+							chart={Doughnut}
+							data={chart_data}
+							options={options}
+							className="w-full h-full"
+						/>
 					) : (
 						<div className="flex items-center justify-center h-full text-secondary-500 dark:text-white text-sm">
 							No scan data yet
@@ -68,25 +87,6 @@ const LastScanAgeBar = ({ data, onTabChange }) => {
 					)}
 				</div>
 			</div>
-			{onTabChange ? (
-				<button
-					type="button"
-					onClick={() => onTabChange("hosts")}
-					className="mt-3 flex items-center justify-center gap-1.5 w-full py-2 text-sm font-medium text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300 hover:underline flex-shrink-0"
-				>
-					View compliance hosts
-					<ChevronRight className="h-4 w-4" />
-				</button>
-			) : (
-				<Link
-					to="/compliance"
-					state={{ complianceTab: "hosts" }}
-					className="mt-3 flex items-center justify-center gap-1.5 w-full py-2 text-sm font-medium text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300 hover:underline flex-shrink-0"
-				>
-					View compliance hosts
-					<ChevronRight className="h-4 w-4" />
-				</Link>
-			)}
 		</div>
 	);
 };

@@ -4,6 +4,7 @@ import {
 	runItemSourceLabel,
 	runItemStatus,
 } from "../../utils/windowsPatching";
+import TableShell from "../ui/TableShell";
 
 const itemKey = (item) => `${item.kind}:${item.identifier || item.id}`;
 
@@ -82,7 +83,7 @@ const RunItemsCard = ({ items }) => {
 						<ResultText item={item} />
 						<div className="flex items-center gap-2 pt-2 border-t border-secondary-200 dark:border-secondary-600">
 							<span className="text-xs text-secondary-500 dark:text-white">
-								Restart:
+								Reboot:
 							</span>
 							<RestartCell required={item.reboot_required} />
 						</div>
@@ -90,7 +91,7 @@ const RunItemsCard = ({ items }) => {
 				))}
 			</div>
 
-			<div className="hidden md:block overflow-x-auto">
+			<TableShell className="hidden md:block">
 				<table className="w-full min-w-[40rem] table-fixed divide-y divide-secondary-200 dark:divide-secondary-600">
 					<colgroup>
 						<col />
@@ -100,10 +101,10 @@ const RunItemsCard = ({ items }) => {
 					</colgroup>
 					<thead className="bg-secondary-50 dark:bg-secondary-700">
 						<tr>
-							{["Name", "Status", "Result", "Restart"].map((label) => (
+							{["Name", "Status", "Result", "Reboot"].map((label) => (
 								<th
 									key={label}
-									className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider whitespace-nowrap"
+									className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap"
 								>
 									{label}
 								</th>
@@ -139,7 +140,7 @@ const RunItemsCard = ({ items }) => {
 						))}
 					</tbody>
 				</table>
-			</div>
+			</TableShell>
 		</div>
 	);
 };

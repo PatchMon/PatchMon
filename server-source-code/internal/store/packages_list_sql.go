@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -14,15 +15,22 @@ import (
 // call site rendering loop did not need to change. status_rank is used
 // by the SQL for ORDER BY only; it is not surfaced to callers.
 type listPackagesRow struct {
-	ID              string
-	Name            string
-	Description     *string
-	Category        *string
-	LatestVersion   *string
-	CreatedAt       pgtype.Timestamp
-	TotalInstalls   int32
-	UpdatesNeeded   int32
-	SecurityUpdates int32
+	ID                  string
+	Name                string
+	Description         *string
+	Category            *string
+	LatestVersion       *string
+	CreatedAt           pgtype.Timestamp
+	TotalInstalls       int32
+	UpdatesNeeded       int32
+	SecurityUpdates     int32
+	Homepage            *string
+	Deprecated          bool
+	Disabled            bool
+	DeprecationReason   *string
+	AutoUpdates         bool
+	InstalledOnRequest  *bool
+	DeprecatedHostCount int32
 }
 
 // packagesListSortColumn maps the public sort_key value (as documented in
@@ -39,6 +47,7 @@ var packagesListSortColumn = map[string]string{
 	"latestVersion": "latest_version",
 	"packageHosts":  "total_installs",
 	"status":        "status_rank",
+	"category":      "category_sort",
 }
 
 // nullsTrailingOnSortKey marks which whitelisted sort keys can contain
@@ -47,12 +56,16 @@ var packagesListSortColumn = map[string]string{
 // COALESCE-zeroed in the SELECT, and `name` is non-null UNIQUE.
 var nullsTrailingOnSortKey = map[string]bool{
 	"latestVersion": true,
+	"category":      true,
 }
 
 // resolvePackagesListSort returns the safe ORDER BY clause for the
 // requested sort key + direction. Both inputs are validated against the
 // whitelist so the caller never injects raw user input into the SQL.
 // The returned clause already includes the (name, id) tiebreaker.
+// Lists show the start of a very long description; the package page has all of it.
+const shortDescriptionSQL = `(CASE WHEN octet_length(p.description) <= 1000 OR char_length(p.description) <= 1000 THEN p.description ELSE left(p.description, 1000) || ' [...]' END)`
+
 func resolvePackagesListSort(sortKey, sortDir string) string {
 	col, ok := packagesListSortColumn[sortKey]
 	if !ok {
@@ -90,6 +103,8 @@ type packagesListFilters struct {
 	NeedsUpdate      *string
 	IsSecurityUpdate *string
 	RepositoryID     *string
+	Deprecated       bool
+	RequestedOnly    bool
 }
 
 // packagesListWhereSQL builds the WHERE predicate plus the matching args
@@ -133,12 +148,44 @@ func packagesListWhereSQL(filters packagesListFilters, tableAlias string) (strin
 		b.WriteByte(')')
 	}
 
+	if filters.Deprecated {
+		if hostScoped(filters) {
+			b.WriteString(" AND (hph.deprecated OR hph.disabled)")
+		} else {
+			b.WriteString(" AND EXISTS (SELECT 1 FROM host_packages hpd WHERE hpd.package_id = ")
+			b.WriteString(tableAlias)
+			b.WriteString(".id AND (hpd.deprecated OR hpd.disabled))")
+		}
+	}
+
 	if filters.Category != nil && *filters.Category != "" {
-		p := addArg(*filters.Category)
-		b.WriteString(" AND ")
-		b.WriteString(tableAlias)
-		b.WriteString(".category = ")
-		b.WriteString(p)
+		if cats := splitCategories(*filters.Category); len(cats) > 0 {
+			match := func(vals []string) string {
+				if len(vals) == 1 {
+					return " = " + addArg(vals[0])
+				}
+				return " = ANY(" + addArg(vals) + "::text[])"
+			}
+			// macOS categories live only on the host row; packages.category holds non-macOS values.
+			macCats := slices.DeleteFunc(slices.Clone(cats), func(c string) bool { return !isMacOSCategory(c) })
+			otherCats := slices.DeleteFunc(slices.Clone(cats), isMacOSCategory)
+			var preds []string
+			if len(otherCats) > 0 {
+				preds = append(preds, tableAlias+".category"+match(otherCats))
+			}
+			if len(macCats) > 0 {
+				if hostScoped(filters) {
+					preds = append(preds, "hph.category"+match(macCats))
+				} else {
+					preds = append(preds, "EXISTS (SELECT 1 FROM host_packages hpc WHERE hpc.package_id = "+tableAlias+".id AND hpc.category"+match(macCats)+")")
+				}
+			}
+			if len(preds) == 1 {
+				b.WriteString(" AND " + preds[0])
+			} else {
+				b.WriteString(" AND (" + strings.Join(preds, " OR ") + ")")
+			}
+		}
 	}
 
 	// is_security_update='false' means "exclude packages that have any
@@ -170,6 +217,9 @@ func packagesListWhereSQL(filters packagesListFilters, tableAlias string) (strin
 		(filters.RepositoryID != nil && *filters.RepositoryID != "")
 
 	if hostScoped(filters) {
+		if filters.RequestedOnly {
+			b.WriteString(" AND hph.installed_on_request IS NOT FALSE")
+		}
 		if filters.NeedsUpdate != nil && *filters.NeedsUpdate == "true" {
 			b.WriteString(" AND hph.needs_update = true")
 		}
@@ -214,6 +264,22 @@ func packagesListWhereSQL(filters packagesListFilters, tableAlias string) (strin
 	return b.String(), args
 }
 
+const maxCategoryFilterValues = 20
+
+// splitCategories turns "formula,cask" into exact-match values, dropping blanks and duplicates.
+func splitCategories(raw string) []string {
+	var out []string
+	for _, c := range strings.Split(raw, ",") {
+		if c = strings.TrimSpace(c); c != "" && !slices.Contains(out, c) {
+			out = append(out, c)
+			if len(out) == maxCategoryFilterValues {
+				break
+			}
+		}
+	}
+	return out
+}
+
 // hostScoped reports whether the list is filtered to one host, in which case
 // each row describes that host's host_packages row instead of mv_package_stats.
 func hostScoped(filters packagesListFilters) bool {
@@ -245,7 +311,7 @@ func listPackagesSQL(filters packagesListFilters, sortKey, sortDir string, limit
 	if hostScoped(filters) {
 		var hostJoin string
 		hostJoin, args = hostPackagesJoinSQL(filters, args)
-		b.WriteString(`SELECT p.id, p.name, p.description, p.category,
+		b.WriteString(`SELECT p.id, p.name, ` + shortDescriptionSQL + ` AS description, p.category,
        CASE WHEN hph.needs_update THEN COALESCE(hph.available_version, p.latest_version)
             ELSE hph.current_version
        END AS latest_version,
@@ -257,14 +323,18 @@ func listPackagesSQL(filters packagesListFilters, sortKey, sortDir string, limit
            WHEN hph.needs_update AND hph.is_security_update THEN 0
            WHEN hph.needs_update THEN 1
            ELSE 2
-       END AS status_rank
+       END AS status_rank,
+       hph.homepage, hph.deprecated, hph.disabled, hph.deprecation_reason, hph.auto_updates,
+       hph.installed_on_request,
+       (hph.deprecated OR hph.disabled)::int AS deprecated_host_count,
+       COALESCE(hph.category, p.category) AS category_sort
 FROM packages p
 `)
 		b.WriteString(hostJoin)
 		b.WriteString(`
 WHERE `)
 	} else {
-		b.WriteString(`SELECT p.id, p.name, p.description, p.category, p.latest_version, p.created_at,
+		b.WriteString(`SELECT p.id, p.name, ` + shortDescriptionSQL + ` AS description, p.category, p.latest_version, p.created_at,
        COALESCE(s.total_installs, 0)::int   AS total_installs,
        COALESCE(s.updates_needed, 0)::int   AS updates_needed,
        COALESCE(s.security_updates, 0)::int AS security_updates,
@@ -272,7 +342,17 @@ WHERE `)
            WHEN COALESCE(s.security_updates, 0) > 0 THEN 0
            WHEN COALESCE(s.updates_needed, 0) > 0   THEN 1
            ELSE 2
-       END AS status_rank
+       END AS status_rank,
+       NULL::text AS homepage, false AS deprecated, false AS disabled, NULL::text AS deprecation_reason, false AS auto_updates,
+       NULL::boolean AS installed_on_request,
+       0 AS deprecated_host_count,
+       `)
+		if sortKey == "category" {
+			b.WriteString("COALESCE(p.category, (SELECT MIN(hps.category) FROM host_packages hps WHERE hps.package_id = p.id AND hps.category IS NOT NULL))")
+		} else {
+			b.WriteString("p.category")
+		}
+		b.WriteString(` AS category_sort
 FROM packages p
 LEFT JOIN mv_package_stats s ON s.package_id = p.id
 WHERE `)
@@ -324,6 +404,7 @@ func runListPackages(ctx context.Context, tx pgx.Tx, filters packagesListFilters
 		// status_rank is computed for ORDER BY only — scan into a
 		// throwaway int so the column count matches.
 		var statusRank int32
+		var categorySort *string
 		var createdAt pgtype.Timestamp
 		if err := rows.Scan(
 			&r.ID,
@@ -336,6 +417,14 @@ func runListPackages(ctx context.Context, tx pgx.Tx, filters packagesListFilters
 			&r.UpdatesNeeded,
 			&r.SecurityUpdates,
 			&statusRank,
+			&r.Homepage,
+			&r.Deprecated,
+			&r.Disabled,
+			&r.DeprecationReason,
+			&r.AutoUpdates,
+			&r.InstalledOnRequest,
+			&r.DeprecatedHostCount,
+			&categorySort,
 		); err != nil {
 			return nil, err
 		}

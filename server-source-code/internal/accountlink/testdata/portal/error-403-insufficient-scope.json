@@ -1,0 +1,7 @@
+{
+	"error": "insufficient_scope",
+	"error_description": "This link does not cover that.",
+	"reason": null,
+	"fields": null,
+	"retry_after": null
+}

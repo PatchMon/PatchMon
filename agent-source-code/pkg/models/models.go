@@ -24,6 +24,13 @@ type Package struct {
 	WingetID          string   `json:"wingetId,omitempty"`
 	WingetPinned      bool     `json:"wingetPinned,omitempty"`
 	WingetStoreApp    bool     `json:"wingetStoreApp,omitempty"`
+	// Homebrew metadata, macOS only.
+	Homepage           string `json:"homepage,omitempty"`
+	Deprecated         bool   `json:"deprecated,omitempty"`
+	Disabled           bool   `json:"disabled,omitempty"`
+	DeprecationReason  string `json:"deprecationReason,omitempty"`
+	AutoUpdates        bool   `json:"autoUpdates,omitempty"`
+	InstalledOnRequest *bool  `json:"installedOnRequest,omitempty"`
 }
 
 // Repository represents a software repository
@@ -125,6 +132,7 @@ type ReportPayload struct {
 	NetworkInterfaces []NetworkInterface `json:"networkInterfaces"`
 	ExecutionTime     float64            `json:"executionTime"` // Collection time in seconds
 	NeedsReboot       bool               `json:"needsReboot"`
+	InstallWarning    *string            `json:"installWarning,omitempty"`
 	RebootReason      string             `json:"rebootReason,omitempty"`
 	PackageManager    string             `json:"packageManager,omitempty"`
 	// Sections, when set, restricts which top-level blocks the server
@@ -141,6 +149,28 @@ type ReportPayload struct {
 	// WindowsUpdatesOmitted tells the server this report has no Windows Update rows
 	// because a patch run held Windows Update, so it keeps the stored ones.
 	WindowsUpdatesOmitted bool `json:"windowsUpdatesOmitted,omitempty"`
+	// HostPermissions is what the host policy allows; the server only displays it.
+	HostPermissions *HostPermissions `json:"host_permissions,omitempty"`
+}
+
+// HostPermissions is the effective host policy the agent reports on every check-in.
+type HostPermissions struct {
+	Mode                string `json:"mode"`
+	Privsep             bool   `json:"privsep"`
+	AllowReboot         bool   `json:"allow_reboot"`
+	AllowPackageCleanup bool   `json:"allow_package_cleanup"`
+	AllowPackagePurge   bool   `json:"allow_package_purge"`
+	AllowHooks          bool   `json:"allow_hooks"`
+	HooksRemoteManaged  bool   `json:"hooks_remote_managed"`
+	Forced              bool   `json:"forced"`
+	AllowCompliance     bool   `json:"allow_compliance"`
+	AllowDockerSocket   bool   `json:"allow_docker_socket"`
+	AllowVulnInventory  bool   `json:"allow_vuln_inventory"`
+	// The guest keys are sent by hypervisor nodes only.
+	AllowGuestInventory *bool `json:"allow_guest_inventory,omitempty"`
+	AllowGuestSnapshots *bool `json:"allow_guest_snapshots,omitempty"`
+
+	GuestSnapshotMaxUsedPercent *int `json:"guest_snapshot_max_used_percent,omitempty"`
 }
 
 // ReportHashes is the four "main report" canonical hashes the agent ships
@@ -180,6 +210,8 @@ type PingMetrics struct {
 	LoadAverage  []float64  `json:"loadAverage,omitempty"`
 	NeedsReboot  *bool      `json:"needsReboot,omitempty"`
 	RebootReason *string    `json:"rebootReason,omitempty"`
+	// InstallWarning: nil on platforms that do not check; empty clears it.
+	InstallWarning *string `json:"installWarning,omitempty"`
 }
 
 // PingRequest is the agent's check-in body. All fields optional.
@@ -194,6 +226,8 @@ type PingRequest struct {
 	HostID           string `json:"hostId,omitempty"`
 	ConfigVersion    string `json:"configVersion,omitempty"`
 	MachineID        string `json:"machineId,omitempty"`
+	// HostPermissions is what the host policy allows; the server only displays it.
+	HostPermissions *HostPermissions `json:"host_permissions,omitempty"`
 }
 
 // Section identifiers used in PingResponse.RequestFull and
@@ -343,6 +377,16 @@ type ComplianceScannerDetails struct {
 	// oscap-docker info (for Docker image CVE scanning)
 	OscapDockerAvailable bool `json:"oscap_docker_available"`
 
+	// NIST mSCP info (macOS)
+	MSCPAvailable bool   `json:"mscp_available,omitempty"`
+	MSCPVersion   string `json:"mscp_version,omitempty"`
+	MSCPOS        string `json:"mscp_os,omitempty"`
+
+	// Microsoft baseline info (Windows Server)
+	WindowsBaselineAvailable bool   `json:"windows_baseline_available,omitempty"`
+	WindowsBaselineVersion   string `json:"windows_baseline_version,omitempty"`
+	WindowsBaselineOS        string `json:"windows_baseline_os,omitempty"`
+
 	// OS info for content matching
 	OSName    string `json:"os_name,omitempty"`
 	OSVersion string `json:"os_version,omitempty"`
@@ -398,9 +442,21 @@ type Config struct {
 	Integrations              map[string]interface{}  `yaml:"integrations" mapstructure:"integrations"`                                   // Supports bool for simple integrations, string for compliance mode
 	DockerUpdateCheck         DockerUpdateCheckConfig `yaml:"docker_update_check" mapstructure:"docker_update_check"`
 	APKSecDB                  APKSecDBConfig          `yaml:"apk_secdb" mapstructure:"apk_secdb"`
+	AppStore                  AppStoreConfig          `yaml:"app_store" mapstructure:"app_store"`
+	MacOS                     MacOSConfig             `yaml:"macos" mapstructure:"macos"`
 	Apt                       AptConfig               `yaml:"apt" mapstructure:"apt"`
 	HostID                    string                  `yaml:"host_id" mapstructure:"host_id"`
 	ConfigVersion             string                  `yaml:"config_version" mapstructure:"config_version"`
+}
+
+// MacOSConfig holds macOS-only agent settings.
+type MacOSConfig struct {
+	InstallTools *bool `yaml:"install_tools" mapstructure:"install_tools"`
+}
+
+// AppStoreConfig controls the macOS App Store update lookup.
+type AppStoreConfig struct {
+	LookupEnabled *bool `yaml:"lookup_enabled" mapstructure:"lookup_enabled"`
 }
 
 // APKSecDBConfig controls the Alpine secdb lookup that flags security updates.

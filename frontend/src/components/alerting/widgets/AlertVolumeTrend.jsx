@@ -7,11 +7,14 @@ import {
 	PointElement,
 	Tooltip,
 } from "chart.js";
-import { ChevronRight } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Line } from "react-chartjs-2";
-import { Link, useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import { useTheme } from "../../../contexts/ThemeContext";
+import { decorateLineDatasets } from "../../charts/chartGradients";
+import { chartGridColor } from "../../compliance/widgets/chartOptions";
+import { useGlassSegmented } from "../../glass/useGlassSegmented";
+import { ChartCardHeader } from "../../ui/CardLinkIcon";
 
 ChartJS.register(
 	CategoryScale,
@@ -29,8 +32,8 @@ const SEVERITY_COLORS = {
 	informational: { border: "#3b82f6", bg: "rgba(59, 130, 246, 0.08)" },
 };
 
-const AlertVolumeTrend = ({ alerts }) => {
-	const { isDark } = useTheme();
+const AlertVolumeTrend = ({ overview }) => {
+	const { isDark, isGlass } = useTheme();
 	const navigate = useNavigate();
 	const [period, setPeriod] = useState("7d");
 	const [view, setView] = useState("volume");
@@ -38,63 +41,27 @@ const AlertVolumeTrend = ({ alerts }) => {
 
 	const { labels, new_counts, resolved_counts, severity_counts, has_data } =
 		useMemo(() => {
-			const now = new Date();
-			const day_labels = [];
-			const new_by_day = [];
-			const resolved_by_day = [];
-			const sev = {
-				critical: [],
-				error: [],
-				warning: [],
-				informational: [],
-			};
-			let any_data = false;
-
-			for (let i = days - 1; i >= 0; i--) {
-				const date = new Date(now);
-				date.setDate(date.getDate() - i);
-				date.setHours(0, 0, 0, 0);
-				const next_day = new Date(date);
-				next_day.setDate(next_day.getDate() + 1);
-
-				const label =
-					days <= 7
-						? date.toLocaleDateString("en-US", { weekday: "short" })
-						: date.toLocaleDateString("en-US", {
-								month: "short",
-								day: "numeric",
-							});
-				day_labels.push(label);
-
-				const day_alerts = (alerts || []).filter((a) => {
-					const created = new Date(a.created_at);
-					return created >= date && created < next_day;
-				});
-
-				new_by_day.push(day_alerts.length);
-
-				const resolved_count = (alerts || []).filter((a) => {
-					if (!a.resolved_at) return false;
-					const resolved = new Date(a.resolved_at);
-					return resolved >= date && resolved < next_day;
-				}).length;
-				resolved_by_day.push(resolved_count);
-
-				for (const key of Object.keys(sev)) {
-					sev[key].push(day_alerts.filter((a) => a.severity === key).length);
-				}
-
-				if (day_alerts.length > 0 || resolved_count > 0) any_data = true;
-			}
-
+			const shown = (overview?.days || []).slice(-days);
 			return {
-				labels: day_labels,
-				new_counts: new_by_day,
-				resolved_counts: resolved_by_day,
-				severity_counts: sev,
-				has_data: any_data,
+				labels: shown.map(({ day }) =>
+					new Date(`${day}T00:00:00`).toLocaleDateString(
+						"en-US",
+						days <= 7
+							? { weekday: "short" }
+							: { month: "short", day: "numeric" },
+					),
+				),
+				new_counts: shown.map((d) => d.created),
+				resolved_counts: shown.map((d) => d.resolved),
+				severity_counts: Object.fromEntries(
+					Object.keys(SEVERITY_COLORS).map((key) => [
+						key,
+						shown.map((d) => d[key]),
+					]),
+				),
+				has_data: shown.some((d) => d.created > 0 || d.resolved > 0),
 			};
-		}, [alerts, days]);
+		}, [overview, days]);
 
 	const volume_datasets = [
 		{
@@ -134,7 +101,9 @@ const AlertVolumeTrend = ({ alerts }) => {
 
 	const chart_data = {
 		labels,
-		datasets: view === "volume" ? volume_datasets : severity_datasets,
+		datasets: decorateLineDatasets(
+			view === "volume" ? volume_datasets : severity_datasets,
+		),
 	};
 
 	const options = {
@@ -172,7 +141,7 @@ const AlertVolumeTrend = ({ alerts }) => {
 					color: isDark ? "#ffffff" : "#374151",
 					font: { size: 11 },
 				},
-				grid: { color: isDark ? "#374151" : "#e5e7eb" },
+				grid: { color: chartGridColor(isDark, isGlass) },
 			},
 			y: {
 				beginAtZero: true,
@@ -181,10 +150,15 @@ const AlertVolumeTrend = ({ alerts }) => {
 					font: { size: 11 },
 					precision: 0,
 				},
-				grid: { color: isDark ? "#374151" : "#e5e7eb" },
+				grid: { color: chartGridColor(isDark, isGlass) },
 			},
 		},
 	};
+
+	const { ref: viewRef, indicator: viewIndicator } = useGlassSegmented([view]);
+	const { ref: periodRef, indicator: periodIndicator } = useGlassSegmented([
+		period,
+	]);
 
 	const pill_base =
 		"text-xs font-medium px-2.5 py-1 rounded-full cursor-pointer transition-colors";
@@ -195,14 +169,21 @@ const AlertVolumeTrend = ({ alerts }) => {
 
 	return (
 		<div className="card p-4 sm:p-6 w-full h-full flex flex-col">
-			<div className="flex items-center justify-between mb-4 flex-shrink-0 gap-2 flex-wrap">
-				<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
-					Alert Volume Trend
-				</h3>
-				<div className="flex gap-1">
+			<ChartCardHeader
+				title="Alert Volume Trend"
+				link={{ to: "/reporting?tab=alerts", label: "View alert history" }}
+			/>
+			<div className="flex flex-wrap items-center gap-1 -mt-2 mb-3 flex-shrink-0">
+				<div
+					ref={viewRef}
+					className="flex gap-1 glass-segmented"
+					data-tone="soft"
+				>
+					{viewIndicator}
 					<button
 						type="button"
 						onClick={() => setView("volume")}
+						data-active={view === "volume"}
 						className={`${pill_base} ${view === "volume" ? pill_active : pill_inactive}`}
 					>
 						Volume
@@ -210,14 +191,23 @@ const AlertVolumeTrend = ({ alerts }) => {
 					<button
 						type="button"
 						onClick={() => setView("severity")}
+						data-active={view === "severity"}
 						className={`${pill_base} ${view === "severity" ? pill_active : pill_inactive}`}
 					>
 						Severity
 					</button>
-					<span className="mx-1 border-l border-secondary-300 dark:border-secondary-600" />
+				</div>
+				<span className="mx-1 border-l border-secondary-300 dark:border-secondary-600" />
+				<div
+					ref={periodRef}
+					className="flex gap-1 glass-segmented"
+					data-tone="soft"
+				>
+					{periodIndicator}
 					<button
 						type="button"
 						onClick={() => setPeriod("7d")}
+						data-active={period === "7d"}
 						className={`${pill_base} ${period === "7d" ? pill_active : pill_inactive}`}
 					>
 						7d
@@ -225,6 +215,7 @@ const AlertVolumeTrend = ({ alerts }) => {
 					<button
 						type="button"
 						onClick={() => setPeriod("30d")}
+						data-active={period === "30d"}
 						className={`${pill_base} ${period === "30d" ? pill_active : pill_inactive}`}
 					>
 						30d
@@ -233,20 +224,17 @@ const AlertVolumeTrend = ({ alerts }) => {
 			</div>
 			<div className="flex-1 min-h-0">
 				{has_data ? (
-					<Line data={chart_data} options={options} />
+					<div className="relative h-full min-h-[150px]">
+						<div className="absolute inset-0">
+							<Line data={chart_data} options={options} />
+						</div>
+					</div>
 				) : (
 					<div className="flex items-center justify-center h-full text-secondary-500 dark:text-white text-sm">
 						No alert data for this period
 					</div>
 				)}
 			</div>
-			<Link
-				to="/reporting?tab=alerts"
-				className="mt-3 flex items-center justify-center gap-1.5 w-full py-2 text-sm font-medium text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300 hover:underline flex-shrink-0"
-			>
-				View alert history
-				<ChevronRight className="h-4 w-4" />
-			</Link>
 		</div>
 	);
 };

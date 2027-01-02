@@ -1,0 +1,4 @@
+kMDItemAppStoreAdamID     = 361309726
+kMDItemCFBundleIdentifier = "com.apple.Pages"
+kMDItemDisplayName        = "Pages"
+kMDItemVersion            = "15.1.1"

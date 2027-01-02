@@ -1,8 +1,6 @@
 name: Release Changelog
 
-# Fires when you publish a release in the GitHub UI. Binaries, checksums and
-# provenance are built and uploaded by docker.yml, which fires on the tag that
-# publishing creates.
+# Fires when a release is published; docker/sign-release.sh publishes releases after docker.yml has built them.
 on:
   release:
     types: [published]
@@ -16,6 +14,7 @@ env:
 jobs:
   changelog:
     name: Publish the feedback portal changelog
+    if: github.repository == 'PatchMon/PatchMon'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code

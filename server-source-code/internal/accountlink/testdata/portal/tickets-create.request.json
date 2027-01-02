@@ -1,0 +1,11 @@
+{
+	"headers": {
+		"Idempotency-Key": "6f1d2c3b-0000-4000-8000-000000000003"
+	},
+	"fields": {
+		"subject": "Agent offline",
+		"description": "The agent on web01 is offline.",
+		"impact": "single_user"
+	},
+	"files[]": ["log.txt"]
+}

@@ -14,6 +14,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store/storetest"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 )
@@ -51,13 +52,22 @@ func TestUnlinkOidcAgainstPostgres(t *testing.T) {
 		reqCtx := context.WithValue(ctx, chi.RouteCtxKey, rctx)
 		reqCtx = context.WithValue(reqCtx, middleware.UserRoleKey, callerRole)
 		reqCtx = context.WithValue(reqCtx, middleware.UserIDKey, callerID)
+		reqCtx = context.WithValue(reqCtx, middleware.SessionIDKey, liveSession(t, reqCtx, d, callerID))
 		rec := httptest.NewRecorder()
 		h.UnlinkOidc(rec, httptest.NewRequest(http.MethodPost, "/", nil).WithContext(reqCtx))
 		return rec.Code
 	}
+	callers := map[string]string{}
 	unlink := func(userID, callerRole string) int {
 		t.Helper()
-		return unlinkAs(userID, callerRole, "caller")
+		if callers[callerRole] == "" {
+			c := &models.User{ID: uuid.NewString(), Username: "caller" + uuid.NewString()[:12], Email: "caller-" + uuid.NewString()[:8] + "@example.com", Role: callerRole, IsActive: true}
+			if err := users.Create(ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			callers[callerRole] = c.ID
+		}
+		return unlinkAs(userID, callerRole, callers[callerRole])
 	}
 	auditRows := func(targetID string) string {
 		t.Helper()
@@ -99,6 +109,41 @@ func TestUnlinkOidcAgainstPostgres(t *testing.T) {
 		}
 	})
 
+	t.Run("unlink ends the user's sessions, trusted devices, MCP connections and terminals", func(t *testing.T) {
+		u, _ := createLinked("user")
+		bystander, _ := createLinked("user")
+		tc := NewTerminalConns()
+		h.terminals = tc
+		t.Cleanup(func() { h.terminals = nil })
+		closed := newCloseRecorder(t)
+		closed.open(tc, ctx, u.ID, "target")
+		closed.open(tc, ctx, bystander.ID, "bystander")
+		sess, err := storetest.Session(ctx, d, u.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		td, err := storetest.TrustedDevice(ctx, d, u.ID, uuid.NewString())
+		if err != nil {
+			t.Fatal(err)
+		}
+		grant := uuid.NewString()
+		if _, err := d.Exec(ctx, `INSERT INTO mcp_oauth_grants (id,user_id,client_id,resource,scopes,expires_at) VALUES ($1,$2,'c','r','[]',now()+interval '1 hour')`, grant, u.ID); err != nil {
+			t.Fatal(err)
+		}
+		if code := unlink(u.ID, "admin"); code != http.StatusOK {
+			t.Fatalf("unlink: status %d", code)
+		}
+		closed.expect("target:" + TerminalCloseAccountChanged)
+		var sessRevoked, deviceRevoked, grantRevoked bool
+		if err := d.RawQueryRow(ctx, `SELECT (SELECT is_revoked FROM user_sessions WHERE id=$1), (SELECT is_revoked FROM user_trusted_devices WHERE id=$2), (SELECT revoked_at IS NOT NULL FROM mcp_oauth_grants WHERE id=$3)`, sess.ID, td, grant).
+			Scan(&sessRevoked, &deviceRevoked, &grantRevoked); err != nil {
+			t.Fatal(err)
+		}
+		if !sessRevoked || !deviceRevoked || !grantRevoked {
+			t.Fatalf("after unlink: session revoked %v, trusted device revoked %v, MCP grant revoked %v", sessRevoked, deviceRevoked, grantRevoked)
+		}
+	})
+
 	t.Run("unlinked account still refuses an unverified email", func(t *testing.T) {
 		u, _ := createLinked("user")
 		if code := unlink(u.ID, "admin"); code != http.StatusOK {
@@ -126,15 +171,15 @@ func TestUnlinkOidcAgainstPostgres(t *testing.T) {
 			if code := unlink(u.ID, tc.caller); code != tc.want {
 				t.Fatalf("status %d, want %d", code, tc.want)
 			}
-			want := `true {"previous_provider":"idp.example.com","previous_sub":"` + sub + `"}`
+			want := `true {"previous_provider":"idp.example.com","previous_sub":"` + sub + `","relink_allowed_until":"`
 			if tc.want != http.StatusOK {
 				if s := storedSub(u.ID); s == nil || *s != sub {
 					t.Fatal("refused unlink changed the stored subject")
 				}
 				want = `false {"reason":"insufficient_role"}`
 			}
-			if got := auditRows(u.ID); got != want {
-				t.Fatalf("audit: got %q, want %q", got, want)
+			if got := auditRows(u.ID); !strings.HasPrefix(got, want) {
+				t.Fatalf("audit: got %q, want prefix %q", got, want)
 			}
 		})
 	}
@@ -183,12 +228,12 @@ func TestUnlinkOidcAgainstPostgres(t *testing.T) {
 		previous := row.OidcTrustUnverifiedEmail
 		t.Cleanup(func() {
 			row.OidcTrustUnverifiedEmail = previous
-			_ = settings.Update(ctx, row)
+			_, _ = settings.EditOidc(ctx, func(_ *store.PermissionsStore, s *models.Settings) error { *s = *row; return nil })
 		})
 		resolving := &UsersHandler{users: users, cfg: &config.Config{}, settings: settings}
 		for _, on := range []bool{false, true} {
 			row.OidcTrustUnverifiedEmail = on
-			if err := settings.Update(ctx, row); err != nil {
+			if _, err := settings.EditOidc(ctx, func(_ *store.PermissionsStore, s *models.Settings) error { *s = *row; return nil }); err != nil {
 				t.Fatal(err)
 			}
 			if got := resolving.oidcTrustUnverifiedEmail(ctx); got != on {

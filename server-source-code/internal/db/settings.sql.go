@@ -12,7 +12,7 @@ import (
 )
 
 const getFirstSettings = `-- name: GetFirstSettings :one
-SELECT id, server_url, server_protocol, server_host, server_port, created_at, updated_at, update_interval, auto_update, default_compliance_mode, compliance_scan_interval, package_cache_refresh_mode, package_cache_refresh_max_age, apt_disable_retries, github_repo_url, ssh_key_path, repository_type, last_update_check, latest_version, update_available, signup_enabled, default_user_role, ignore_ssl_self_signed, logo_dark, logo_light, favicon, logo_dark_data, logo_light_data, favicon_data, logo_dark_content_type, logo_light_content_type, favicon_content_type, metrics_enabled, metrics_anonymous_id, metrics_last_sent, show_github_version_on_login, ai_enabled, ai_provider, ai_model, ai_api_key, alerts_enabled, discord_oauth_enabled, discord_client_id, discord_client_secret, discord_redirect_uri, discord_button_text, oidc_enabled, oidc_issuer_url, oidc_client_id, oidc_client_secret, oidc_redirect_uri, oidc_scopes, oidc_auto_create_users, oidc_default_role, oidc_disable_local_auth, oidc_button_text, oidc_sync_roles, oidc_admin_group, oidc_superadmin_group, oidc_host_manager_group, oidc_readonly_group, oidc_user_group, oidc_enforce_https, oidc_trust_unverified_email, oidc_local_auth_fallback, max_login_attempts, lockout_duration_minutes, session_inactivity_timeout_minutes, patch_run_stall_timeout_minutes, agent_reports_retention_days, tfa_max_remember_sessions, password_min_length, password_require_uppercase, password_require_lowercase, password_require_number, password_require_special, enable_hsts, json_body_limit, agent_update_body_limit, compliance_body_limit, agent_ping_body_limit, db_transaction_long_timeout, cors_origin, enable_logging, log_level, timezone, jwt_expires_in, max_tfa_attempts, tfa_lockout_duration_minutes, tfa_remember_me_expires_in, trust_proxy, rate_limit_window_ms, rate_limit_max, auth_rate_limit_window_ms, auth_rate_limit_max, agent_rate_limit_window_ms, agent_rate_limit_max, password_rate_limit_window_ms, password_rate_limit_max, auth_browser_session_cookies FROM settings LIMIT 1
+SELECT id, server_url, server_protocol, server_host, server_port, created_at, updated_at, update_interval, auto_update, default_compliance_mode, compliance_scan_interval, package_cache_refresh_mode, package_cache_refresh_max_age, apt_disable_retries, calendar_feeds_enabled, calendar_feed_max_detail, github_repo_url, ssh_key_path, repository_type, last_update_check, latest_version, update_available, signup_enabled, default_user_role, ignore_ssl_self_signed, logo_dark, logo_light, favicon, logo_dark_data, logo_light_data, favicon_data, logo_dark_content_type, logo_light_content_type, favicon_content_type, metrics_enabled, metrics_anonymous_id, metrics_last_sent, show_github_version_on_login, ai_enabled, ai_provider, ai_model, ai_api_key, alerts_enabled, discord_oauth_enabled, discord_client_id, discord_client_secret, discord_redirect_uri, discord_button_text, oidc_enabled, oidc_issuer_url, oidc_client_id, oidc_client_secret, oidc_redirect_uri, oidc_scopes, oidc_auto_create_users, oidc_default_role, oidc_disable_local_auth, oidc_button_text, oidc_sync_roles, oidc_admin_group, oidc_superadmin_group, oidc_host_manager_group, oidc_readonly_group, oidc_user_group, oidc_enforce_https, oidc_trust_unverified_email, oidc_local_auth_fallback, portal_signin_enabled, max_login_attempts, lockout_duration_minutes, session_inactivity_timeout_minutes, patch_run_stall_timeout_minutes, agent_reports_retention_days, tfa_max_remember_sessions, password_min_length, password_require_uppercase, password_require_lowercase, password_require_number, password_require_special, enable_hsts, reboots_enabled, json_body_limit, agent_update_body_limit, compliance_body_limit, agent_ping_body_limit, db_transaction_long_timeout, cors_origin, enable_logging, log_level, timezone, jwt_expires_in, max_tfa_attempts, tfa_lockout_duration_minutes, tfa_remember_me_expires_in, trust_proxy, rate_limit_window_ms, rate_limit_max, auth_rate_limit_window_ms, auth_rate_limit_max, agent_rate_limit_window_ms, agent_rate_limit_max, password_rate_limit_window_ms, password_rate_limit_max, auth_browser_session_cookies FROM settings LIMIT 1
 `
 
 func (q *Queries) GetFirstSettings(ctx context.Context) (Setting, error) {
@@ -33,6 +33,8 @@ func (q *Queries) GetFirstSettings(ctx context.Context) (Setting, error) {
 		&i.PackageCacheRefreshMode,
 		&i.PackageCacheRefreshMaxAge,
 		&i.AptDisableRetries,
+		&i.CalendarFeedsEnabled,
+		&i.CalendarFeedMaxDetail,
 		&i.GithubRepoUrl,
 		&i.SshKeyPath,
 		&i.RepositoryType,
@@ -84,6 +86,7 @@ func (q *Queries) GetFirstSettings(ctx context.Context) (Setting, error) {
 		&i.OidcEnforceHttps,
 		&i.OidcTrustUnverifiedEmail,
 		&i.OidcLocalAuthFallback,
+		&i.PortalSigninEnabled,
 		&i.MaxLoginAttempts,
 		&i.LockoutDurationMinutes,
 		&i.SessionInactivityTimeoutMinutes,
@@ -96,6 +99,7 @@ func (q *Queries) GetFirstSettings(ctx context.Context) (Setting, error) {
 		&i.PasswordRequireNumber,
 		&i.PasswordRequireSpecial,
 		&i.EnableHsts,
+		&i.RebootsEnabled,
 		&i.JsonBodyLimit,
 		&i.AgentUpdateBodyLimit,
 		&i.ComplianceBodyLimit,
@@ -121,6 +125,287 @@ func (q *Queries) GetFirstSettings(ctx context.Context) (Setting, error) {
 		&i.AuthBrowserSessionCookies,
 	)
 	return i, err
+}
+
+const getFirstSettingsForUpdate = `-- name: GetFirstSettingsForUpdate :one
+SELECT id, server_url, server_protocol, server_host, server_port, created_at, updated_at, update_interval, auto_update, default_compliance_mode, compliance_scan_interval, package_cache_refresh_mode, package_cache_refresh_max_age, apt_disable_retries, calendar_feeds_enabled, calendar_feed_max_detail, github_repo_url, ssh_key_path, repository_type, last_update_check, latest_version, update_available, signup_enabled, default_user_role, ignore_ssl_self_signed, logo_dark, logo_light, favicon, logo_dark_data, logo_light_data, favicon_data, logo_dark_content_type, logo_light_content_type, favicon_content_type, metrics_enabled, metrics_anonymous_id, metrics_last_sent, show_github_version_on_login, ai_enabled, ai_provider, ai_model, ai_api_key, alerts_enabled, discord_oauth_enabled, discord_client_id, discord_client_secret, discord_redirect_uri, discord_button_text, oidc_enabled, oidc_issuer_url, oidc_client_id, oidc_client_secret, oidc_redirect_uri, oidc_scopes, oidc_auto_create_users, oidc_default_role, oidc_disable_local_auth, oidc_button_text, oidc_sync_roles, oidc_admin_group, oidc_superadmin_group, oidc_host_manager_group, oidc_readonly_group, oidc_user_group, oidc_enforce_https, oidc_trust_unverified_email, oidc_local_auth_fallback, portal_signin_enabled, max_login_attempts, lockout_duration_minutes, session_inactivity_timeout_minutes, patch_run_stall_timeout_minutes, agent_reports_retention_days, tfa_max_remember_sessions, password_min_length, password_require_uppercase, password_require_lowercase, password_require_number, password_require_special, enable_hsts, reboots_enabled, json_body_limit, agent_update_body_limit, compliance_body_limit, agent_ping_body_limit, db_transaction_long_timeout, cors_origin, enable_logging, log_level, timezone, jwt_expires_in, max_tfa_attempts, tfa_lockout_duration_minutes, tfa_remember_me_expires_in, trust_proxy, rate_limit_window_ms, rate_limit_max, auth_rate_limit_window_ms, auth_rate_limit_max, agent_rate_limit_window_ms, agent_rate_limit_max, password_rate_limit_window_ms, password_rate_limit_max, auth_browser_session_cookies FROM settings LIMIT 1 FOR UPDATE
+`
+
+func (q *Queries) GetFirstSettingsForUpdate(ctx context.Context) (Setting, error) {
+	row := q.db.QueryRow(ctx, getFirstSettingsForUpdate)
+	var i Setting
+	err := row.Scan(
+		&i.ID,
+		&i.ServerUrl,
+		&i.ServerProtocol,
+		&i.ServerHost,
+		&i.ServerPort,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.UpdateInterval,
+		&i.AutoUpdate,
+		&i.DefaultComplianceMode,
+		&i.ComplianceScanInterval,
+		&i.PackageCacheRefreshMode,
+		&i.PackageCacheRefreshMaxAge,
+		&i.AptDisableRetries,
+		&i.CalendarFeedsEnabled,
+		&i.CalendarFeedMaxDetail,
+		&i.GithubRepoUrl,
+		&i.SshKeyPath,
+		&i.RepositoryType,
+		&i.LastUpdateCheck,
+		&i.LatestVersion,
+		&i.UpdateAvailable,
+		&i.SignupEnabled,
+		&i.DefaultUserRole,
+		&i.IgnoreSslSelfSigned,
+		&i.LogoDark,
+		&i.LogoLight,
+		&i.Favicon,
+		&i.LogoDarkData,
+		&i.LogoLightData,
+		&i.FaviconData,
+		&i.LogoDarkContentType,
+		&i.LogoLightContentType,
+		&i.FaviconContentType,
+		&i.MetricsEnabled,
+		&i.MetricsAnonymousID,
+		&i.MetricsLastSent,
+		&i.ShowGithubVersionOnLogin,
+		&i.AiEnabled,
+		&i.AiProvider,
+		&i.AiModel,
+		&i.AiApiKey,
+		&i.AlertsEnabled,
+		&i.DiscordOauthEnabled,
+		&i.DiscordClientID,
+		&i.DiscordClientSecret,
+		&i.DiscordRedirectUri,
+		&i.DiscordButtonText,
+		&i.OidcEnabled,
+		&i.OidcIssuerUrl,
+		&i.OidcClientID,
+		&i.OidcClientSecret,
+		&i.OidcRedirectUri,
+		&i.OidcScopes,
+		&i.OidcAutoCreateUsers,
+		&i.OidcDefaultRole,
+		&i.OidcDisableLocalAuth,
+		&i.OidcButtonText,
+		&i.OidcSyncRoles,
+		&i.OidcAdminGroup,
+		&i.OidcSuperadminGroup,
+		&i.OidcHostManagerGroup,
+		&i.OidcReadonlyGroup,
+		&i.OidcUserGroup,
+		&i.OidcEnforceHttps,
+		&i.OidcTrustUnverifiedEmail,
+		&i.OidcLocalAuthFallback,
+		&i.PortalSigninEnabled,
+		&i.MaxLoginAttempts,
+		&i.LockoutDurationMinutes,
+		&i.SessionInactivityTimeoutMinutes,
+		&i.PatchRunStallTimeoutMinutes,
+		&i.AgentReportsRetentionDays,
+		&i.TfaMaxRememberSessions,
+		&i.PasswordMinLength,
+		&i.PasswordRequireUppercase,
+		&i.PasswordRequireLowercase,
+		&i.PasswordRequireNumber,
+		&i.PasswordRequireSpecial,
+		&i.EnableHsts,
+		&i.RebootsEnabled,
+		&i.JsonBodyLimit,
+		&i.AgentUpdateBodyLimit,
+		&i.ComplianceBodyLimit,
+		&i.AgentPingBodyLimit,
+		&i.DbTransactionLongTimeout,
+		&i.CorsOrigin,
+		&i.EnableLogging,
+		&i.LogLevel,
+		&i.Timezone,
+		&i.JwtExpiresIn,
+		&i.MaxTfaAttempts,
+		&i.TfaLockoutDurationMinutes,
+		&i.TfaRememberMeExpiresIn,
+		&i.TrustProxy,
+		&i.RateLimitWindowMs,
+		&i.RateLimitMax,
+		&i.AuthRateLimitWindowMs,
+		&i.AuthRateLimitMax,
+		&i.AgentRateLimitWindowMs,
+		&i.AgentRateLimitMax,
+		&i.PasswordRateLimitWindowMs,
+		&i.PasswordRateLimitMax,
+		&i.AuthBrowserSessionCookies,
+	)
+	return i, err
+}
+
+const recordSettingsMetricsSent = `-- name: RecordSettingsMetricsSent :exec
+UPDATE settings SET updated_at = NOW(), metrics_last_sent = $1
+WHERE id = $2
+`
+
+type RecordSettingsMetricsSentParams struct {
+	MetricsLastSent pgtype.Timestamp `json:"metrics_last_sent"`
+	ID              string           `json:"id"`
+}
+
+func (q *Queries) RecordSettingsMetricsSent(ctx context.Context, arg RecordSettingsMetricsSentParams) error {
+	_, err := q.db.Exec(ctx, recordSettingsMetricsSent, arg.MetricsLastSent, arg.ID)
+	return err
+}
+
+const recordSettingsVersionCheck = `-- name: RecordSettingsVersionCheck :exec
+UPDATE settings SET
+    updated_at = NOW(),
+    last_update_check = $1,
+    latest_version = COALESCE($2, latest_version),
+    update_available = COALESCE($3, update_available)
+WHERE id = $4
+`
+
+type RecordSettingsVersionCheckParams struct {
+	LastUpdateCheck pgtype.Timestamp `json:"last_update_check"`
+	LatestVersion   *string          `json:"latest_version"`
+	UpdateAvailable *bool            `json:"update_available"`
+	ID              string           `json:"id"`
+}
+
+func (q *Queries) RecordSettingsVersionCheck(ctx context.Context, arg RecordSettingsVersionCheckParams) error {
+	_, err := q.db.Exec(ctx, recordSettingsVersionCheck,
+		arg.LastUpdateCheck,
+		arg.LatestVersion,
+		arg.UpdateAvailable,
+		arg.ID,
+	)
+	return err
+}
+
+const setPortalSigninEnabled = `-- name: SetPortalSigninEnabled :execrows
+UPDATE settings SET portal_signin_enabled = $1, updated_at = NOW()
+WHERE id = $2
+`
+
+type SetPortalSigninEnabledParams struct {
+	Enabled bool   `json:"enabled"`
+	ID      string `json:"id"`
+}
+
+func (q *Queries) SetPortalSigninEnabled(ctx context.Context, arg SetPortalSigninEnabledParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setPortalSigninEnabled, arg.Enabled, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const updateDiscordSettings = `-- name: UpdateDiscordSettings :exec
+UPDATE settings SET
+    updated_at = NOW(),
+    discord_oauth_enabled = $1,
+    discord_client_id = $2,
+    discord_client_secret = $3,
+    discord_redirect_uri = $4,
+    discord_button_text = $5
+WHERE id = $6
+`
+
+type UpdateDiscordSettingsParams struct {
+	DiscordOauthEnabled bool    `json:"discord_oauth_enabled"`
+	DiscordClientID     *string `json:"discord_client_id"`
+	DiscordClientSecret *string `json:"discord_client_secret"`
+	DiscordRedirectUri  *string `json:"discord_redirect_uri"`
+	DiscordButtonText   *string `json:"discord_button_text"`
+	ID                  string  `json:"id"`
+}
+
+func (q *Queries) UpdateDiscordSettings(ctx context.Context, arg UpdateDiscordSettingsParams) error {
+	_, err := q.db.Exec(ctx, updateDiscordSettings,
+		arg.DiscordOauthEnabled,
+		arg.DiscordClientID,
+		arg.DiscordClientSecret,
+		arg.DiscordRedirectUri,
+		arg.DiscordButtonText,
+		arg.ID,
+	)
+	return err
+}
+
+const updateOidcSettings = `-- name: UpdateOidcSettings :exec
+UPDATE settings SET
+    updated_at = NOW(),
+    oidc_enabled = $1,
+    oidc_issuer_url = $2,
+    oidc_client_id = $3,
+    oidc_client_secret = $4,
+    oidc_redirect_uri = $5,
+    oidc_scopes = $6,
+    oidc_auto_create_users = $7,
+    oidc_default_role = $8,
+    oidc_disable_local_auth = $9,
+    oidc_button_text = $10,
+    oidc_sync_roles = $11,
+    oidc_admin_group = $12,
+    oidc_superadmin_group = $13,
+    oidc_host_manager_group = $14,
+    oidc_readonly_group = $15,
+    oidc_user_group = $16,
+    oidc_enforce_https = $17,
+    oidc_trust_unverified_email = $18,
+    oidc_local_auth_fallback = $19
+WHERE id = $20
+`
+
+type UpdateOidcSettingsParams struct {
+	OidcEnabled              bool    `json:"oidc_enabled"`
+	OidcIssuerUrl            *string `json:"oidc_issuer_url"`
+	OidcClientID             *string `json:"oidc_client_id"`
+	OidcClientSecret         *string `json:"oidc_client_secret"`
+	OidcRedirectUri          *string `json:"oidc_redirect_uri"`
+	OidcScopes               *string `json:"oidc_scopes"`
+	OidcAutoCreateUsers      bool    `json:"oidc_auto_create_users"`
+	OidcDefaultRole          *string `json:"oidc_default_role"`
+	OidcDisableLocalAuth     bool    `json:"oidc_disable_local_auth"`
+	OidcButtonText           *string `json:"oidc_button_text"`
+	OidcSyncRoles            bool    `json:"oidc_sync_roles"`
+	OidcAdminGroup           *string `json:"oidc_admin_group"`
+	OidcSuperadminGroup      *string `json:"oidc_superadmin_group"`
+	OidcHostManagerGroup     *string `json:"oidc_host_manager_group"`
+	OidcReadonlyGroup        *string `json:"oidc_readonly_group"`
+	OidcUserGroup            *string `json:"oidc_user_group"`
+	OidcEnforceHttps         bool    `json:"oidc_enforce_https"`
+	OidcTrustUnverifiedEmail bool    `json:"oidc_trust_unverified_email"`
+	OidcLocalAuthFallback    bool    `json:"oidc_local_auth_fallback"`
+	ID                       string  `json:"id"`
+}
+
+func (q *Queries) UpdateOidcSettings(ctx context.Context, arg UpdateOidcSettingsParams) error {
+	_, err := q.db.Exec(ctx, updateOidcSettings,
+		arg.OidcEnabled,
+		arg.OidcIssuerUrl,
+		arg.OidcClientID,
+		arg.OidcClientSecret,
+		arg.OidcRedirectUri,
+		arg.OidcScopes,
+		arg.OidcAutoCreateUsers,
+		arg.OidcDefaultRole,
+		arg.OidcDisableLocalAuth,
+		arg.OidcButtonText,
+		arg.OidcSyncRoles,
+		arg.OidcAdminGroup,
+		arg.OidcSuperadminGroup,
+		arg.OidcHostManagerGroup,
+		arg.OidcReadonlyGroup,
+		arg.OidcUserGroup,
+		arg.OidcEnforceHttps,
+		arg.OidcTrustUnverifiedEmail,
+		arg.OidcLocalAuthFallback,
+		arg.ID,
+	)
+	return err
 }
 
 const updateSettings = `-- name: UpdateSettings :exec
@@ -154,41 +439,19 @@ UPDATE settings SET
     ai_model = $26,
     ai_api_key = $27,
     alerts_enabled = $28,
-    discord_oauth_enabled = $29,
-    discord_client_id = $30,
-    discord_client_secret = $31,
-    discord_redirect_uri = $32,
-    discord_button_text = $33,
-    oidc_enabled = $34,
-    oidc_issuer_url = $35,
-    oidc_client_id = $36,
-    oidc_client_secret = $37,
-    oidc_redirect_uri = $38,
-    oidc_scopes = $39,
-    oidc_auto_create_users = $40,
-    oidc_default_role = $41,
-    oidc_disable_local_auth = $42,
-    oidc_button_text = $43,
-    oidc_sync_roles = $44,
-    oidc_admin_group = $45,
-    oidc_superadmin_group = $46,
-    oidc_host_manager_group = $47,
-    oidc_readonly_group = $48,
-    oidc_user_group = $49,
-    oidc_enforce_https = $50,
-    logo_dark_data = $51,
-    logo_light_data = $52,
-    favicon_data = $53,
-    logo_dark_content_type = $54,
-    logo_light_content_type = $55,
-    favicon_content_type = $56,
-    compliance_scan_interval = $57,
-    package_cache_refresh_mode = $58,
-    package_cache_refresh_max_age = $59,
-    oidc_trust_unverified_email = $60,
-    oidc_local_auth_fallback = $61,
-    apt_disable_retries = $62
-WHERE id = $63
+    logo_dark_data = $29,
+    logo_light_data = $30,
+    favicon_data = $31,
+    logo_dark_content_type = $32,
+    logo_light_content_type = $33,
+    favicon_content_type = $34,
+    compliance_scan_interval = $35,
+    package_cache_refresh_mode = $36,
+    package_cache_refresh_max_age = $37,
+    apt_disable_retries = $38,
+    calendar_feeds_enabled = $39,
+    calendar_feed_max_detail = $40
+WHERE id = $41
 `
 
 type UpdateSettingsParams struct {
@@ -220,28 +483,6 @@ type UpdateSettingsParams struct {
 	AiModel                   *string          `json:"ai_model"`
 	AiApiKey                  *string          `json:"ai_api_key"`
 	AlertsEnabled             bool             `json:"alerts_enabled"`
-	DiscordOauthEnabled       bool             `json:"discord_oauth_enabled"`
-	DiscordClientID           *string          `json:"discord_client_id"`
-	DiscordClientSecret       *string          `json:"discord_client_secret"`
-	DiscordRedirectUri        *string          `json:"discord_redirect_uri"`
-	DiscordButtonText         *string          `json:"discord_button_text"`
-	OidcEnabled               bool             `json:"oidc_enabled"`
-	OidcIssuerUrl             *string          `json:"oidc_issuer_url"`
-	OidcClientID              *string          `json:"oidc_client_id"`
-	OidcClientSecret          *string          `json:"oidc_client_secret"`
-	OidcRedirectUri           *string          `json:"oidc_redirect_uri"`
-	OidcScopes                *string          `json:"oidc_scopes"`
-	OidcAutoCreateUsers       bool             `json:"oidc_auto_create_users"`
-	OidcDefaultRole           *string          `json:"oidc_default_role"`
-	OidcDisableLocalAuth      bool             `json:"oidc_disable_local_auth"`
-	OidcButtonText            *string          `json:"oidc_button_text"`
-	OidcSyncRoles             bool             `json:"oidc_sync_roles"`
-	OidcAdminGroup            *string          `json:"oidc_admin_group"`
-	OidcSuperadminGroup       *string          `json:"oidc_superadmin_group"`
-	OidcHostManagerGroup      *string          `json:"oidc_host_manager_group"`
-	OidcReadonlyGroup         *string          `json:"oidc_readonly_group"`
-	OidcUserGroup             *string          `json:"oidc_user_group"`
-	OidcEnforceHttps          bool             `json:"oidc_enforce_https"`
 	LogoDarkData              []byte           `json:"logo_dark_data"`
 	LogoLightData             []byte           `json:"logo_light_data"`
 	FaviconData               []byte           `json:"favicon_data"`
@@ -251,9 +492,9 @@ type UpdateSettingsParams struct {
 	ComplianceScanInterval    int32            `json:"compliance_scan_interval"`
 	PackageCacheRefreshMode   string           `json:"package_cache_refresh_mode"`
 	PackageCacheRefreshMaxAge int32            `json:"package_cache_refresh_max_age"`
-	OidcTrustUnverifiedEmail  bool             `json:"oidc_trust_unverified_email"`
-	OidcLocalAuthFallback     bool             `json:"oidc_local_auth_fallback"`
 	AptDisableRetries         bool             `json:"apt_disable_retries"`
+	CalendarFeedsEnabled      bool             `json:"calendar_feeds_enabled"`
+	CalendarFeedMaxDetail     string           `json:"calendar_feed_max_detail"`
 	ID                        string           `json:"id"`
 }
 
@@ -287,28 +528,6 @@ func (q *Queries) UpdateSettings(ctx context.Context, arg UpdateSettingsParams) 
 		arg.AiModel,
 		arg.AiApiKey,
 		arg.AlertsEnabled,
-		arg.DiscordOauthEnabled,
-		arg.DiscordClientID,
-		arg.DiscordClientSecret,
-		arg.DiscordRedirectUri,
-		arg.DiscordButtonText,
-		arg.OidcEnabled,
-		arg.OidcIssuerUrl,
-		arg.OidcClientID,
-		arg.OidcClientSecret,
-		arg.OidcRedirectUri,
-		arg.OidcScopes,
-		arg.OidcAutoCreateUsers,
-		arg.OidcDefaultRole,
-		arg.OidcDisableLocalAuth,
-		arg.OidcButtonText,
-		arg.OidcSyncRoles,
-		arg.OidcAdminGroup,
-		arg.OidcSuperadminGroup,
-		arg.OidcHostManagerGroup,
-		arg.OidcReadonlyGroup,
-		arg.OidcUserGroup,
-		arg.OidcEnforceHttps,
 		arg.LogoDarkData,
 		arg.LogoLightData,
 		arg.FaviconData,
@@ -318,9 +537,9 @@ func (q *Queries) UpdateSettings(ctx context.Context, arg UpdateSettingsParams) 
 		arg.ComplianceScanInterval,
 		arg.PackageCacheRefreshMode,
 		arg.PackageCacheRefreshMaxAge,
-		arg.OidcTrustUnverifiedEmail,
-		arg.OidcLocalAuthFallback,
 		arg.AptDisableRetries,
+		arg.CalendarFeedsEnabled,
+		arg.CalendarFeedMaxDetail,
 		arg.ID,
 	)
 	return err
@@ -350,22 +569,22 @@ UPDATE settings SET
     max_tfa_attempts = COALESCE($19, max_tfa_attempts),
     tfa_lockout_duration_minutes = COALESCE($20, tfa_lockout_duration_minutes),
     tfa_remember_me_expires_in = COALESCE($21, tfa_remember_me_expires_in),
-    default_user_role = COALESCE($22, default_user_role),
-    trust_proxy = COALESCE($23, trust_proxy),
-    rate_limit_window_ms = COALESCE($24, rate_limit_window_ms),
-    rate_limit_max = COALESCE($25, rate_limit_max),
-    auth_rate_limit_window_ms = COALESCE($26, auth_rate_limit_window_ms),
-    auth_rate_limit_max = COALESCE($27, auth_rate_limit_max),
-    agent_rate_limit_window_ms = COALESCE($28, agent_rate_limit_window_ms),
-    agent_rate_limit_max = COALESCE($29, agent_rate_limit_max),
-    password_rate_limit_window_ms = COALESCE($30, password_rate_limit_window_ms),
-    password_rate_limit_max = COALESCE($31, password_rate_limit_max),
-    auth_browser_session_cookies = COALESCE($32, auth_browser_session_cookies),
-    patch_run_stall_timeout_minutes = COALESCE($33, patch_run_stall_timeout_minutes),
-    agent_reports_retention_days = COALESCE($34, agent_reports_retention_days),
-    compliance_body_limit = COALESCE($35, compliance_body_limit),
-    agent_ping_body_limit = COALESCE($36, agent_ping_body_limit)
-WHERE id = $37
+    trust_proxy = COALESCE($22, trust_proxy),
+    rate_limit_window_ms = COALESCE($23, rate_limit_window_ms),
+    rate_limit_max = COALESCE($24, rate_limit_max),
+    auth_rate_limit_window_ms = COALESCE($25, auth_rate_limit_window_ms),
+    auth_rate_limit_max = COALESCE($26, auth_rate_limit_max),
+    agent_rate_limit_window_ms = COALESCE($27, agent_rate_limit_window_ms),
+    agent_rate_limit_max = COALESCE($28, agent_rate_limit_max),
+    password_rate_limit_window_ms = COALESCE($29, password_rate_limit_window_ms),
+    password_rate_limit_max = COALESCE($30, password_rate_limit_max),
+    auth_browser_session_cookies = COALESCE($31, auth_browser_session_cookies),
+    patch_run_stall_timeout_minutes = COALESCE($32, patch_run_stall_timeout_minutes),
+    agent_reports_retention_days = COALESCE($33, agent_reports_retention_days),
+    compliance_body_limit = COALESCE($34, compliance_body_limit),
+    agent_ping_body_limit = COALESCE($35, agent_ping_body_limit),
+    reboots_enabled = COALESCE($37, reboots_enabled)
+WHERE id = $36
 `
 
 type UpdateSettingsConfigParams struct {
@@ -390,7 +609,6 @@ type UpdateSettingsConfigParams struct {
 	MaxTfaAttempts                  *int32  `json:"max_tfa_attempts"`
 	TfaLockoutDurationMinutes       *int32  `json:"tfa_lockout_duration_minutes"`
 	TfaRememberMeExpiresIn          *string `json:"tfa_remember_me_expires_in"`
-	DefaultUserRole                 string  `json:"default_user_role"`
 	TrustProxy                      *bool   `json:"trust_proxy"`
 	RateLimitWindowMs               *int32  `json:"rate_limit_window_ms"`
 	RateLimitMax                    *int32  `json:"rate_limit_max"`
@@ -406,6 +624,7 @@ type UpdateSettingsConfigParams struct {
 	ComplianceBodyLimit             *string `json:"compliance_body_limit"`
 	AgentPingBodyLimit              *string `json:"agent_ping_body_limit"`
 	ID                              string  `json:"id"`
+	RebootsEnabled                  *bool   `json:"reboots_enabled"`
 }
 
 func (q *Queries) UpdateSettingsConfig(ctx context.Context, arg UpdateSettingsConfigParams) error {
@@ -431,7 +650,6 @@ func (q *Queries) UpdateSettingsConfig(ctx context.Context, arg UpdateSettingsCo
 		arg.MaxTfaAttempts,
 		arg.TfaLockoutDurationMinutes,
 		arg.TfaRememberMeExpiresIn,
-		arg.DefaultUserRole,
 		arg.TrustProxy,
 		arg.RateLimitWindowMs,
 		arg.RateLimitMax,
@@ -447,6 +665,7 @@ func (q *Queries) UpdateSettingsConfig(ctx context.Context, arg UpdateSettingsCo
 		arg.ComplianceBodyLimit,
 		arg.AgentPingBodyLimit,
 		arg.ID,
+		arg.RebootsEnabled,
 	)
 	return err
 }

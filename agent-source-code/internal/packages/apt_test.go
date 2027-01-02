@@ -21,7 +21,7 @@ func TestAPTManager_parseInstalledPackages(t *testing.T) {
 	}{
 		{
 			name: "valid single package",
-			input: `vim 2:8.2.3995-1ubuntu2.17 Vi IMproved - enhanced vi editor
+			input: `ii  vim 2:8.2.3995-1ubuntu2.17 Vi IMproved - enhanced vi editor
 `,
 			expected: map[string]models.Package{
 				"vim": {
@@ -33,9 +33,9 @@ func TestAPTManager_parseInstalledPackages(t *testing.T) {
 		},
 		{
 			name: "multiple packages",
-			input: `vim 2:8.2.3995-1ubuntu2.17 Vi IMproved
-libc6 2.35-0ubuntu3.8 GNU C Library
-bash 5.1-6ubuntu1.1 GNU Bourne Again SHell
+			input: `ii  vim 2:8.2.3995-1ubuntu2.17 Vi IMproved
+ii  libc6 2.35-0ubuntu3.8 GNU C Library
+ii  bash 5.1-6ubuntu1.1 GNU Bourne Again SHell
 `,
 			expected: map[string]models.Package{
 				"vim": {
@@ -59,6 +59,28 @@ bash 5.1-6ubuntu1.1 GNU Bourne Again SHell
 			name:     "empty input",
 			input:    "",
 			expected: map[string]models.Package{},
+		},
+		{
+			name: "removed packages with config files left are skipped",
+			input: `ii  bash 5.2.15-2+b13 GNU Bourne Again SHell
+ Bash is an sh-compatible command language interpreter that executes
+rc  logrotate 3.21.0-1 Log rotation utility
+ The logrotate utility is designed to simplify the administration of
+un  less  
+iU  postgresql-common 248 PostgreSQL database-cluster manager
+`,
+			expected: map[string]models.Package{
+				"bash": {
+					Name:           "bash",
+					CurrentVersion: "5.2.15-2+b13",
+					Description:    "GNU Bourne Again SHell\nBash is an sh-compatible command language interpreter that executes",
+				},
+				"postgresql-common": {
+					Name:           "postgresql-common",
+					CurrentVersion: "248",
+					Description:    "PostgreSQL database-cluster manager",
+				},
+			},
 		},
 	}
 

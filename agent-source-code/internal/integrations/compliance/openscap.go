@@ -11,12 +11,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
 
 	"patchmon-agent/internal/logutil"
 	"patchmon-agent/internal/packages"
+	"patchmon-agent/internal/privileged"
 	"patchmon-agent/pkg/models"
 
 	"github.com/sirupsen/logrus"
@@ -39,6 +41,19 @@ var profileMappings = map[string]map[string]string{
 	"level1_server": {
 		"ubuntu":    "xccdf_org.ssgproject.content_profile_cis_level1_server",
 		"debian":    "xccdf_org.ssgproject.content_profile_cis_level1_server",
+		"rhel":      "xccdf_org.ssgproject.content_profile_cis_server_l1",
+		"centos":    "xccdf_org.ssgproject.content_profile_cis_server_l1",
+		"rocky":     "xccdf_org.ssgproject.content_profile_cis_server_l1",
+		"alma":      "xccdf_org.ssgproject.content_profile_cis_server_l1",
+		"almalinux": "xccdf_org.ssgproject.content_profile_cis_server_l1",
+		"ol":        "xccdf_org.ssgproject.content_profile_cis_server_l1",
+		"fedora":    "xccdf_org.ssgproject.content_profile_cis_server_l1",
+		"sles":      "xccdf_org.ssgproject.content_profile_cis_server_l1",
+		"opensuse":  "xccdf_org.ssgproject.content_profile_cis_server_l1",
+	},
+	"level2_server": {
+		"ubuntu":    "xccdf_org.ssgproject.content_profile_cis_level2_server",
+		"debian":    "xccdf_org.ssgproject.content_profile_cis_level2_server",
 		"rhel":      "xccdf_org.ssgproject.content_profile_cis",
 		"centos":    "xccdf_org.ssgproject.content_profile_cis",
 		"rocky":     "xccdf_org.ssgproject.content_profile_cis",
@@ -48,16 +63,6 @@ var profileMappings = map[string]map[string]string{
 		"fedora":    "xccdf_org.ssgproject.content_profile_cis",
 		"sles":      "xccdf_org.ssgproject.content_profile_cis",
 		"opensuse":  "xccdf_org.ssgproject.content_profile_cis",
-	},
-	"level2_server": {
-		"ubuntu":    "xccdf_org.ssgproject.content_profile_cis_level2_server",
-		"debian":    "xccdf_org.ssgproject.content_profile_cis_level2_server",
-		"rhel":      "xccdf_org.ssgproject.content_profile_cis_server_l1",
-		"centos":    "xccdf_org.ssgproject.content_profile_cis_server_l1",
-		"rocky":     "xccdf_org.ssgproject.content_profile_cis_server_l1",
-		"alma":      "xccdf_org.ssgproject.content_profile_cis_server_l1",
-		"almalinux": "xccdf_org.ssgproject.content_profile_cis_server_l1",
-		"ol":        "xccdf_org.ssgproject.content_profile_cis_server_l1",
 	},
 }
 
@@ -76,6 +81,9 @@ type OpenSCAPScanner struct {
 func NewOpenSCAPScanner(logger *logrus.Logger) *OpenSCAPScanner {
 	s := &OpenSCAPScanner{
 		logger: logger,
+	}
+	if runtime.GOOS == "windows" {
+		return s
 	}
 	s.osInfo = s.detectOS()
 	s.checkAvailability()
@@ -300,6 +308,45 @@ func (s *OpenSCAPScanner) GetScannerDetails() *models.ComplianceScannerDetails {
 func (s *OpenSCAPScanner) EnsureInstalled() error {
 	s.logger.Info("Ensuring OpenSCAP is installed with latest SCAP content...")
 
+	var scannerErr error
+	if ops := privilegedOps(); ops != nil {
+		switch s.osInfo.Family {
+		case "debian", "rhel", "suse":
+		default:
+			return s.unsupportedPlatformError()
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
+		scannerErr = ops.Install(ctx, "openscap")
+		cancel()
+	} else {
+		if err := checkLocal(&privileged.Request{Op: privileged.OpComplianceInstall}); err != nil {
+			return err
+		}
+		scannerErr = s.InstallPackages()
+		if errors.Is(scannerErr, errUnsupportedPlatform) {
+			return s.unsupportedPlatformError()
+		}
+	}
+
+	return s.finishInstall(scannerErr)
+}
+
+var errUnsupportedPlatform = errors.New("unsupported platform")
+
+func (s *OpenSCAPScanner) unsupportedPlatformError() error {
+	// Alpine, Arch and FreeBSD land here. Alpine does package an openscap
+	// apk, but no SSG datastream exists for any of the three, on the distro
+	// or on the PatchMon server, so a scanner would have nothing to scan
+	// against. Say that rather than emit a bare family name.
+	platform := strings.TrimSpace(s.osInfo.Name + " " + s.osInfo.Version)
+	if platform == "" {
+		platform = "this platform (no /etc/os-release)"
+	}
+	return fmt.Errorf("compliance scanning is not supported on %s: no SCAP content is published for it", platform)
+}
+
+// InstallPackages installs or upgrades the OpenSCAP scanner and content packages in this process.
+func (s *OpenSCAPScanner) InstallPackages() error {
 	// Create context with timeout for package operations
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -314,26 +361,18 @@ func (s *OpenSCAPScanner) EnsureInstalled() error {
 		"NEEDRESTART_SUSPEND=1",
 	)
 
-	var scannerErr error
 	switch s.osInfo.Family {
 	case "debian":
-		scannerErr = s.installDebian(ctx, nonInteractiveEnv)
+		return s.installDebian(ctx, nonInteractiveEnv)
 	case "rhel":
-		scannerErr = s.installRHEL(ctx)
+		return s.installRHEL(ctx)
 	case "suse":
-		scannerErr = s.installSUSE(ctx)
-	default:
-		// Alpine, Arch and FreeBSD land here. Alpine does package an openscap
-		// apk, but no SSG datastream exists for any of the three, on the distro
-		// or on the PatchMon server, so a scanner would have nothing to scan
-		// against. Say that rather than emit a bare family name.
-		platform := strings.TrimSpace(s.osInfo.Name + " " + s.osInfo.Version)
-		if platform == "" {
-			platform = "this platform (no /etc/os-release)"
-		}
-		return fmt.Errorf("compliance scanning is not supported on %s: no SCAP content is published for it", platform)
+		return s.installSUSE(ctx)
 	}
+	return errUnsupportedPlatform
+}
 
+func (s *OpenSCAPScanner) finishInstall(scannerErr error) error {
 	if scannerErr != nil {
 		// A failed package transaction is only fatal when it leaves no scanner
 		// behind. Where oscap ended up present anyway, the content steps below
@@ -665,8 +704,7 @@ func (s *OpenSCAPScanner) UpgradeSSGContentFromServer(downloader SSGContentDownl
 		targetVersion = serverVersion
 	}
 
-	currentVersion := s.getInstalledSSGVersion()
-	if currentVersion == targetVersion {
+	if helperSSGVersion() == targetVersion && !forceSSGInstall(downloader) {
 		s.logger.Info("SSG content already at target version, skipping")
 		return nil
 	}
@@ -676,21 +714,14 @@ func (s *OpenSCAPScanner) UpgradeSSGContentFromServer(downloader SSGContentDownl
 		return fmt.Errorf("no matching SSG datastream file available on server for %s %s", s.osInfo.Name, s.osInfo.Version)
 	}
 
-	targetDir := scapContentDir
-	if err := os.MkdirAll(targetDir, 0755); err != nil {
-		return fmt.Errorf("failed to create content directory: %w", err)
-	}
-
-	destPath := filepath.Join(targetDir, filename)
 	s.logger.WithFields(logrus.Fields{"file": filename, "version": serverVersion}).Info("Downloading SSG content from server...")
-
-	if err := downloader.DownloadSSGContent(ctx, filename, destPath); err != nil {
-		return fmt.Errorf("failed to download SSG content: %w", err)
+	if ops := privilegedOps(); ops != nil {
+		err = installSignedSSG(ctx, ssgStageDir, ops.InstallSSG, downloader, filename, serverVersion)
+	} else {
+		err = s.installSignedSSGHere(ctx, downloader, filename, serverVersion)
 	}
-
-	versionFile := filepath.Join(targetDir, ".ssg-version")
-	if err := os.WriteFile(versionFile, []byte(serverVersion+"\n"), 0644); err != nil {
-		return fmt.Errorf("failed to write version marker: %w", err)
+	if err != nil {
+		return err
 	}
 
 	s.checkAvailability()
@@ -698,6 +729,22 @@ func (s *OpenSCAPScanner) UpgradeSSGContentFromServer(downloader SSGContentDownl
 
 	s.logger.WithField("version", serverVersion).Info("SSG content upgraded from server")
 	return nil
+}
+
+// installSignedSSGHere installs signed content for an agent without the helper, with the helper's own checks.
+func (s *OpenSCAPScanner) installSignedSSGHere(ctx context.Context, downloader SSGContentDownloader, filename, version string) error {
+	if err := checkLocal(&privileged.Request{Op: privileged.OpSSGUpdate}); err != nil {
+		return err
+	}
+	stage, err := os.MkdirTemp("", "patchmon-ssg-")
+	if err != nil {
+		return fmt.Errorf("failed to create SSG staging directory: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(stage) }()
+	install := func(_ context.Context, file, version, signature string) error {
+		return InstallStagedSSG(s.logger, stage, file, version, signature, os.Geteuid())
+	}
+	return installSignedSSG(ctx, stage, install, downloader, filename, version)
 }
 
 // pickSSGFile selects the best datastream file for this OS from the available server files.
@@ -764,12 +811,19 @@ func ssgFileCandidates(osName, version string) []string {
 
 // getInstalledSSGVersion reads the version from the marker file
 func (s *OpenSCAPScanner) getInstalledSSGVersion() string {
-	versionFile := filepath.Join(scapContentDir, ".ssg-version")
-	data, err := os.ReadFile(versionFile)
-	if err != nil {
-		return ""
+	for _, dir := range contentDirs() {
+		if data, err := os.ReadFile(filepath.Join(dir, ".ssg-version")); err == nil {
+			return strings.TrimSpace(string(data))
+		}
 	}
-	return strings.TrimSpace(string(data))
+	return ""
+}
+
+func contentDirs() []string {
+	if info, err := os.Stat(helperContentDir); err == nil && info.IsDir() {
+		return []string{helperContentDir, scapContentDir}
+	}
+	return []string{scapContentDir}
 }
 
 // checkAvailability checks if OpenSCAP is installed and has content
@@ -984,8 +1038,17 @@ func (s *OpenSCAPScanner) getContentFile() string {
 
 // findContentFile looks on disk for a datastream belonging to one OS name.
 func (s *OpenSCAPScanner) findContentFile(osName string) string {
+	for _, dir := range contentDirs() {
+		if path := s.findContentFileIn(dir, osName); path != "" {
+			return path
+		}
+	}
+	return ""
+}
+
+func (s *OpenSCAPScanner) findContentFileIn(dir, osName string) string {
 	for _, pattern := range ssgFileCandidates(osName, s.contentVersion()) {
-		path := filepath.Join(scapContentDir, pattern)
+		path := filepath.Join(dir, pattern)
 		if _, err := os.Stat(path); err == nil {
 			return path
 		}
@@ -993,7 +1056,7 @@ func (s *OpenSCAPScanner) findContentFile(osName string) string {
 
 	// Try to find any matching file; when multiple exist, prefer the one that matches OS version
 	for _, name := range contentOSNameVariants(osName) {
-		matches, err := filepath.Glob(filepath.Join(scapContentDir, fmt.Sprintf("ssg-%s*-ds.xml", name)))
+		matches, err := filepath.Glob(filepath.Join(dir, fmt.Sprintf("ssg-%s*-ds.xml", name)))
 		if err == nil && len(matches) > 0 {
 			return s.bestContentMatch(matches, name)
 		}
@@ -1242,6 +1305,12 @@ func (s *OpenSCAPScanner) RunScan(ctx context.Context, profileName string) (*mod
 func (s *OpenSCAPScanner) RunScanWithOptions(ctx context.Context, options *models.ComplianceScanOptions) (*models.ComplianceScan, error) {
 	if !s.available {
 		return nil, fmt.Errorf("OpenSCAP is not available")
+	}
+	if ops := privilegedOps(); ops != nil {
+		return ops.OpenSCAPScan(ctx, options)
+	}
+	if err := checkLocal(scanRequest(options)); err != nil {
+		return nil, err
 	}
 
 	startTime := time.Now()

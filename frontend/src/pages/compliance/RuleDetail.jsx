@@ -18,7 +18,21 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
+import CountUp from "../../components/glass/CountUp";
+import LoadError from "../../components/LoadError";
+import PageHeader, {
+	HeaderIconButton,
+} from "../../components/layout/PageHeader";
+import StatPill, { statPillGridClass } from "../../components/ui/StatPill";
+import TableShell from "../../components/ui/TableShell";
 import { complianceAPI } from "../../utils/complianceApi";
+import {
+	MSCP_WARN_FINDING,
+	profileTypeBadgeClass,
+	profileTypeLabel,
+	reportOnlyNote,
+} from "../../utils/complianceProfiles";
+import { failedToLoad } from "../../utils/loadErrors";
 
 const SEVERITY_COLORS = {
 	critical:
@@ -119,11 +133,13 @@ function get_what_fix_does(remediation, title) {
 export default function RuleDetail() {
 	const { id: ruleId } = useParams();
 	const [remediation_copied, set_remediation_copied] = useState(false);
-	const { data, isLoading, isError, error, refetch } = useQuery({
+	const query = useQuery({
 		queryKey: ["compliance-rule-detail", ruleId],
 		queryFn: () => complianceAPI.getRuleDetail(ruleId),
 		enabled: !!ruleId,
 	});
+
+	const { data, isLoading, error, refetch, isFetching } = query;
 
 	if (isLoading) {
 		return (
@@ -133,13 +149,15 @@ export default function RuleDetail() {
 		);
 	}
 
-	if (isError || !data?.rule) {
+	if (failedToLoad(query) && error.response?.status !== 404) {
+		return <LoadError query={query} what="the rule" />;
+	}
+
+	if (!data?.rule) {
 		return (
 			<div className="card p-8 text-center">
 				<ShieldAlert className="h-12 w-12 text-amber-500 mx-auto mb-3" />
-				<p className="text-secondary-600 dark:text-white">
-					{error?.message || "Rule not found"}
-				</p>
+				<p className="text-secondary-600 dark:text-white">Rule not found</p>
 				<Link
 					to="/compliance"
 					className="inline-flex items-center gap-2 mt-4 text-primary-600 dark:text-primary-400 hover:underline"
@@ -181,19 +199,29 @@ export default function RuleDetail() {
 
 	return (
 		<div className="space-y-6">
-			{/* Back link */}
-			<Link
-				to="/compliance"
-				className="inline-flex items-center gap-2 text-sm text-secondary-600 dark:text-white hover:text-primary-600 dark:hover:text-primary-400"
-			>
-				<ArrowLeft className="h-4 w-4" />
-				Back to Compliance
-			</Link>
+			<PageHeader
+				title={rule.title}
+				actions={
+					<HeaderIconButton
+						icon={RefreshCw}
+						label="Refresh rule data"
+						onClick={() => refetch()}
+						disabled={isFetching}
+						spinning={isFetching}
+					/>
+				}
+			/>
 
-			{/* Header */}
-			<div className="flex flex-wrap items-start justify-between gap-4">
-				<div>
-					<h1 className="text-xl font-semibold text-secondary-900 dark:text-white">
+			<div className="flex items-start gap-3 min-w-0">
+				<Link
+					to="/compliance"
+					className="text-secondary-500 hover:text-secondary-700 dark:text-white dark:hover:text-secondary-200 mt-0.5 flex-shrink-0"
+					aria-label="Back to Compliance"
+				>
+					<ArrowLeft className="h-5 w-5" />
+				</Link>
+				<div className="min-w-0">
+					<h1 className="text-lg font-semibold text-secondary-900 dark:text-white">
 						{rule.title}
 					</h1>
 					<div className="flex flex-wrap items-center gap-2 mt-2">
@@ -217,82 +245,42 @@ export default function RuleDetail() {
 								(rule.severity || "unknown").slice(1)}
 						</span>
 						<span
-							className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${
-								rule.profile_type === "docker-bench"
-									? "bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300"
-									: "bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300"
-							}`}
+							className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${profileTypeBadgeClass(
+								rule.profile_type,
+							)}`}
 						>
-							{rule.profile_type === "docker-bench"
-								? "Docker Bench"
-								: "OpenSCAP"}
+							{profileTypeLabel(rule.profile_type)}
 						</span>
 					</div>
 				</div>
-				<button
-					type="button"
-					onClick={() => refetch()}
-					className="p-2 rounded-lg border border-secondary-200 dark:border-secondary-600 text-secondary-600 dark:text-white hover:bg-secondary-50 dark:hover:bg-secondary-700"
-					title="Refresh"
-				>
-					<RefreshCw className="h-4 w-4" />
-				</button>
 			</div>
 
-			{/* Summary Cards */}
-			<div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4">
-				<div className="card p-4 text-left w-full">
-					<div className="flex items-center">
-						<Users className="h-5 w-5 text-primary-600 mr-2" />
-						<div>
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Affected Hosts
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{affected_hosts.length}
-							</p>
-						</div>
-					</div>
-				</div>
-				<div className="card p-4 text-left w-full">
-					<div className="flex items-center">
-						<ShieldCheck className="h-5 w-5 text-green-600 mr-2" />
-						<div>
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Passing
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{counts.pass || 0}
-							</p>
-						</div>
-					</div>
-				</div>
-				<div className="card p-4 text-left w-full">
-					<div className="flex items-center">
-						<ShieldX className="h-5 w-5 text-red-600 mr-2" />
-						<div>
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Failing
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{counts.fail || 0}
-							</p>
-						</div>
-					</div>
-				</div>
-				<div className="card p-4 text-left w-full">
-					<div className="flex items-center">
-						<AlertTriangle className="h-5 w-5 text-yellow-600 mr-2" />
-						<div>
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Warnings
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{counts.warn || 0}
-							</p>
-						</div>
-					</div>
-				</div>
+			<div className={`motion-stagger ${statPillGridClass(4)}`}>
+				<StatPill
+					icon={Users}
+					iconClass="text-primary-600"
+					label="Affected Hosts"
+					short="Hosts"
+					value={<CountUp value={affected_hosts.length} />}
+				/>
+				<StatPill
+					icon={ShieldCheck}
+					iconClass="text-green-600"
+					label="Passing"
+					value={<CountUp value={counts.pass || 0} />}
+				/>
+				<StatPill
+					icon={ShieldX}
+					iconClass="text-red-600"
+					label="Failing"
+					value={<CountUp value={counts.fail || 0} />}
+				/>
+				<StatPill
+					icon={AlertTriangle}
+					iconClass="text-yellow-600"
+					label="Warnings"
+					value={<CountUp value={counts.warn || 0} />}
+				/>
 			</div>
 
 			{/* Rule Details: Description (left 1/2) + Remediation (right 1/2), Why under Description */}
@@ -358,7 +346,7 @@ export default function RuleDetail() {
 								<button
 									type="button"
 									onClick={copy_remediation}
-									className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-secondary-100 dark:bg-secondary-700 text-secondary-700 dark:text-white hover:bg-secondary-200 dark:hover:bg-secondary-600 border border-secondary-200 dark:border-secondary-600 transition-colors"
+									className="btn-outline gap-1.5 px-2.5 py-1.5 text-xs"
 								>
 									{remediation_copied ? (
 										<>
@@ -374,13 +362,20 @@ export default function RuleDetail() {
 								</button>
 							)}
 						</div>
+						{reportOnlyNote(rule.profile_type) && (
+							<p className="mb-3 text-xs text-secondary-600 dark:text-secondary-300">
+								{reportOnlyNote(rule.profile_type)}
+							</p>
+						)}
 						{rule.remediation ? (
 							<pre className="text-xs font-mono text-secondary-700 dark:text-white bg-secondary-100 dark:bg-secondary-700/50 border border-secondary-200 dark:border-secondary-600 rounded-lg p-4 overflow-x-auto whitespace-pre-wrap leading-relaxed">
 								{rule.remediation}
 							</pre>
 						) : (
 							<p className="text-sm text-secondary-500 dark:text-white">
-								No remediation steps available.
+								{rule.profile_type === "windows-baseline"
+									? "See the description for where the setting is stored, and the host results for the expected value."
+									: "No remediation steps available."}
 							</p>
 						)}
 					</div>
@@ -397,14 +392,14 @@ export default function RuleDetail() {
 						No hosts have been scanned with this rule yet
 					</div>
 				) : (
-					<div className="overflow-x-auto">
+					<TableShell>
 						<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 							<thead className="bg-secondary-50 dark:bg-secondary-700">
 								<tr>
-									<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider whitespace-nowrap">
+									<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap">
 										Host
 									</th>
-									<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider whitespace-nowrap w-24">
+									<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap w-24">
 										Status
 									</th>
 									<th className="px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap">
@@ -415,10 +410,15 @@ export default function RuleDetail() {
 							<tbody className="bg-white dark:bg-secondary-800 divide-y divide-secondary-200 dark:divide-secondary-600 text-sm">
 								{affected_hosts.map((host) => {
 									const config =
-										STATUS_CONFIG[host.status] || STATUS_CONFIG.skip;
+										(Object.hasOwn(STATUS_CONFIG, host.status) &&
+											STATUS_CONFIG[host.status]) ||
+										STATUS_CONFIG.skip;
 									const StatusIcon = config.icon;
 									const why_text =
 										host.finding ||
+										(rule.profile_type === "mscp" && host.status === "warn"
+											? MSCP_WARN_FINDING
+											: null) ||
 										(host.actual
 											? `Current: ${host.actual}${host.expected ? ` -> Required: ${host.expected}` : ""}`
 											: null);
@@ -464,7 +464,7 @@ export default function RuleDetail() {
 								})}
 							</tbody>
 						</table>
-					</div>
+					</TableShell>
 				)}
 			</div>
 		</div>

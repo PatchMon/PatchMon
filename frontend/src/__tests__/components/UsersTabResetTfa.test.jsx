@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import UsersTab from "../../components/settings/UsersTab";
 import { adminUsersAPI } from "../../utils/api";
@@ -104,7 +105,9 @@ const renderTab = () => {
 	});
 	return render(
 		<QueryClientProvider client={queryClient}>
-			<UsersTab />
+			<MemoryRouter>
+				<UsersTab />
+			</MemoryRouter>
 		</QueryClientProvider>,
 	);
 };
@@ -150,6 +153,20 @@ describe("UsersTab reset 2FA", () => {
 				}),
 			).toBeNull();
 		}
+	});
+
+	it("offers Reset password for everybody but yourself", async () => {
+		setUsers(true);
+		renderTab();
+		expect(
+			await screen.findAllByRole("button", {
+				name: "Reset password for alice",
+			}),
+		).toHaveLength(2);
+		expect(screen.getAllByRole("button", { name: "Edit me" })).toHaveLength(2);
+		expect(
+			screen.queryByRole("button", { name: /^Reset password for me/ }),
+		).toBeNull();
 	});
 
 	it("lets a superadmin reset another superadmin", async () => {

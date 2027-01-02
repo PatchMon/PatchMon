@@ -9,6 +9,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/hypervisor"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
@@ -53,6 +55,8 @@ type windowsRunPlan struct {
 type runRequestError struct {
 	Status int
 	Body   map[string]interface{}
+	// notReady is set when the host needs a snapshot first and cannot get one.
+	notReady *hypervisor.Reason
 }
 
 func badRunRequest(msg string) *runRequestError {
@@ -265,7 +269,7 @@ func itemTitles(items []store.NewPatchRunItem) []string {
 func loadHost(w http.ResponseWriter, r *http.Request, hosts *store.HostsStore, hostID string) (*models.Host, bool) {
 	host, err := hosts.GetByID(r.Context(), hostID)
 	if err != nil {
-		slog.Error("host lookup failed", "host_id", hostID, "path", r.URL.Path, "error", err)
+		slog.Error("host lookup failed", "host_id", hostID, "path", middleware.LogPath(r), "error", err)
 		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to load host"})
 		return nil, false
 	}

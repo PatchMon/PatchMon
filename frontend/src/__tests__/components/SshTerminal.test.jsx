@@ -147,6 +147,13 @@ describe("SshTerminal Component", () => {
 			expect(screen.getByText(/Test Host/)).toBeInTheDocument();
 		});
 
+		it("marks the modal as a dialog that single-key shortcuts leave alone", () => {
+			renderComponent();
+			const dialog = screen.getByRole("dialog", { name: /SSH Terminal/i });
+			expect(dialog.getAttribute("aria-modal")).toBe("true");
+			expect(dialog.closest('[data-shortcuts="off"]')).not.toBeNull();
+		});
+
 		it("should render embedded mode when embedded prop is true", () => {
 			renderComponent({ embedded: true });
 			expect(screen.getByText(mockHost.friendly_name)).toBeInTheDocument();
@@ -206,6 +213,54 @@ describe("SshTerminal Component", () => {
 			fireEvent.click(keyRadio);
 
 			expect(screen.getByPlaceholderText(/Passphrase/i)).toBeInTheDocument();
+		});
+	});
+
+	describe("Proxy mode notice", () => {
+		const noticeText = /Proxy mode sends your password, or your private key/;
+		const choose = (name) =>
+			fireEvent.click(screen.getByRole("radio", { name }));
+
+		it.each([
+			["password", /^Password$/, "Password"],
+			["key", /^SSH Key$/, /BEGIN OPENSSH PRIVATE KEY/],
+		])("shows before connecting with %s sign-in", (_label, method, field) => {
+			renderComponent({ embedded: true });
+			choose(method);
+			choose(/Proxy via Agent/);
+			expect(screen.getByPlaceholderText(field)).toBeInTheDocument();
+			expect(screen.getByText(noticeText)).toBeVisible();
+			expect(
+				screen.getByRole("button", { name: /^connect$/i }),
+			).toBeInTheDocument();
+		});
+
+		it.each([
+			["password", /^Password$/],
+			["key", /^SSH Key$/],
+		])("stays hidden in direct mode with %s sign-in", (_label, method) => {
+			renderComponent({ embedded: true });
+			choose(method);
+			expect(screen.getByRole("radio", { name: /^Direct$/ })).toBeChecked();
+			expect(screen.queryByText(noticeText)).toBeNull();
+
+			choose(/Proxy via Agent/);
+			choose(/^Direct$/);
+			expect(screen.queryByText(noticeText)).toBeNull();
+		});
+
+		it("is announced through a status region that is there from the start", () => {
+			renderComponent({ embedded: true });
+			const region = screen.getByRole("status");
+			expect(region).toBeEmptyDOMElement();
+			choose(/Proxy via Agent/);
+			expect(screen.getByRole("status")).toBe(region);
+			expect(region).toHaveTextContent(noticeText);
+		});
+
+		it("does not appear in the modal, which always connects directly", () => {
+			renderComponent();
+			expect(screen.queryByText(noticeText)).toBeNull();
 		});
 	});
 

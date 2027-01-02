@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/authfail"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
@@ -31,6 +32,12 @@ func (h *UsersHandler) WithTfaReset(tfaLockout *store.TfaLockoutStore, audit *st
 	h.tfaLockout = tfaLockout
 	h.audit = audit
 	h.tfaReplay = replay
+	return h
+}
+
+// WithPasswordChecks wires the attempt limit for the passwords that confirm an action.
+func (h *UsersHandler) WithPasswordChecks(a *AuthHandler) *UsersHandler {
+	h.passwords = a
 	return h
 }
 
@@ -72,6 +79,10 @@ func (h *UsersHandler) ResetTfa(w http.ResponseWriter, r *http.Request) {
 	}
 
 	actor, err := h.users.GetByID(ctx, actorID)
+	if authfail.Outage(err) {
+		authfail.WriteUnavailable(w, "tfa reset: actor", err, "user_id", actorID)
+		return
+	}
 	if err != nil || actor == nil {
 		Error(w, http.StatusUnauthorized, "Unauthorized")
 		return
@@ -86,7 +97,12 @@ func (h *UsersHandler) ResetTfa(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusForbidden, "Resetting two-factor authentication requires an account with a local password")
 		return
 	}
-	if err := bcrypt.CompareHashAndPassword([]byte(strings.TrimSpace(*actor.PasswordHash)), []byte(req.Password)); err != nil {
+	right, answered := h.passwords.checkOwnPassword(w, r, actor, req.Password)
+	if answered {
+		h.denyTfaReset(r, "password_check_refused", actorID, targetID)
+		return
+	}
+	if !right {
 		h.denyTfaReset(r, "invalid_password", actorID, targetID)
 		Error(w, http.StatusForbidden, "Your password is incorrect")
 		return
@@ -149,7 +165,11 @@ func (h *UsersHandler) ResetTfa(w http.ResponseWriter, r *http.Request) {
 		tempHash = &hs
 	}
 
-	reset, enrolmentRequired, err := h.users.AdminResetTfa(ctx, target.ID, tempHash, newAuditEntry(r, auditEventUserTfaReset, actorID, target.ID, true, nil))
+	reset, enrolmentRequired, err := h.users.AdminResetTfa(ctx, target.ID, adminAct(r, actor.Role, target, callerStillOutranks, nil), tempHash, newAuditEntry(r, auditEventUserTfaReset, actorID, target.ID, true, nil))
+	if reason := writeAdminActRefusal(w, err); reason != "" {
+		h.denyTfaReset(r, reason, actorID, target.ID)
+		return
+	}
 	if err != nil {
 		if h.log != nil {
 			h.log.Error("admin tfa reset failed", "actor_id", actorID, "target_user_id", target.ID, "error", err)
@@ -164,6 +184,12 @@ func (h *UsersHandler) ResetTfa(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.tfaLockout != nil {
 		h.tfaLockout.ClearLockout(ctx, target.ID)
+	}
+	if tempHash != nil {
+		h.passwords.clearOwnPasswordCount(ctx, target.ID)
+	}
+	if n := h.terminals.CloseUser(ctx, target.ID, TerminalCloseAccountChanged); n > 0 && h.log != nil {
+		h.log.Info("closed SSH terminals after a two-factor reset", "user_id", target.ID, "terminals", n)
 	}
 
 	if h.log != nil {
@@ -215,23 +241,18 @@ func (h *UsersHandler) verifyActorTfa(r *http.Request, actor *models.User, raw s
 	if strings.TrimSpace(raw) == "" {
 		return http.StatusForbidden, "Your two-factor code is required to confirm this action"
 	}
-	verified, err := verifyTfaCode(ctx, h.users, h.tfaReplay, actor, raw)
+	check, err := checkTfaCode(ctx, h.users, h.tfaReplay, h.tfaLockout, actor, raw)
 	if err != nil {
 		if h.log != nil {
 			h.log.Error("admin tfa reset: verify actor code failed", "actor_id", actor.ID, "error", err)
 		}
 		return http.StatusInternalServerError, "Failed to verify two-factor code"
 	}
-	if !verified {
-		if h.tfaLockout != nil {
-			if _, locked := h.tfaLockout.RecordFailedAttempt(ctx, actor.ID); locked {
-				return http.StatusTooManyRequests, "Too many failed two-factor attempts. Please try again later."
-			}
-		}
-		return http.StatusForbidden, "Your two-factor code is incorrect"
+	if check.refused || check.locked {
+		return http.StatusTooManyRequests, "Too many failed two-factor attempts. Please try again later."
 	}
-	if h.tfaLockout != nil {
-		h.tfaLockout.ClearFailedAttempts(ctx, actor.ID)
+	if !check.ok {
+		return http.StatusForbidden, "Your two-factor code is incorrect"
 	}
 	return 0, ""
 }

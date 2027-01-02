@@ -1,3 +1,182 @@
+Copyright (c) 2025-2026 PatchMon LTD and 9 Technology Group Ltd
+
+PatchMon is licensed in two parts. Paths below are from the root of this
+repository.
+
+
+1. Enterprise Code
+
+Enterprise Code is licensed under the PatchMon Enterprise Licence, in the file
+LICENSE-ENTERPRISE at the root of this repository. Each directory named "ee" has
+an identical copy in its own LICENSE file. Enterprise Code is not open source.
+Using its features requires a licence issued by 9 Technology Group Ltd or
+PatchMon LTD. Copies of PatchMon that contain it may be shared while those
+features stay switched off, on the terms of section 4 of that licence.
+
+Everything inside a directory named "ee" is Enterprise Code, and so is any file
+marked at the top "SPDX-License-Identifier: LicenseRef-PatchMon-Enterprise".
+
+The following files and directories are also listed as Enterprise Code, where
+they exist in this version of the repository:
+
+  macOS agent:
+    agent-source-code/internal/macos/
+    agent-source-code/internal/homebrew/
+    agent-source-code/packaging/macos/
+    agent-source-code/internal/packages/macos.go
+    agent-source-code/internal/packages/homebrew.go
+    agent-source-code/internal/repositories/homebrew.go
+    agent-source-code/internal/system/macos.go
+    agent-source-code/internal/integrations/docker/socket_darwin.go
+    agent-source-code/cmd/patchmon-agent/commands/groupstop_darwin.go
+    agent-source-code/cmd/patchmon-agent/commands/install_check_darwin.go
+    agent-source-code/cmd/patchmon-agent/commands/launchd_darwin.go
+    agent-source-code/cmd/patchmon-agent/commands/macpolicy_darwin.go
+    agent-source-code/cmd/patchmon-agent/commands/mas_as_user_darwin.go
+    agent-source-code/cmd/patchmon-agent/commands/patch_macos_darwin.go
+    agent-source-code/cmd/patchmon-agent/commands/patch_macos_other.go
+    agent-source-code/cmd/patchmon-agent/commands/launchd.go
+    agent-source-code/cmd/patchmon-agent/commands/launchd_other.go
+    agent-source-code/cmd/patchmon-agent/commands/mac_tools.go
+    agent-source-code/cmd/patchmon-agent/commands/status_file.go
+    agent-source-code/cmd/patchmon-agent/commands/brewstop_darwin.go
+    agent-source-code/cmd/patchmon-agent/commands/brewstop_other.go
+    agent-source-code/cmd/patchmon-agent/commands/install_check.go
+
+  macOS compliance scanner:
+    agent-source-code/internal/integrations/compliance/mscp/
+    agent-source-code/cmd/patchmon-agent/commands/compliance_mscp.go
+
+  CVE scanning:
+    agent-source-code/internal/vulninv/
+    agent-source-code/internal/client/vuln.go
+    agent-source-code/cmd/patchmon-agent/commands/vuln.go
+    server-source-code/internal/policy/vulngate/
+    server-source-code/internal/queue/policy_vuln_scan.go
+    server-source-code/internal/sqlc/queries/vuln.sql
+    server-source-code/internal/db/vuln.sql.go
+    frontend/src/components/vulnerabilities/
+    frontend/src/pages/Vulnerabilities.jsx
+    frontend/src/utils/vulnApi.js
+    frontend/src/utils/vulnerabilities.js
+
+  macOS support in the server and the web interface:
+    server-source-code/internal/handler/macos.go
+    server-source-code/internal/handler/macos_enrollment.go
+    server-source-code/internal/handler/macos_patching.go
+    server-source-code/internal/store/macos.go
+    frontend/src/components/macos/
+    frontend/src/utils/macosAgent.js
+    frontend/src/utils/macosPatching.js
+    server-source-code/internal/handler/reenrolment.go
+    frontend/src/hooks/useMacLicenceGate.js
+    frontend/src/components/licence/MacLicenceNotice.jsx
+
+  macOS database migrations:
+    server-source-code/internal/migrate/migrations/000059_v2-1-4_host_reenrolled_alert.up.sql
+    server-source-code/internal/migrate/migrations/000059_v2-1-4_host_reenrolled_alert.down.sql
+    server-source-code/internal/migrate/migrations/000060_v2-1-4_host_reenrolled_alert.up.sql
+    server-source-code/internal/migrate/migrations/000060_v2-1-4_host_reenrolled_alert.down.sql
+    server-source-code/internal/migrate/migrations/000065_v2-1-9_host_reenrolled_alert.up.sql
+    server-source-code/internal/migrate/migrations/000065_v2-1-9_host_reenrolled_alert.down.sql
+    server-source-code/internal/migrate/migrations/000060_v2-1-4_package_macos_metadata.up.sql
+    server-source-code/internal/migrate/migrations/000060_v2-1-4_package_macos_metadata.down.sql
+    server-source-code/internal/migrate/migrations/000061_v2-1-4_package_macos_metadata.up.sql
+    server-source-code/internal/migrate/migrations/000061_v2-1-4_package_macos_metadata.down.sql
+    server-source-code/internal/migrate/migrations/000066_v2-1-9_package_macos_metadata.up.sql
+    server-source-code/internal/migrate/migrations/000066_v2-1-9_package_macos_metadata.down.sql
+    server-source-code/internal/migrate/migrations/000061_v2-1-4_patch_run_macos_scope.up.sql
+    server-source-code/internal/migrate/migrations/000061_v2-1-4_patch_run_macos_scope.down.sql
+    server-source-code/internal/migrate/migrations/000062_v2-1-4_patch_run_macos_scope.up.sql
+    server-source-code/internal/migrate/migrations/000062_v2-1-4_patch_run_macos_scope.down.sql
+    server-source-code/internal/migrate/migrations/000067_v2-1-9_patch_run_macos_scope.up.sql
+    server-source-code/internal/migrate/migrations/000067_v2-1-9_patch_run_macos_scope.down.sql
+    server-source-code/internal/migrate/migrations/000065_v2-1-53_host_install_warning.up.sql
+    server-source-code/internal/migrate/migrations/000065_v2-1-53_host_install_warning.down.sql
+
+  MSP Mode:
+    server-source-code/internal/config/context_view.go
+    server-source-code/internal/config/workspace.go
+    server-source-code/internal/store/msp_clients.go
+    server-source-code/internal/handler/client_users.go
+    server-source-code/internal/sqlc/queries/msp.sql
+    server-source-code/internal/db/msp.sql.go
+    server-source-code/internal/sqlc/queries/msp_fleet.sql
+    server-source-code/internal/db/msp_fleet.sql.go
+    server-source-code/internal/sqlc/queries/msp_totals.sql
+    server-source-code/internal/db/msp_totals.sql.go
+    server-source-code/internal/sqlc/queries/msp_workspaces.sql
+    server-source-code/internal/db/msp_workspaces.sql.go
+
+  Tests for the features above:
+    agent-source-code/cmd/patchmon-agent/commands/macos_cli_test.go
+    agent-source-code/cmd/patchmon-agent/commands/launchd_darwin_test.go
+    agent-source-code/cmd/patchmon-agent/commands/macpolicy_darwin_test.go
+    agent-source-code/cmd/patchmon-agent/commands/patch_macos_darwin_test.go
+    agent-source-code/cmd/patchmon-agent/commands/vuln_capability_test.go
+    agent-source-code/internal/integrations/docker/socket_darwin_test.go
+    agent-source-code/internal/packages/macos_test.go
+    agent-source-code/internal/packages/macos_stop_test.go
+    agent-source-code/internal/repositories/homebrew_test.go
+    server-source-code/internal/handler/macos_test.go
+    server-source-code/internal/handler/reenrolment_test.go
+    server-source-code/internal/handler/macos_patching_test.go
+    server-source-code/internal/store/macos_test.go
+    frontend/src/__tests__/components/VulnStats.test.jsx
+    frontend/src/__tests__/fixtures/vulnerabilities.js
+    frontend/src/__tests__/pages/Vulnerabilities.test.jsx
+    frontend/src/__tests__/utils/macosAgent.test.js
+    frontend/src/__tests__/utils/macosLazyImports.test.js
+    frontend/src/__tests__/utils/macosPatching.test.js
+    frontend/src/__tests__/utils/vulnerabilities.test.js
+    frontend/src/__tests__/components/AddHostWizardMacLicence.test.jsx
+    frontend/src/__tests__/pages/CredentialsModalMacLicence.test.jsx
+    frontend/src/__tests__/pages/IntegrationsMacLicence.test.jsx
+    frontend/src/__tests__/hooks/useMacLicenceGate.test.jsx
+    server-source-code/internal/config/context_view_test.go
+    server-source-code/internal/config/workspace_test.go
+    server-source-code/internal/store/msp_clients_test.go
+    server-source-code/internal/handler/client_users_test.go
+    agent-source-code/cmd/patchmon-agent/commands/patch_policy_darwin_test.go
+
+The following are not Enterprise Code, even inside a directory listed above or
+named "ee". Where they contain other people's work, that work keeps its own
+licence. The rest is Core Code:
+
+    agent-source-code/internal/integrations/compliance/mscp/data/
+    agent-source-code/packaging/macos/mas/
+    agent-source-code/internal/macos/testdata/
+    agent-source-code/internal/homebrew/testdata/
+    agent-source-code/internal/packages/testdata/homebrew/
+    agent-source-code/internal/integrations/compliance/mscp/convert/testdata/
+
+
+2. Core Code
+
+Everything else is Core Code. It is licensed under the GNU Affero General Public
+License, version 3 only (SPDX: AGPL-3.0-only), set out below. Third-party
+components keep the licences given by their owners.
+
+Additional permission under section 7 of the GNU Affero General Public License
+version 3: PatchMon LTD gives this permission for all Core Code that it owns or
+has the right to license in this way. You may combine that Core Code, changed or
+unchanged, with Enterprise Code, and run, copy and convey the combined work, and
+let others use it over a network, without licensing the Enterprise Code under
+the GNU Affero General Public License. The Corresponding Source that you must
+give or offer, including under sections 6 and 13, does not need to include the
+Enterprise Code.
+
+This permission is about Core Code. It gives no rights in the Enterprise Code:
+what you may do with that is set only by the PatchMon Enterprise Licence.
+
+
+3. Names and logos
+
+As section 7(e) of the GNU Affero General Public License version 3 allows, no
+rights are granted under trade mark law to use the PatchMon name, logos or trade
+marks.
+
+--------------------------------------------------------------------------------
                     GNU AFFERO GENERAL PUBLIC LICENSE
                        Version 3, 19 November 2007
 

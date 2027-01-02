@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 )
 
 // nulEscape is the JSON encoding of U+0000. Because all four hex digits are
@@ -34,18 +36,6 @@ func sanitizeText(s string) string {
 		s = strings.ToValidUTF8(s, "�")
 	}
 	return s
-}
-
-func sanitizeTextPtr(p *string) {
-	if p != nil {
-		*p = sanitizeText(*p)
-	}
-}
-
-func sanitizeTextSlice(ss []string) {
-	for i := range ss {
-		ss[i] = sanitizeText(ss[i])
-	}
 }
 
 // sanitizeTextMap cleans both keys and values of an agent-supplied map.
@@ -84,7 +74,7 @@ func sanitizeRawJSON(raw json.RawMessage) json.RawMessage {
 	if err := dec.Decode(&v); err != nil {
 		return raw
 	}
-	cleaned, err := json.Marshal(scrubJSONValue(v))
+	cleaned, err := util.MarshalPlain(scrubJSONValue(v))
 	if err != nil {
 		return raw
 	}
@@ -123,46 +113,29 @@ func scrubJSONValue(v any) any {
 func sanitizeReportPayload(p *ReportPayload) {
 	for i := range p.Packages {
 		pkg := &p.Packages[i]
-		pkg.Name = sanitizeText(pkg.Name)
-		pkg.Description = sanitizeText(pkg.Description)
-		pkg.Category = sanitizeText(pkg.Category)
-		pkg.CurrentVersion = sanitizeText(pkg.CurrentVersion)
-		sanitizeTextPtr(pkg.AvailableVersion)
-		pkg.SourceRepository = sanitizeText(pkg.SourceRepository)
-		pkg.WUAGuid = sanitizeText(pkg.WUAGuid)
-		pkg.WUAKb = sanitizeText(pkg.WUAKb)
-		pkg.WUASeverity = sanitizeText(pkg.WUASeverity)
-		pkg.WUASupportURL = sanitizeText(pkg.WUASupportURL)
-		sanitizeTextSlice(pkg.WUACategories)
-		pkg.WUAType = sanitizeText(pkg.WUAType)
-		pkg.WingetID = sanitizeText(pkg.WingetID)
+		cleanTexts(maxShortText, &pkg.Name, &pkg.Category, &pkg.CurrentVersion, pkg.AvailableVersion, &pkg.WUAGuid, &pkg.WUAKb, &pkg.WUASeverity,
+			&pkg.WUAType, &pkg.WingetID)
+		cleanTexts(maxLineText, &pkg.SourceRepository, &pkg.WUASupportURL, &pkg.Homepage, &pkg.DeprecationReason)
+		cleanTexts(maxPackageText, &pkg.Description)
+		for j := range pkg.WUACategories {
+			cleanTexts(maxShortText, &pkg.WUACategories[j])
+		}
 	}
 
 	for i := range p.Repositories {
 		repo := &p.Repositories[i]
-		repo.Name = sanitizeText(repo.Name)
-		repo.URL = sanitizeText(repo.URL)
-		repo.Distribution = sanitizeText(repo.Distribution)
-		repo.Components = sanitizeText(repo.Components)
-		repo.RepoType = sanitizeText(repo.RepoType)
+		cleanTexts(maxShortText, &repo.Name, &repo.Distribution, &repo.RepoType)
+		cleanTexts(maxLineText, &repo.URL, &repo.Components)
 	}
 
-	p.OSType = sanitizeText(p.OSType)
-	p.OSVersion = sanitizeText(p.OSVersion)
-	p.Hostname = sanitizeText(p.Hostname)
-	p.IP = sanitizeText(p.IP)
-	p.Architecture = sanitizeText(p.Architecture)
-	p.AgentVersion = sanitizeText(p.AgentVersion)
-	p.MachineID = sanitizeText(p.MachineID)
-	p.KernelVersion = sanitizeText(p.KernelVersion)
-	p.InstalledKernelVersion = sanitizeText(p.InstalledKernelVersion)
-	p.SELinuxStatus = sanitizeText(p.SELinuxStatus)
-	p.SystemUptime = sanitizeText(p.SystemUptime)
-	p.CPUModel = sanitizeText(p.CPUModel)
-	p.GatewayIP = sanitizeText(p.GatewayIP)
-	p.RebootReason = sanitizeText(p.RebootReason)
-	p.PackageManager = sanitizeText(p.PackageManager)
-	sanitizeTextSlice(p.DNSServers)
+	cleanTexts(maxShortText, &p.OSType, &p.OSVersion, &p.IP, &p.Architecture, &p.AgentVersion, &p.MachineID, &p.KernelVersion,
+		&p.InstalledKernelVersion, &p.SELinuxStatus, &p.SystemUptime, &p.CPUModel, &p.GatewayIP, &p.PackageManager)
+	cleanTexts(maxHostnameText, &p.Hostname)
+	cleanTexts(maxLineText, &p.RebootReason)
+	p.InstallWarning = normaliseInstallWarning(p.InstallWarning)
+	for i := range p.DNSServers {
+		cleanTexts(maxHostnameText, &p.DNSServers[i])
+	}
 
 	p.DiskDetails = sanitizeRawJSON(p.DiskDetails)
 	p.NetworkInterfaces = sanitizeRawJSON(p.NetworkInterfaces)
@@ -183,48 +156,30 @@ func sanitizeReportPayload(p *ReportPayload) {
 func sanitizeDockerPayload(p *DockerReceivePayload) {
 	for i := range p.Containers {
 		c := &p.Containers[i]
-		c.ContainerID = sanitizeText(c.ContainerID)
-		c.Name = sanitizeText(c.Name)
-		c.ImageName = sanitizeText(c.ImageName)
-		c.ImageTag = sanitizeText(c.ImageTag)
-		c.ImageRepository = sanitizeText(c.ImageRepository)
-		c.ImageSource = sanitizeText(c.ImageSource)
-		c.ImageID = sanitizeText(c.ImageID)
-		c.ImageDigest = sanitizeText(c.ImageDigest)
-		c.Status = sanitizeText(c.Status)
-		c.State = sanitizeText(c.State)
-		c.Ports = sanitizeTextMap(c.Ports)
-		c.Labels = sanitizeTextMap(c.Labels)
+		cleanTexts(maxShortText, &c.ContainerID, &c.Name, &c.ImageName, &c.ImageTag, &c.ImageRepository, &c.ImageSource, &c.ImageID,
+			&c.ImageDigest, &c.Status, &c.State)
+		c.Ports = cleanTextMap(c.Ports)
+		c.Labels = cleanTextMap(c.Labels)
 	}
 
 	for i := range p.Images {
 		img := &p.Images[i]
-		img.Repository = sanitizeText(img.Repository)
-		img.Tag = sanitizeText(img.Tag)
-		img.ImageID = sanitizeText(img.ImageID)
-		img.Source = sanitizeText(img.Source)
-		img.Digest = sanitizeText(img.Digest)
+		cleanTexts(maxShortText, &img.Repository, &img.Tag, &img.ImageID, &img.Source, &img.Digest)
 	}
 
 	for i := range p.Volumes {
 		v := &p.Volumes[i]
-		v.VolumeID = sanitizeText(v.VolumeID)
-		v.Name = sanitizeText(v.Name)
-		v.Driver = sanitizeText(v.Driver)
-		v.Mountpoint = sanitizeText(v.Mountpoint)
-		v.Renderer = sanitizeText(v.Renderer)
-		v.Scope = sanitizeText(v.Scope)
-		v.Labels = sanitizeTextMap(v.Labels)
-		v.Options = sanitizeTextMap(v.Options)
+		cleanTexts(maxShortText, &v.VolumeID, &v.Name, &v.Driver, &v.Renderer, &v.Scope)
+		cleanTexts(maxLineText, &v.Mountpoint)
+		v.Labels = cleanTextMap(v.Labels)
+		v.Options = cleanTextMap(v.Options)
 	}
 
 	for i := range p.Networks {
 		n := &p.Networks[i]
-		n.NetworkID = sanitizeText(n.NetworkID)
-		n.Name = sanitizeText(n.Name)
-		n.Driver = sanitizeText(n.Driver)
-		n.Scope = sanitizeText(n.Scope)
-		n.Labels = sanitizeTextMap(n.Labels)
+		cleanTexts(maxShortText, &n.NetworkID, &n.Name, &n.Driver, &n.Scope)
+		n.Labels = cleanTextMap(n.Labels)
+		n.IPAM = cleanFreeForm(n.IPAM)
 	}
 }
 
@@ -240,22 +195,27 @@ func sanitizeDockerPayload(p *DockerReceivePayload) {
 func sanitizeComplianceScans(scans []SubmittedScan) {
 	for i := range scans {
 		s := &scans[i]
-		s.ProfileName = sanitizeText(s.ProfileName)
-		s.ProfileType = sanitizeText(s.ProfileType)
-		s.Status = sanitizeText(s.Status)
-		s.Error = sanitizeText(s.Error)
+		cleanTexts(maxShortText, &s.ProfileName, &s.ProfileType, &s.Status)
+		cleanTexts(maxErrorText, &s.Error)
 		for j := range s.Results {
 			r := &s.Results[j]
-			r.RuleRef = sanitizeText(r.RuleRef)
-			r.Title = sanitizeText(r.Title)
-			r.Description = sanitizeText(r.Description)
-			r.Severity = sanitizeText(r.Severity)
-			r.Section = sanitizeText(r.Section)
-			r.Remediation = sanitizeText(r.Remediation)
-			r.Status = sanitizeText(r.Status)
-			r.Finding = sanitizeText(r.Finding)
-			r.Actual = sanitizeText(r.Actual)
-			r.Expected = sanitizeText(r.Expected)
+			cleanTexts(maxShortText, &r.RuleRef, &r.Severity, &r.Section, &r.Status)
+			cleanTexts(maxErrorText, &r.Title)
+			cleanTexts(maxRuleText, &r.Description, &r.Finding, &r.Actual, &r.Expected)
+			cleanTexts(maxRemediationText, &r.Remediation)
 		}
 	}
+}
+
+const maxInstallWarningRunes = 1024
+
+func normaliseInstallWarning(p *string) *string {
+	if p == nil {
+		return nil
+	}
+	s := strings.TrimSpace(sanitizeText(*p))
+	if utf8.RuneCountInString(s) > maxInstallWarningRunes {
+		s = string([]rune(s)[:maxInstallWarningRunes])
+	}
+	return &s
 }

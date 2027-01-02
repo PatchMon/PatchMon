@@ -23,6 +23,7 @@ type fakeAPK struct {
 	notes       []string
 	inv         packages.APKInventory
 	invAfterPre *packages.APKInventory
+	ctxErr      error
 }
 
 func (f *fakeAPK) io() apkPatchIO {
@@ -39,7 +40,8 @@ func (f *fakeAPK) io() apkPatchIO {
 			}
 			return "OK: 8 MiB in 16 packages\n", nil
 		},
-		note: func(msg string) { f.notes = append(f.notes, msg) },
+		note:   func(msg string) { f.notes = append(f.notes, msg) },
+		ctxErr: func() error { return f.ctxErr },
 		inventory: func() (packages.APKInventory, error) {
 			if f.invAfterPre != nil && slices.ContainsFunc(f.calls, func(c string) bool { return strings.HasSuffix(c, "-only") }) {
 				return *f.invAfterPre, nil
@@ -92,7 +94,7 @@ func TestRunAPKPatchSkipsWorldHolds(t *testing.T) {
 	if !slices.Equal(f.notes, wantNotes) {
 		t.Errorf("notes = %q, want %q", f.notes, wantNotes)
 	}
-	if want := []string{"update --wait 30", apkSimulateAll, apkUpgradeAll}; !slices.Equal(f.calls, want) {
+	if want := []string{"update --force-refresh --wait 30", apkSimulateAll, apkUpgradeAll}; !slices.Equal(f.calls, want) {
 		t.Errorf("calls = %q, want %q", f.calls, want)
 	}
 }
@@ -157,7 +159,7 @@ func TestRunAPKPatchPreupgradesOnRealRunsOnly(t *testing.T) {
 	if err := runAPKPatch(f.io(), "patch_all", nil, false); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"update --wait 30", apkSimulateAll, "upgrade --no-progress --wait 30 --preupgrade-only", apkSimulateAll, apkUpgradeAll}
+	want := []string{"update --force-refresh --wait 30", apkSimulateAll, "upgrade --no-progress --wait 30 --preupgrade-only", apkSimulateAll, apkUpgradeAll}
 	if !slices.Equal(f.calls, want) {
 		t.Errorf("calls = %q, want %q", f.calls, want)
 	}
@@ -298,7 +300,7 @@ func TestRunAPKPatchDropsInvalidExpandedNames(t *testing.T) {
 	if err := runAPKPatch(f.io(), "patch_package", []string{"libssl3"}, true); err != nil {
 		t.Fatal(err)
 	}
-	if f.calls[1] != "upgrade --no-progress --simulate libssl3 libcrypto3" {
+	if f.calls[1] != "upgrade --no-progress --simulate -- libssl3 libcrypto3" {
 		t.Errorf("calls = %q", f.calls)
 	}
 }
@@ -314,7 +316,7 @@ func TestRunAPKPatchConflictAfterPreupgrade(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "/etc/apk/world requires busybox<1.0") {
 		t.Fatalf("err = %v", err)
 	}
-	if !strings.Contains(err.Error(), "Only apk-tools was upgraded") || strings.Contains(err.Error(), "Nothing was changed") {
+	if !strings.Contains(err.Error(), "This attempt upgraded only apk-tools.") || strings.Contains(err.Error(), "changed nothing") {
 		t.Errorf("message must say apk-tools was upgraded: %v", err)
 	}
 	if f.ran(apkSimulateAll) != 1 || f.ran(apkUpgradeAll) != 1 {
@@ -323,7 +325,7 @@ func TestRunAPKPatchConflictAfterPreupgrade(t *testing.T) {
 }
 
 func TestRunAPKPatchNotesPreupgradeOnSelected(t *testing.T) {
-	sim := "upgrade --no-progress --simulate libssl3 libcrypto3"
+	sim := "upgrade --no-progress --simulate -- libssl3 libcrypto3"
 	f := &fakeAPK{
 		inv: apkTestInventory(""),
 		responses: map[string][]fakeAPKResponse{sim: {
@@ -336,7 +338,7 @@ func TestRunAPKPatchNotesPreupgradeOnSelected(t *testing.T) {
 	if len(f.notes) == 0 || f.notes[0] != "apk-tools has an update of its own. Installing it first, then planning again." {
 		t.Errorf("notes = %q", f.notes)
 	}
-	want := []string{"update --wait 30", sim, "upgrade --no-progress --wait 30 --preupgrade-only", sim, "upgrade --no-progress --wait 30 libssl3 libcrypto3"}
+	want := []string{"update --force-refresh --wait 30", sim, "upgrade --no-progress --wait 30 --preupgrade-only", sim, "upgrade --no-progress --wait 30 -- libssl3 libcrypto3"}
 	if !slices.Equal(f.calls, want) {
 		t.Errorf("calls = %q, want %q", f.calls, want)
 	}
@@ -364,7 +366,7 @@ func TestRunAPKPatchSelectedExpandsOrigin(t *testing.T) {
 	if err := runAPKPatch(f.io(), "patch_package", []string{"libssl3"}, true); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"update --wait 30", "upgrade --no-progress --simulate libssl3 libcrypto3"}; !slices.Equal(f.calls, want) {
+	if want := []string{"update --force-refresh --wait 30", "upgrade --no-progress --simulate -- libssl3 libcrypto3"}; !slices.Equal(f.calls, want) {
 		t.Errorf("calls = %q, want %q", f.calls, want)
 	}
 	if len(f.notes) != 1 || !strings.Contains(f.notes[0], "libssl3 3.5.4-r0 (3.5.9-r0 available). Its new version needs other packages") {
@@ -375,7 +377,7 @@ func TestRunAPKPatchSelectedExpandsOrigin(t *testing.T) {
 func TestRunAPKPatchLockTimeout(t *testing.T) {
 	f := &fakeAPK{
 		inv: apkTestInventory(""),
-		responses: map[string][]fakeAPKResponse{"update --wait 30": {{
+		responses: map[string][]fakeAPKResponse{"update --force-refresh --wait 30": {{
 			out: "Waiting for repository lock\nERROR: Unable to lock database: Interrupted system call\nERROR: Failed to open apk database: Interrupted system call\n",
 			err: errors.New("exit status 99"),
 		}}},
@@ -383,6 +385,134 @@ func TestRunAPKPatchLockTimeout(t *testing.T) {
 	err := runAPKPatch(f.io(), "patch_all", nil, false)
 	if err == nil || !strings.Contains(err.Error(), "another apk process held the package database for more than 30 seconds") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+const (
+	apkStaleIndexPlan   = "(1/1) Upgrading linux-virt (6.12.107-r0 -> 6.12.118-r0)\nOK: 95 MiB in 92 packages\n"
+	apkFreshIndexPlan   = "(1/1) Upgrading linux-virt (6.12.107-r0 -> 6.12.120-r0)\nOK: 95 MiB in 92 packages\n"
+	apkStaleIndexOutput = "(1/1) Upgrading linux-virt (6.12.107-r0 -> 6.12.118-r0)\nERROR: linux-virt-6.12.118-r0: package mentioned in index not found (try 'apk update')\n1 error; 95 MiB in 92 packages\n"
+)
+
+func TestRunAPKPatchReplansOnceWhenIndexIsStale(t *testing.T) {
+	const update = "update --force-refresh --wait 30"
+	stale := fakeAPKResponse{out: apkStaleIndexOutput, err: errors.New("exit status 1")}
+	cases := []struct {
+		name      string
+		simulate  []fakeAPKResponse
+		upgrade   []fakeAPKResponse
+		wantCalls []string
+		wantErr   []string
+	}{
+		{
+			name:      "second attempt succeeds",
+			simulate:  []fakeAPKResponse{{out: apkStaleIndexPlan}, {out: apkFreshIndexPlan}},
+			upgrade:   []fakeAPKResponse{stale, {out: apkFreshIndexPlan}},
+			wantCalls: []string{update, apkSimulateAll, apkUpgradeAll, update, apkSimulateAll, apkUpgradeAll},
+		},
+		{
+			name:      "still stale",
+			simulate:  []fakeAPKResponse{{out: apkStaleIndexPlan}},
+			upgrade:   []fakeAPKResponse{stale},
+			wantCalls: []string{update, apkSimulateAll, apkUpgradeAll, update, apkSimulateAll, apkUpgradeAll},
+			wantErr:   []string{"the first may already have upgraded some packages", "use another mirror in /etc/apk/repositories"},
+		},
+		{
+			name:      "new plan is refused",
+			simulate:  []fakeAPKResponse{{out: apkStaleIndexPlan}, {out: "(1/2) Downgrading scanelf (1.3.11-r0 -> 1.3.8-r2)\n(2/2) Purging busybox (1.37.0-r29)\nOK: 95 MiB in 92 packages\n"}},
+			upgrade:   []fakeAPKResponse{stale},
+			wantCalls: []string{update, apkSimulateAll, apkUpgradeAll, update, apkSimulateAll},
+			wantErr:   []string{"Downgrading scanelf", "Purging busybox"},
+		},
+		{
+			name:      "other failures are not retried",
+			simulate:  []fakeAPKResponse{{out: apkStaleIndexPlan}},
+			upgrade:   []fakeAPKResponse{{out: "ERROR: linux-virt-6.12.118-r0: BAD signature\n", err: errors.New("exit status 1")}},
+			wantCalls: []string{update, apkSimulateAll, apkUpgradeAll},
+			wantErr:   []string{"apk upgrade failed: exit status 1"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeAPK{
+				inv:       apkTestInventory(""),
+				responses: map[string][]fakeAPKResponse{apkSimulateAll: tc.simulate, apkUpgradeAll: tc.upgrade},
+			}
+			err := runAPKPatch(f.io(), "patch_all", nil, false)
+			if (err != nil) != (len(tc.wantErr) > 0) {
+				t.Fatalf("err = %v", err)
+			}
+			for _, want := range tc.wantErr {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("err = %v, want it to contain %q", err, want)
+				}
+			}
+			if !slices.Equal(f.calls, tc.wantCalls) {
+				t.Errorf("calls = %q, want %q", f.calls, tc.wantCalls)
+			}
+			replanned := slices.ContainsFunc(f.notes, func(n string) bool { return strings.Contains(n, "planning again") })
+			if want := len(tc.wantCalls) > 3; replanned != want {
+				t.Errorf("replan noted = %v, want %v: %q", replanned, want, f.notes)
+			}
+		})
+	}
+}
+
+func TestRunAPKPatchDoesNotReplanOnceStopped(t *testing.T) {
+	for _, ctxErr := range []error{context.Canceled, context.DeadlineExceeded} {
+		f := &fakeAPK{
+			inv:       apkTestInventory(""),
+			ctxErr:    ctxErr,
+			responses: map[string][]fakeAPKResponse{apkUpgradeAll: {{out: apkStaleIndexOutput, err: errors.New("signal: interrupt")}}},
+		}
+		err := runAPKPatch(f.io(), "patch_all", nil, false)
+		if err == nil || strings.Contains(err.Error(), "second attempt") {
+			t.Errorf("%v: err = %v", ctxErr, err)
+		}
+		if f.ran("update") != 1 || slices.ContainsFunc(f.notes, func(n string) bool { return strings.Contains(n, "planning again") }) {
+			t.Errorf("%v: calls = %q, notes = %q", ctxErr, f.calls, f.notes)
+		}
+	}
+}
+
+func TestRunAPKPatchSecondAttemptErrorScopesWhatChanged(t *testing.T) {
+	stale := fakeAPKResponse{out: apkStaleIndexOutput, err: errors.New("exit status 1")}
+	unknownMajor := apkTestInventory("")
+	unknownMajor.Major = 0
+	cases := map[string]struct {
+		inv    packages.APKInventory
+		second fakeAPKResponse
+	}{
+		"world conflict":  {apkTestInventory(""), fakeAPKResponse{out: "ERROR: unable to select packages:\n  busybox-1.37.0-r29:\n    breaks: world[busybox<1.0]\n", err: errors.New("exit status 3")}},
+		"unknown version": {unknownMajor, fakeAPKResponse{out: apkUnreliableV3Plan}},
+	}
+	for name, tc := range cases {
+		f := &fakeAPK{inv: tc.inv, responses: map[string][]fakeAPKResponse{
+			apkSimulateAll: {{out: apkStaleIndexPlan}, tc.second},
+			apkUpgradeAll:  {stale},
+		}}
+		err := runAPKPatch(f.io(), "patch_all", nil, false)
+		if err == nil || !strings.Contains(err.Error(), "the first may already have upgraded some packages") ||
+			!strings.Contains(err.Error(), "This attempt changed nothing.") || strings.Contains(err.Error(), "Nothing was changed") {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+}
+
+func TestRunAPKPatchReplansOnceWhenPreupgradeIndexIsStale(t *testing.T) {
+	const preupgrade = "upgrade --no-progress --wait 30 --preupgrade-only"
+	f := &fakeAPK{
+		inv: apkTestInventory(""),
+		responses: map[string][]fakeAPKResponse{
+			apkSimulateAll: {{out: apkUnreliableV3Plan}},
+			preupgrade:     {{out: "ERROR: apk-tools-3.0.8-r0: HTTP 404: Not Found\n", err: errors.New("exit status 1")}},
+		},
+	}
+	if err := runAPKPatch(f.io(), "patch_all", nil, false); err == nil || !strings.Contains(err.Error(), "apk-tools upgrade failed: the repository index lists") {
+		t.Fatalf("err = %v", err)
+	}
+	if f.ran("update") != 2 || f.ran(preupgrade) != 2 || slices.Contains(f.calls, apkUpgradeAll) {
+		t.Errorf("calls = %q", f.calls)
 	}
 }
 
@@ -401,6 +531,9 @@ func TestAPKStepError(t *testing.T) {
 		{"bare 99", "", exit99, "apk could not open its database"},
 		{"nothing unavailable", "0 unavailable, 1 stale; 16 distinct packages available", exit99, "apk could not open its database"},
 		{"ten unavailable", "10 unavailable, 0 stale; 16 distinct packages available", errors.New("exit status 10"), "could not be reached"},
+		{"stale index", apkStaleIndexOutput, errors.New("exit status 1"), "apk upgrade failed: the repository index lists a package the mirror no longer serves"},
+		{"stale index on apk 3", "ERROR: zlib-1.4-r0: HTTP 404: Not Found\n1 error; 8432 KiB in 16 packages", errors.New("exit status 1"), "apk upgrade failed: the repository index lists a package the mirror no longer serves"},
+		{"missing index", "WARNING: updating and opening http://mirror.example/v3.23/main/aarch64/APKINDEX.tar.gz: HTTP 404: Not Found\n1 unavailable, 0 stale; 16 distinct packages available", errors.New("exit status 1"), "could not be reached"},
 		{"unknown package", "ERROR: Package 'nosuchpkg' not found", errors.New("exit status 1"), "apk upgrade failed: exit status 1"},
 	}
 	for _, tc := range cases {

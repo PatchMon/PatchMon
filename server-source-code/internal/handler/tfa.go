@@ -2,6 +2,7 @@ package handler
 
 import (
 	"encoding/base64"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -10,11 +11,11 @@ import (
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 	"github.com/skip2/go-qrcode"
-	"golang.org/x/crypto/bcrypt"
 )
 
 // TfaHandler handles TFA management routes (setup, verify-setup, disable, status, regenerate).
@@ -25,11 +26,18 @@ type TfaHandler struct {
 	db             database.DBProvider
 	notify         *notifications.Emitter
 	log            *slog.Logger
+	passwords      *AuthHandler
 }
 
 // NewTfaHandler creates a new TFA handler.
 func NewTfaHandler(users *store.UsersStore, sessions *store.SessionsStore, trustedDevices *store.TrustedDevicesStore, db database.DBProvider, notify *notifications.Emitter, log *slog.Logger) *TfaHandler {
 	return &TfaHandler{users: users, sessions: sessions, trustedDevices: trustedDevices, db: db, notify: notify, log: log}
+}
+
+// WithPasswordChecks wires the attempt limits for the passwords and codes that confirm an action.
+func (h *TfaHandler) WithPasswordChecks(a *AuthHandler) *TfaHandler {
+	h.passwords = a
+	return h
 }
 
 // Setup handles GET /tfa/setup.
@@ -134,7 +142,7 @@ func (h *TfaHandler) VerifySetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jsonStr := util.EncodeBackupCodesJSON(hashed)
-	if err := h.users.UpdateTfaEnabled(r.Context(), userID, &jsonStr); err != nil {
+	if err := h.users.UpdateTfaEnabledRevoking(r.Context(), userID, &jsonStr, store.AccessRevocation{MCP: mcpRevocation(r, "tfa_enabled")}); err != nil {
 		if h.log != nil {
 			h.log.Error("tfa verify-setup enable", "error", err)
 		}
@@ -186,25 +194,19 @@ func (h *TfaHandler) Disable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	hash := strings.TrimSpace(*user.PasswordHash)
-	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.Password)); err != nil {
+	if right, answered := h.passwords.checkOwnPassword(w, r, user, req.Password); answered {
+		return
+	} else if !right {
 		Error(w, http.StatusUnauthorized, "Invalid password")
 		return
 	}
 
-	if err := h.users.DisableTfa(r.Context(), userID); err != nil {
+	if err := h.users.DisableTfaRevoking(r.Context(), userID, store.AccessRevocation{TrustedDevices: true, MCP: mcpRevocation(r, "tfa_disabled")}); err != nil {
 		if h.log != nil {
 			h.log.Error("tfa disable", "error", err)
 		}
 		Error(w, http.StatusInternalServerError, "Failed to disable two-factor authentication")
 		return
-	}
-	// All trusted-device records exist solely to skip MFA. With MFA disabled they
-	// have no purpose and should not linger if the user re-enables MFA later.
-	if h.trustedDevices != nil {
-		if err := h.trustedDevices.RevokeAllForUser(r.Context(), userID); err != nil && h.log != nil {
-			h.log.Error("tfa disable revoke trusted devices failed", "user_id", userID, "error", err)
-		}
 	}
 	clearDeviceTrustCookie(w, r)
 
@@ -254,6 +256,40 @@ func (h *TfaHandler) Status(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// ownerConfirms asks for the account's password, or for a 2FA code when it has none, and answers the request itself when that is not given.
+func (h *TfaHandler) ownerConfirms(w http.ResponseWriter, r *http.Request, user *models.User, password, code string) bool {
+	refuse := func(status int, reason, message string) bool {
+		JSON(w, status, map[string]string{"error": message, "code": reason})
+		return false
+	}
+	if user.PasswordHash != nil {
+		if password == "" {
+			return refuse(http.StatusBadRequest, "password_required", "Enter your current password")
+		}
+		right, answered := h.passwords.checkOwnPassword(w, r, user, password)
+		if !right && !answered {
+			return refuse(http.StatusUnauthorized, "invalid_password", "Invalid password")
+		}
+		return right
+	}
+	if code == "" {
+		return refuse(http.StatusBadRequest, "tfa_required", "Enter the code from your authenticator app")
+	}
+	check, err := checkTfaCode(r.Context(), h.users, h.passwords.tfaReplay, h.passwords.tfaLockout.Apart("backup-codes"), user, code)
+	switch {
+	case err != nil:
+		if h.log != nil {
+			h.log.Error("tfa confirm code", "error", err)
+		}
+		return refuse(http.StatusServiceUnavailable, "temporarily_unavailable", "Two-factor verification unavailable")
+	case check.refused || check.locked:
+		return refuse(http.StatusTooManyRequests, "rate_limited", "Too many failed TFA attempts. Please try again later.")
+	case !check.ok:
+		return refuse(http.StatusBadRequest, "invalid_tfa_code", "Invalid verification code")
+	}
+	return true
+}
+
 // RegenerateBackupCodes handles POST /tfa/regenerate-backup-codes.
 func (h *TfaHandler) RegenerateBackupCodes(w http.ResponseWriter, r *http.Request) {
 	userID, _ := r.Context().Value(middleware.UserIDKey).(string)
@@ -271,6 +307,19 @@ func (h *TfaHandler) RegenerateBackupCodes(w http.ResponseWriter, r *http.Reques
 		Error(w, http.StatusBadRequest, "Two-factor authentication is not enabled for this account")
 		return
 	}
+	var req struct {
+		Password string `json:"password"`
+		Token    string `json:"token"`
+	}
+	if r.ContentLength != 0 {
+		if err := decodeJSON(r, &req); err != nil {
+			Error(w, http.StatusBadRequest, "Invalid request body")
+			return
+		}
+	}
+	if !h.ownerConfirms(w, r, user, strings.TrimSpace(req.Password), strings.TrimSpace(req.Token)) {
+		return
+	}
 
 	codes := util.GenerateBackupCodes(util.BackupCodeCount)
 	hashed, err := util.HashBackupCodes(codes)
@@ -282,7 +331,19 @@ func (h *TfaHandler) RegenerateBackupCodes(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	jsonStr := util.EncodeBackupCodesJSON(hashed)
-	if err := h.users.UpdateTfaBackupCodes(r.Context(), userID, &jsonStr); err != nil {
+	sessionID, _ := r.Context().Value(middleware.SessionIDKey).(string)
+	err = h.users.UpdateTfaBackupCodesRevoking(r.Context(), user, sessionID, &jsonStr, store.AccessRevocation{MCP: mcpRevocation(r, "backup_codes_regenerated")})
+	switch {
+	case errors.Is(err, store.ErrSessionEnded):
+		Error(w, http.StatusUnauthorized, "Session expired")
+		return
+	case errors.Is(err, store.ErrPasswordChanged):
+		Error(w, http.StatusConflict, "Your password was changed in the meantime. Try again with the current one")
+		return
+	case errors.Is(err, store.ErrTfaChanged):
+		Error(w, http.StatusConflict, "Two-factor authentication was changed in the meantime. Reload the page")
+		return
+	case err != nil:
 		if h.log != nil {
 			h.log.Error("tfa regenerate save", "error", err)
 		}

@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+	AlertCircle,
 	AlertTriangle,
 	Check,
 	ChevronDown,
@@ -8,11 +9,23 @@ import {
 	EyeOff,
 	KeyRound,
 	Loader2,
+	Lock,
 	X,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
+import LoadError from "../../components/LoadError";
+import PortalSignInSettings, {
+	portalSettingsQuery,
+} from "../../components/settings/PortalSignInSettings";
+import Toggle from "../../components/ui/Toggle";
+import { useAuth } from "../../contexts/AuthContext";
+import { useConfirm } from "../../contexts/ConfirmContext";
+import { useSettings } from "../../contexts/SettingsContext";
 import { useToast } from "../../contexts/ToastContext";
+import { NewSsoAccountsNote } from "../../ee/msp/manage/NewAccountsNote";
 import { oidcAPI, permissionsAPI } from "../../utils/api";
+import { failedToLoad } from "../../utils/loadErrors";
 
 const SSO_FALLBACK_DOCS_URL =
 	"https://patchmon.net/docs/patchmon-operator-guide#sso-provider-unreachable-password-login";
@@ -46,30 +59,26 @@ const ToggleCard = ({ label, description, checked, onChange, disabled }) => (
 				{description}
 			</p>
 		</div>
-		<button
-			type="button"
-			onClick={onChange}
+		<Toggle
+			checked={Boolean(checked)}
+			onChange={onChange}
 			disabled={disabled}
-			className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-md border-2 border-transparent transition-colors ${
-				checked ? "bg-primary-600" : "bg-secondary-300 dark:bg-secondary-600"
-			} disabled:opacity-50 disabled:cursor-not-allowed`}
-		>
-			<span
-				className={`inline-block h-5 w-5 transform rounded-md bg-white shadow transition ${
-					checked ? "translate-x-5" : "translate-x-0"
-				}`}
-			/>
-		</button>
+			ariaLabel={label}
+		/>
 	</div>
 );
 
 const OidcSettings = () => {
 	const queryClient = useQueryClient();
 	const toast = useToast();
+	const confirm = useConfirm();
+	const { hasPermission } = useAuth();
+	const { settings: publicSettings } = useSettings();
 	const [showSecret, setShowSecret] = useState(false);
 	const [secretInput, setSecretInput] = useState("");
 	const [showRoleMapping, setShowRoleMapping] = useState(false);
 	const [showSetupGuide, setShowSetupGuide] = useState(false);
+	const [refusal, setRefusal] = useState("");
 
 	// Local form state - only saved when user clicks Apply
 	const [isDirty, setIsDirty] = useState(false);
@@ -96,16 +105,23 @@ const OidcSettings = () => {
 	});
 
 	// Fetch OIDC settings
-	const { data: settings, isLoading: settingsLoading } = useQuery({
+	const settingsQuery = useQuery({
 		queryKey: ["oidcSettings"],
 		queryFn: () => oidcAPI.getSettings().then((res) => res.data),
 	});
+	const { data: settings, isLoading: settingsLoading } = settingsQuery;
+
+	const portalSettings = useQuery(portalSettingsQuery);
+	const portalFirstLoad =
+		portalSettings.isLoading && portalSettings.errorUpdateCount === 0;
 
 	// Fetch roles for dynamic role mapping table
-	const { data: rolesData } = useQuery({
+	const rolesQuery = useQuery({
 		queryKey: ["rolePermissions"],
 		queryFn: () => permissionsAPI.getRoles().then((res) => res.data),
 	});
+
+	const rolesData = rolesQuery.data;
 
 	// Sort roles: superadmin > admin > host_manager > user > readonly, then custom alphabetically
 	const sortedRoles = useMemo(() => {
@@ -157,13 +173,24 @@ const OidcSettings = () => {
 	// Update settings mutation
 	const updateMutation = useMutation({
 		mutationFn: (data) => oidcAPI.updateSettings(data),
+		onMutate: () => setRefusal(""),
 		onSuccess: () => {
 			queryClient.invalidateQueries({ queryKey: ["oidcSettings"] });
 			setSecretInput("");
 			setIsDirty(false);
 			toast.success("OIDC settings saved");
 		},
-		onError: (err) => {
+		onError: (err, payload) => {
+			if (err.response?.status === 409) {
+				setRefusal(err.response.data?.error || "OIDC settings were refused");
+				if (payload && "oidc_disable_local_auth" in payload) {
+					setForm((prev) => ({
+						...prev,
+						oidc_disable_local_auth: baseline?.oidc_disable_local_auth ?? false,
+					}));
+				}
+				return;
+			}
 			toast.error(err.response?.data?.error || "Failed to save OIDC settings");
 		},
 	});
@@ -171,6 +198,7 @@ const OidcSettings = () => {
 	// Import from .env mutation
 	const importMutation = useMutation({
 		mutationFn: () => oidcAPI.importFromEnv(),
+		onMutate: () => setRefusal(""),
 		onSuccess: () => {
 			queryClient.invalidateQueries({ queryKey: ["oidcSettings"] });
 			// The imported values are meant to land in the form, so drop the guard.
@@ -178,11 +206,35 @@ const OidcSettings = () => {
 			toast.success("OIDC settings imported from .env");
 		},
 		onError: (err) => {
+			if (err.response?.status === 409) {
+				setRefusal(err.response.data?.error || "Import from .env was refused");
+				return;
+			}
 			toast.error(err.response?.data?.error || "Failed to import from .env");
 		},
 	});
 
-	const handleToggleEnabled = () => {
+	const locked = settings?.custom_sso_locked === true;
+	const formDisabled = updateMutation.isPending || locked;
+	const canOpenLicence =
+		publicSettings?.admin_mode === true && hasPermission("can_manage_license");
+	const upgradeUrl =
+		typeof settings?.upgrade_url === "string" &&
+		settings.upgrade_url.startsWith("https://")
+			? settings.upgrade_url
+			: null;
+
+	const handleToggleEnabled = async () => {
+		if (locked) {
+			if (!settings?.oidc_enabled) return;
+			const confirmed = await confirm({
+				title: "Switch off SSO",
+				message:
+					"Your plan does not include single sign-on with your own identity provider. If you switch it off, you will not be able to switch it back on.",
+				confirmLabel: "Switch off SSO",
+			});
+			if (!confirmed) return;
+		}
 		updateMutation.mutate({
 			oidc_enabled: !settings?.oidc_enabled,
 		});
@@ -214,8 +266,13 @@ const OidcSettings = () => {
 	});
 
 	const handleApply = () => {
+		// Without loaded values the form holds blanks, and a blank clears the setting.
+		if (!baseline) {
+			toast.error("The SSO settings have not loaded. Reload the page.");
+			return;
+		}
 		const next = toPayload(form);
-		const prev = baseline ? toPayload(baseline) : {};
+		const prev = toPayload(baseline);
 		const payload = Object.fromEntries(
 			Object.entries(next).filter(([key, value]) => prev[key] !== value),
 		);
@@ -239,7 +296,7 @@ const OidcSettings = () => {
 		updateMutation.mutate({ oidc_client_secret: "" });
 	};
 
-	if (settingsLoading) {
+	if (settingsLoading || portalFirstLoad) {
 		return (
 			<div className="flex items-center justify-center h-64">
 				<Loader2 className="h-8 w-8 animate-spin text-primary-500" />
@@ -247,22 +304,70 @@ const OidcSettings = () => {
 		);
 	}
 
+	if (failedToLoad(settingsQuery)) {
+		return (
+			<div className="space-y-6">
+				<PortalSignInSettings />
+				<LoadError query={settingsQuery} what="the SSO settings" />
+			</div>
+		);
+	}
+
 	return (
 		<div className="space-y-6">
-			{/* Header */}
-			<div className="flex items-center gap-3">
-				<div className="p-2 rounded-lg bg-primary-600">
-					<KeyRound className="h-6 w-6 text-white" />
+			<PortalSignInSettings />
+			{locked && (
+				<div
+					role="status"
+					className="bg-primary-50 dark:bg-primary-900/20 border border-primary-200 dark:border-primary-800 rounded-lg p-4"
+				>
+					<div className="flex items-start gap-3">
+						<Lock className="h-5 w-5 text-primary-600 dark:text-primary-400 flex-shrink-0 mt-0.5" />
+						<div className="flex-1 min-w-0">
+							<h3 className="font-medium text-primary-800 dark:text-primary-200">
+								Single sign-on with your own identity provider is not included
+								in your plan
+							</h3>
+							<p className="text-sm text-primary-700 dark:text-primary-300 mt-1">
+								{settings?.oidc_enabled
+									? "Sign-in through the provider already set up here keeps working. You can switch it off, but you cannot change it or switch it back on."
+									: "Upgrade your plan to connect your own identity provider. The settings below cannot be changed until then."}
+							</p>
+							{canOpenLicence ? (
+								<Link
+									to="/settings/licence"
+									className="btn-primary inline-flex items-center min-h-[44px] mt-3"
+								>
+									Open Licence settings
+								</Link>
+							) : upgradeUrl ? (
+								<a
+									href={upgradeUrl}
+									target="_blank"
+									rel="noopener noreferrer"
+									className="btn-primary inline-flex items-center min-h-[44px] mt-3"
+								>
+									View plans
+								</a>
+							) : (
+								<p className="text-sm text-primary-700 dark:text-primary-300 mt-2">
+									Ask the person who manages billing for your account.
+								</p>
+							)}
+						</div>
+					</div>
 				</div>
-				<div>
-					<h1 className="text-xl font-semibold text-secondary-900 dark:text-white">
-						OIDC / SSO
-					</h1>
-					<p className="text-sm text-secondary-500 dark:text-white">
-						Allow users to sign in with OpenID Connect (SSO)
+			)}
+
+			{settings?.managed_by_server && (
+				<div className="flex items-start gap-3 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg p-4">
+					<AlertTriangle className="h-5 w-5 text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" />
+					<p className="text-sm text-amber-800 dark:text-amber-200">
+						Single sign-on is managed by the server. What you save here takes
+						effect only when the server no longer sets it.
 					</p>
 				</div>
-			</div>
+			)}
 
 			{/* Import banner when configured via .env */}
 			{settings?.configured_via_env && (
@@ -297,7 +402,7 @@ const OidcSettings = () => {
 							<button
 								type="button"
 								onClick={() => importMutation.mutate()}
-								disabled={importMutation.isPending}
+								disabled={importMutation.isPending || locked}
 								className="mt-3 px-4 py-2 text-sm font-medium text-amber-800 dark:text-amber-200 bg-amber-100 dark:bg-amber-900/40 border border-amber-300 dark:border-amber-700 rounded-md hover:bg-amber-200 dark:hover:bg-amber-900/60 disabled:opacity-50 disabled:cursor-not-allowed"
 							>
 								{importMutation.isPending ? (
@@ -319,6 +424,17 @@ const OidcSettings = () => {
 				<h3 className="font-medium text-secondary-900 dark:text-white mb-4">
 					Configuration
 				</h3>
+				{refusal && (
+					<div
+						role="alert"
+						className="mb-4 flex gap-2 bg-danger-50 dark:bg-danger-900/30 border border-danger-200 dark:border-danger-700 rounded-md p-3"
+					>
+						<AlertCircle className="h-5 w-5 flex-shrink-0 text-danger-600 dark:text-danger-400" />
+						<p className="text-sm text-danger-700 dark:text-danger-300">
+							{refusal}
+						</p>
+					</div>
+				)}
 				<div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
 					{/* Enable OIDC */}
 					<ToggleCard
@@ -326,7 +442,9 @@ const OidcSettings = () => {
 						description="Allow users to log in with IdP"
 						checked={settings?.oidc_enabled ?? false}
 						onChange={handleToggleEnabled}
-						disabled={updateMutation.isPending}
+						disabled={
+							updateMutation.isPending || (locked && !settings?.oidc_enabled)
+						}
 					/>
 					{/* Enforce HTTPS */}
 					<ToggleCard
@@ -336,7 +454,7 @@ const OidcSettings = () => {
 						onChange={() =>
 							handleFieldChange("oidc_enforce_https", !form.oidc_enforce_https)
 						}
-						disabled={updateMutation.isPending}
+						disabled={formDisabled}
 					/>
 					{/* Sync roles */}
 					<ToggleCard
@@ -346,7 +464,7 @@ const OidcSettings = () => {
 						onChange={() =>
 							handleFieldChange("oidc_sync_roles", !form.oidc_sync_roles)
 						}
-						disabled={updateMutation.isPending}
+						disabled={formDisabled}
 					/>
 					{/* Disable local auth */}
 					<ToggleCard
@@ -359,7 +477,7 @@ const OidcSettings = () => {
 								!form.oidc_disable_local_auth,
 							)
 						}
-						disabled={updateMutation.isPending}
+						disabled={formDisabled}
 					/>
 					{/* Password login while the IdP is unreachable */}
 					<ToggleCard
@@ -384,7 +502,7 @@ const OidcSettings = () => {
 								!form.oidc_local_auth_fallback,
 							)
 						}
-						disabled={updateMutation.isPending || !form.oidc_disable_local_auth}
+						disabled={formDisabled || !form.oidc_disable_local_auth}
 					/>
 					{/* Auto-create users */}
 					<ToggleCard
@@ -397,7 +515,7 @@ const OidcSettings = () => {
 								!form.oidc_auto_create_users,
 							)
 						}
-						disabled={updateMutation.isPending}
+						disabled={formDisabled}
 					/>
 					{/* Trust unverified email */}
 					<ToggleCard
@@ -410,9 +528,10 @@ const OidcSettings = () => {
 								!form.oidc_trust_unverified_email,
 							)
 						}
-						disabled={updateMutation.isPending}
+						disabled={formDisabled}
 					/>
 				</div>
+				<NewSsoAccountsNote />
 				{form.oidc_trust_unverified_email && (
 					<div className="mt-4 p-3 rounded-md bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800">
 						<p className="text-sm font-medium text-amber-800 dark:text-amber-200">
@@ -465,7 +584,7 @@ const OidcSettings = () => {
 							onChange={(e) =>
 								handleFieldChange("oidc_issuer_url", e.target.value)
 							}
-							disabled={updateMutation.isPending}
+							disabled={formDisabled}
 							placeholder="https://your-idp.com/realms/your-realm"
 							className="w-full px-3 py-2 bg-white dark:bg-secondary-900 border border-secondary-300 dark:border-secondary-600 rounded-md text-secondary-900 dark:text-white focus:ring-2 focus:ring-primary-500 focus:border-primary-500 placeholder-secondary-400"
 						/>
@@ -486,7 +605,7 @@ const OidcSettings = () => {
 							onChange={(e) =>
 								handleFieldChange("oidc_client_id", e.target.value)
 							}
-							disabled={updateMutation.isPending}
+							disabled={formDisabled}
 							placeholder="Enter your OIDC Client ID"
 							className="w-full px-3 py-2 bg-white dark:bg-secondary-900 border border-secondary-300 dark:border-secondary-600 rounded-md text-secondary-900 dark:text-white focus:ring-2 focus:ring-primary-500 focus:border-primary-500 placeholder-secondary-400"
 						/>
@@ -517,7 +636,7 @@ const OidcSettings = () => {
 									type={showSecret ? "text" : "password"}
 									value={secretInput}
 									onChange={(e) => setSecretInput(e.target.value)}
-									disabled={updateMutation.isPending}
+									disabled={formDisabled}
 									placeholder={
 										settings?.oidc_client_secret_set
 											? "Enter new secret to replace"
@@ -540,8 +659,8 @@ const OidcSettings = () => {
 							<button
 								type="button"
 								onClick={handleSaveSecret}
-								disabled={!secretInput.trim() || updateMutation.isPending}
-								className="px-4 py-2 text-sm font-medium text-white bg-primary-600 rounded-md hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed"
+								disabled={!secretInput.trim() || formDisabled}
+								className="btn-primary disabled:opacity-50 disabled:cursor-not-allowed"
 							>
 								Save
 							</button>
@@ -549,7 +668,7 @@ const OidcSettings = () => {
 								<button
 									type="button"
 									onClick={handleClearSecret}
-									disabled={updateMutation.isPending}
+									disabled={formDisabled}
 									className="px-3 py-2 text-sm font-medium text-red-700 dark:text-red-400 border border-red-300 dark:border-red-700 rounded-md hover:bg-red-50 dark:hover:bg-red-900/20"
 								>
 									<X className="h-4 w-4" />
@@ -588,7 +707,7 @@ const OidcSettings = () => {
 							onChange={(e) =>
 								handleFieldChange("oidc_redirect_uri", e.target.value)
 							}
-							disabled={updateMutation.isPending}
+							disabled={formDisabled}
 							placeholder="Leave empty to use callback URL above"
 							className="w-full px-3 py-2 bg-white dark:bg-secondary-900 border border-secondary-300 dark:border-secondary-600 rounded-md text-secondary-900 dark:text-white focus:ring-2 focus:ring-primary-500 focus:border-primary-500 placeholder-secondary-400"
 						/>
@@ -607,7 +726,7 @@ const OidcSettings = () => {
 							type="text"
 							value={form.oidc_scopes}
 							onChange={(e) => handleFieldChange("oidc_scopes", e.target.value)}
-							disabled={updateMutation.isPending}
+							disabled={formDisabled}
 							placeholder="openid email profile groups"
 							className="w-full px-3 py-2 bg-white dark:bg-secondary-900 border border-secondary-300 dark:border-secondary-600 rounded-md text-secondary-900 dark:text-white focus:ring-2 focus:ring-primary-500 focus:border-primary-500 placeholder-secondary-400"
 						/>
@@ -628,7 +747,7 @@ const OidcSettings = () => {
 							onChange={(e) =>
 								handleFieldChange("oidc_button_text", e.target.value)
 							}
-							disabled={updateMutation.isPending}
+							disabled={formDisabled}
 							placeholder="Login with SSO"
 							className="w-full px-3 py-2 bg-white dark:bg-secondary-900 border border-secondary-300 dark:border-secondary-600 rounded-md text-secondary-900 dark:text-white focus:ring-2 focus:ring-primary-500 focus:border-primary-500 placeholder-secondary-400"
 						/>
@@ -639,8 +758,8 @@ const OidcSettings = () => {
 						<button
 							type="button"
 							onClick={handleApply}
-							disabled={updateMutation.isPending}
-							className="px-4 py-2 text-sm font-medium text-white bg-primary-600 rounded-md hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed"
+							disabled={formDisabled}
+							className="btn-primary disabled:opacity-50 disabled:cursor-not-allowed"
 						>
 							{updateMutation.isPending ? (
 								<>
@@ -694,14 +813,15 @@ const OidcSettings = () => {
 								</p>
 							</div>
 						)}
-						<div className="overflow-x-auto rounded-lg border border-secondary-200 dark:border-secondary-600">
+						<LoadError query={rolesQuery} what="the roles" compact />
+						<div className="overflow-x-auto rounded-xl border border-secondary-200 dark:border-secondary-600">
 							<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 								<thead className="bg-secondary-50 dark:bg-secondary-700">
 									<tr>
-										<th className="px-4 py-3 text-left text-xs font-medium text-secondary-500 dark:text-secondary-300 uppercase tracking-wider">
+										<th className="px-4 py-3 text-left text-xs font-medium text-secondary-500 dark:text-secondary-300">
 											PatchMon Role
 										</th>
-										<th className="px-4 py-3 text-left text-xs font-medium text-secondary-500 dark:text-secondary-300 uppercase tracking-wider">
+										<th className="px-4 py-3 text-left text-xs font-medium text-secondary-500 dark:text-secondary-300">
 											OIDC Mapped Role (IdP Group Name)
 										</th>
 									</tr>
@@ -719,13 +839,18 @@ const OidcSettings = () => {
 												onChange={(e) =>
 													handleFieldChange("oidc_default_role", e.target.value)
 												}
-												disabled={updateMutation.isPending}
+												disabled={formDisabled}
 												placeholder={ROLE_MAPPING_DEFAULTS.oidc_default_role}
 												className="w-full max-w-xs px-3 py-2 text-sm bg-white dark:bg-secondary-900 border border-secondary-300 dark:border-secondary-600 rounded-md text-secondary-900 dark:text-white focus:ring-2 focus:ring-primary-500 focus:border-primary-500"
 											/>
 											<p className="text-xs text-secondary-500 mt-1">
 												Role when no IdP group matches
 											</p>
+											{settings?.managed_server && (
+												<p className="text-xs text-secondary-500 mt-1">
+													As the default role, superadmin counts as user.
+												</p>
+											)}
 										</td>
 									</tr>
 									{sortedRoles.map((r) => {
@@ -748,7 +873,7 @@ const OidcSettings = () => {
 															onChange={(e) =>
 																handleFieldChange(fieldName, e.target.value)
 															}
-															disabled={updateMutation.isPending}
+															disabled={formDisabled}
 															placeholder={
 																ROLE_MAPPING_DEFAULTS[fieldName] || r.role
 															}

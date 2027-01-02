@@ -1,8 +1,14 @@
 package handler
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/social"
 )
 
@@ -93,4 +99,44 @@ func TestApplyInjectedStat_MalformedValueKeepsDefault(t *testing.T) {
 	if link.Stat != "2.7K" {
 		t.Errorf("got stat %q, want the compiled-in default to survive", link.Stat)
 	}
+}
+
+func TestDefaultCommunityLinks_IncludesSystemStatus(t *testing.T) {
+	for _, l := range defaultCommunityLinks {
+		if l.ID == "status" {
+			if l.URL != "https://feedback.patchmon.net/status" || l.Label != "System Status" {
+				t.Fatalf("status link = %+v", l)
+			}
+			return
+		}
+	}
+	t.Fatal("status link missing from defaultCommunityLinks")
+}
+
+func TestPortalLink(t *testing.T) {
+	inEveryKind(t, func(t *testing.T, kind hostctx.Kind, ctx context.Context) {
+		for handoff, want := range map[string]string{
+			"":                                  "https://portal.patchmon.net",
+			"https://portal.example.test/start": "https://portal.example.test",
+		} {
+			if kind == hostctx.KindWorkspace {
+				want = ""
+			}
+			rec := httptest.NewRecorder()
+			NewCommunityHandler(&config.Config{PortalHandoffURL: handoff}).GetLinks(rec, httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ctx))
+			var got CommunityLinksResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			url := ""
+			for _, l := range got.Links {
+				if l.ID == "portal" {
+					url = l.URL
+				}
+			}
+			if url != want {
+				t.Errorf("PORTAL_HANDOFF_URL %q: portal link %q, want %q", handoff, url, want)
+			}
+		}
+	})
 }

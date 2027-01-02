@@ -203,6 +203,10 @@ type fixedLocalAuthPolicy struct {
 	fallback string
 }
 
+func (p fixedLocalAuthPolicy) LocalAuthConfiguredOff(context.Context) bool {
+	return p.disabled || p.fallback != ""
+}
+
 func (p fixedLocalAuthPolicy) LocalAuthDecision(context.Context) (bool, string) {
 	return p.disabled, p.fallback
 }
@@ -412,7 +416,7 @@ func TestOidcProviderNeedsTwoFailuresInARow(t *testing.T) {
 	}
 }
 
-func TestOidcLocalAuthDisabledRequiresWorkingSSOConfig(t *testing.T) {
+func TestOidcLocalAuthDisabledRequiresWorkingContextConfig(t *testing.T) {
 	t.Parallel()
 
 	entry := func(valid, disable bool) *OidcHandler {

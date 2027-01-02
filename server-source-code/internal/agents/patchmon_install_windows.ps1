@@ -1,6 +1,7 @@
 # PatchMon Agent Installation Script for Windows (Server-Provided Version)
 # The server injects PATCHMON_SERVER_URL, PATCHMON_BOOTSTRAP_TOKEN, PATCHMON_IGNORE_SSL
-# and PATCHMON_HOST_ID as env vars at the top of this script before serving it.
+# and PATCHMON_HOST_ID as env vars at the top of this script before serving it. The token is empty when the
+# command that runs this script sets PATCHMON_API_ID and PATCHMON_API_KEY itself.
 
 $ErrorActionPreference = "Stop"
 
@@ -76,11 +77,579 @@ function Show-AgentLaunchFailure {
     Write-Host "   - No Windows service created, so nothing is running yet" -ForegroundColor Gray
 }
 
+$PrivateDirSddl = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+$DataDirSddl = $PrivateDirSddl + "S:(ML;;NW;;;HI)"
+$PrivateFileSddl = "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)"
+$PrivilegedSids = @("S-1-5-18", "S-1-5-32-544", "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464")
+$AgentDirs = @("keys", "update", "winget-tmp", "baseline-tmp")
+
+$PatchMonAclSource = @'
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
+
+public static class PatchMonAcl
+{
+    const uint ReadControl = 0x00020000, WriteDac = 0x00040000, WriteOwner = 0x00080000, Delete = 0x00010000;
+    const uint FileReadAttributes = 0x80, ShareReadWrite = 0x3, OpenExisting = 3;
+    const uint NoFollow = 0x02000000 | 0x00200000;
+    const uint AttrDirectory = 0x10, AttrReparse = 0x400;
+    const uint OwnerInfo = 0x1, DaclInfo = 0x4, LabelInfo = 0x10;
+    const int MandatoryLabelAce = 0x11, HighIntegrityRid = 0x3000;
+    static readonly string[] Privileged = { "S-1-5-18", "S-1-5-32-544", "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464" };
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct SecurityAttributes { public int Length; public IntPtr Descriptor; public int Inherit; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct FileInfo
+    {
+        public uint Attributes, CreatedLow, CreatedHigh, AccessedLow, AccessedHigh, WrittenLow, WrittenHigh;
+        public uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+    }
+
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool ConvertStringSecurityDescriptorToSecurityDescriptorW(string sddl, uint revision, out IntPtr sd, IntPtr size);
+    [DllImport("advapi32.dll")]
+    static extern uint GetSecurityDescriptorLength(IntPtr sd);
+    [DllImport("advapi32.dll")]
+    static extern uint GetSecurityInfo(IntPtr handle, int type, uint info, IntPtr owner, IntPtr group, IntPtr dacl, IntPtr sacl, out IntPtr sd);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool SetKernelObjectSecurity(IntPtr handle, uint info, IntPtr sd);
+    [DllImport("kernel32.dll")]
+    static extern IntPtr LocalFree(IntPtr p);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool CreateDirectoryW(string path, ref SecurityAttributes sa);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern IntPtr CreateFileW(string name, uint access, uint share, IntPtr sa, uint disposition, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool GetFileInformationByHandle(IntPtr handle, out FileInfo info);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool SetFileInformationByHandle(IntPtr handle, int infoClass, ref byte deleteFile, uint size);
+
+    static IntPtr Descriptor(string sddl)
+    {
+        IntPtr sd;
+        if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1, out sd, IntPtr.Zero)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        return sd;
+    }
+
+    static IntPtr Open(string path, uint access)
+    {
+        IntPtr h = CreateFileW(path, access, ShareReadWrite, IntPtr.Zero, OpenExisting, NoFollow, IntPtr.Zero);
+        if (h == new IntPtr(-1)) throw new Win32Exception(Marshal.GetLastWin32Error(), path);
+        return h;
+    }
+
+    static uint Attributes(IntPtr h)
+    {
+        FileInfo info;
+        if (!GetFileInformationByHandle(h, out info)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        return info.Attributes;
+    }
+
+    static RawSecurityDescriptor Read(IntPtr h)
+    {
+        IntPtr sd;
+        uint rc = GetSecurityInfo(h, 1, OwnerInfo | DaclInfo, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, out sd);
+        if (rc != 0) throw new Win32Exception((int)rc);
+        try
+        {
+            byte[] raw = new byte[GetSecurityDescriptorLength(sd)];
+            Marshal.Copy(sd, raw, 0, raw.Length);
+            return new RawSecurityDescriptor(raw, 0);
+        }
+        finally { LocalFree(sd); }
+    }
+
+    static bool IsPrivileged(SecurityIdentifier sid)
+    {
+        return sid != null && Array.IndexOf(Privileged, sid.Value) >= 0;
+    }
+
+    static bool IsPrivate(RawSecurityDescriptor sd)
+    {
+        if (!IsPrivileged(sd.Owner) || sd.DiscretionaryAcl == null) return false;
+        foreach (GenericAce ace in sd.DiscretionaryAcl)
+        {
+            switch (ace.AceType)
+            {
+                case AceType.AccessDenied:
+                case AceType.AccessDeniedObject:
+                case AceType.AccessDeniedCallback:
+                case AceType.AccessDeniedCallbackObject:
+                    continue;
+                case AceType.AccessAllowed:
+                case AceType.AccessAllowedCallback:
+                    if (IsPrivileged(((KnownAce)ace).SecurityIdentifier)) continue;
+                    return false;
+                default:
+                    return false;
+            }
+        }
+        return true;
+    }
+
+    public static string Inspect(string path)
+    {
+        IntPtr h;
+        try { h = Open(path, FileReadAttributes); }
+        catch (Win32Exception e)
+        {
+            if (e.NativeErrorCode == 2 || e.NativeErrorCode == 3) return null;
+            throw;
+        }
+        try
+        {
+            uint a = Attributes(h);
+            if ((a & AttrReparse) != 0) return "reparse";
+            if ((a & AttrDirectory) == 0) return "file";
+        }
+        finally { CloseHandle(h); }
+        try { h = Open(path, ReadControl | FileReadAttributes); }
+        catch (Win32Exception e)
+        {
+            if (e.NativeErrorCode == 5) return "unreadable";
+            throw;
+        }
+        try
+        {
+            if ((Attributes(h) & AttrReparse) != 0) return "reparse";
+            return Read(h).Owner.Value;
+        }
+        finally { CloseHandle(h); }
+    }
+
+    public static bool OwnedByPrivileged(string path)
+    {
+        IntPtr h = Open(path, ReadControl | FileReadAttributes);
+        try { return IsPrivileged(Read(h).Owner); }
+        finally { CloseHandle(h); }
+    }
+
+    public static bool LabelIsHigh(byte[] sd)
+    {
+        if (sd == null || sd.Length < 20 || (BitConverter.ToUInt16(sd, 2) & 0x8010) != 0x8010) return false;
+        int acl = (int)BitConverter.ToUInt32(sd, 12);
+        if (acl < 20 || acl + 8 > sd.Length) return false;
+        int count = BitConverter.ToUInt16(sd, acl + 4), ace = acl + 8;
+        for (int i = 0; i < count; i++)
+        {
+            if (ace + 4 > sd.Length) return false;
+            int type = sd[ace], flags = sd[ace + 1], size = BitConverter.ToUInt16(sd, ace + 2);
+            if (size < 4 || ace + size > sd.Length) return false;
+            int sid = ace + 8;
+            if (type == MandatoryLabelAce && (flags & 0x18) == 0 && size >= 20 && sd[sid + 1] == 1 &&
+                sd[sid + 2] == 0 && sd[sid + 3] == 0 && sd[sid + 4] == 0 && sd[sid + 5] == 0 && sd[sid + 6] == 0 && sd[sid + 7] == 16 &&
+                BitConverter.ToUInt32(sd, sid + 8) >= HighIntegrityRid) return true;
+            ace += size;
+        }
+        return false;
+    }
+
+    public static bool HasAgentLabel(string path)
+    {
+        IntPtr h = Open(path, ReadControl | FileReadAttributes);
+        try
+        {
+            if ((Attributes(h) & AttrReparse) != 0) return false;
+            IntPtr sd;
+            uint rc = GetSecurityInfo(h, 1, LabelInfo, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, out sd);
+            if (rc != 0) throw new Win32Exception((int)rc);
+            try
+            {
+                byte[] raw = new byte[GetSecurityDescriptorLength(sd)];
+                Marshal.Copy(sd, raw, 0, raw.Length);
+                return LabelIsHigh(raw);
+            }
+            finally { LocalFree(sd); }
+        }
+        finally { CloseHandle(h); }
+    }
+
+    public static void CreateDirectory(string path, string sddl)
+    {
+        IntPtr sd = Descriptor(sddl);
+        try
+        {
+            SecurityAttributes sa = new SecurityAttributes();
+            sa.Length = Marshal.SizeOf(typeof(SecurityAttributes));
+            sa.Descriptor = sd;
+            if (!CreateDirectoryW(path, ref sa)) throw new Win32Exception(Marshal.GetLastWin32Error(), path);
+        }
+        finally { LocalFree(sd); }
+    }
+
+    public static void Lock(string path, string sddl, bool requirePrivilegedOwner)
+    {
+        IntPtr h = Open(path, ReadControl | WriteDac | WriteOwner | FileReadAttributes);
+        try
+        {
+            if ((Attributes(h) & AttrReparse) != 0) throw new IOException(path + " is a link");
+            if (requirePrivilegedOwner && !IsPrivileged(Read(h).Owner)) throw new IOException(path + " is not owned by SYSTEM or Administrators");
+            IntPtr sd = Descriptor(sddl);
+            try
+            {
+                uint info = OwnerInfo | DaclInfo | (sddl.Contains("S:") ? LabelInfo : 0);
+                if (!SetKernelObjectSecurity(h, info, sd)) throw new Win32Exception(Marshal.GetLastWin32Error(), path);
+            }
+            finally { LocalFree(sd); }
+        }
+        finally { CloseHandle(h); }
+    }
+
+    public static string LockEntry(string path, string dirSddl, string fileSddl)
+    {
+        IntPtr h;
+        try { h = Open(path, ReadControl | WriteDac | WriteOwner | FileReadAttributes); }
+        catch (Win32Exception e)
+        {
+            if (e.NativeErrorCode == 5) return "foreign";
+            throw;
+        }
+        try
+        {
+            uint a = Attributes(h);
+            if ((a & AttrReparse) != 0) return "reparse";
+            if (!IsPrivileged(Read(h).Owner)) return "foreign";
+            bool dir = (a & AttrDirectory) != 0;
+            IntPtr sd = Descriptor(dir ? dirSddl : fileSddl);
+            try
+            {
+                if (!SetKernelObjectSecurity(h, OwnerInfo | DaclInfo, sd)) throw new Win32Exception(Marshal.GetLastWin32Error(), path);
+            }
+            finally { LocalFree(sd); }
+            return dir ? "dir" : "file";
+        }
+        finally { CloseHandle(h); }
+    }
+
+    public static bool RemovePrivateTree(string path)
+    {
+        return RemovePrivateTree(path, null);
+    }
+
+    public static bool RemovePrivateTree(string path, List<string> left)
+    {
+        IntPtr h;
+        try { h = Open(path, Delete | ReadControl | FileReadAttributes); }
+        catch (Win32Exception e)
+        {
+            if (e.NativeErrorCode == 2 || e.NativeErrorCode == 3) return true;
+            if (left != null) left.Add(path);
+            return false;
+        }
+        try
+        {
+            uint a = Attributes(h);
+            bool removed;
+            if ((a & AttrReparse) != 0 || (a & AttrDirectory) == 0)
+            {
+                removed = MarkDeleted(h);
+            }
+            else if (!IsPrivate(Read(h)))
+            {
+                removed = false;
+            }
+            else
+            {
+                bool all = true;
+                foreach (string child in Directory.GetFileSystemEntries(path))
+                {
+                    if (!RemovePrivateTree(child, left)) all = false;
+                }
+                if (!all) return false;
+                removed = MarkDeleted(h);
+            }
+            if (!removed && left != null) left.Add(path);
+            return removed;
+        }
+        finally { CloseHandle(h); }
+    }
+
+    static bool MarkDeleted(IntPtr h)
+    {
+        byte deleteFile = 1;
+        return SetFileInformationByHandle(h, 4, ref deleteFile, 1);
+    }
+}
+'@
+
+# Windows PowerShell compiles this through TEMP and then loads the result, so only administrators may write there.
+function Import-AclHelper {
+    param([Parameter(Mandatory = $true)] [string]$BuildDir)
+    if ("PatchMonAcl" -as [type]) { return }
+    $savedTemp = $env:TEMP
+    $savedTmp = $env:TMP
+    $env:TEMP = $BuildDir
+    $env:TMP = $BuildDir
+    try {
+        Add-Type -TypeDefinition $PatchMonAclSource -Language CSharp
+    } finally {
+        $env:TEMP = $savedTemp
+        $env:TMP = $savedTmp
+    }
+}
+
+function Get-PathState {
+    param([Parameter(Mandatory = $true)] [string]$Path)
+    return [PatchMonAcl]::Inspect($Path)
+}
+
+function Test-HasAgentLabel {
+    param([Parameter(Mandatory = $true)] [string]$Path)
+    return [PatchMonAcl]::HasAgentLabel($Path)
+}
+
+function Set-PathSecurity {
+    param([Parameter(Mandatory = $true)] [string]$Path, [Parameter(Mandatory = $true)] [string]$Sddl, [switch]$RequirePrivilegedOwner)
+    [PatchMonAcl]::Lock($Path, $Sddl, [bool]$RequirePrivilegedOwner)
+}
+
+function Protect-PathEntry {
+    param([Parameter(Mandatory = $true)] [string]$Path)
+    return [PatchMonAcl]::LockEntry($Path, $PrivateDirSddl, $PrivateFileSddl)
+}
+
+function New-SecureDirectory {
+    param([Parameter(Mandatory = $true)] [string]$Path, [Parameter(Mandatory = $true)] [string]$Sddl)
+    [PatchMonAcl]::CreateDirectory($Path, $Sddl)
+}
+
+function Test-PrivilegedOwner {
+    param([Parameter(Mandatory = $true)] [string]$Path)
+    return [PatchMonAcl]::OwnedByPrivileged($Path)
+}
+
+function Remove-TreeIfPrivate {
+    param([Parameter(Mandatory = $true)] [string]$Path)
+    return [PatchMonAcl]::RemovePrivateTree($Path)
+}
+
+# Never $env:TEMP: any local user can create files in C:\Windows\Temp, which is TEMP when this runs as SYSTEM.
+function New-DownloadDirectory {
+    param([Parameter(Mandatory = $true)] [string]$Parent)
+    $path = Join-Path $Parent ("download-" + [guid]::NewGuid().ToString("N"))
+    New-SecureDirectory -Path $path -Sddl $PrivateDirSddl
+    return $path
+}
+
+# A slow first start is not a failed install. The agent reports Running before its start checks finish, so look again.
+function Wait-AgentService {
+    param([Parameter(Mandatory = $true)] [string]$Name)
+    try {
+        $svc = Get-Service -Name $Name -ErrorAction Stop
+        if ($svc.Status -ne "Running") { Start-Service -Name $Name -ErrorAction Stop }
+        $svc.WaitForStatus("Running", "00:00:30")
+        Start-Sleep -Seconds 3
+        $svc.Refresh()
+        return $svc.Status -eq "Running"
+    } catch {
+        return $false
+    }
+}
+
+function Remove-DownloadDirectory {
+    param([Parameter(Mandatory = $true)] [string]$Path)
+    try {
+        Remove-Item -LiteralPath $Path -Recurse -Force
+    } catch {
+        Write-Warning "Could not delete the temporary folder $Path. It is safe to delete it by hand."
+    }
+}
+
+$UnlabelledVerdict = "it has no integrity label, so an earlier installer may have adopted a folder a local user created"
+$MovedThisRun = [System.Collections.Generic.List[string]]::new()
+
+function Get-ConfigDirVerdict {
+    param([Parameter(Mandatory = $true)] [string]$Path, [Parameter(Mandatory = $true)] [bool]$FirstInstall)
+    $state = Get-PathState -Path $Path
+    if ($null -eq $state) { return "absent" }
+    if ($FirstInstall) { return "it existed before the agent was installed" }
+    if ($state -eq "reparse") { return "it is a link" }
+    if ($state -eq "file") { return "it is not a directory" }
+    if ($PrivilegedSids -notcontains $state) { return "it is not owned by SYSTEM or Administrators" }
+    if (-not (Test-HasAgentLabel -Path $Path)) { return $UnlabelledVerdict }
+    return "trusted"
+}
+
+function Move-PathNoFollow {
+    param([Parameter(Mandatory = $true)] [string]$Path, [Parameter(Mandatory = $true)] [string]$Destination)
+    if ([System.IO.File]::GetAttributes($Path) -band [System.IO.FileAttributes]::Directory) {
+        [System.IO.Directory]::Move($Path, $Destination)
+    } else {
+        [System.IO.File]::Move($Path, $Destination)
+    }
+}
+
+function Protect-ConfigEntry {
+    param([Parameter(Mandatory = $true)] [string]$Path, [Parameter(Mandatory = $true)] [string]$Root)
+    try {
+        $state = Protect-PathEntry -Path $Path
+    } catch {
+        Write-Warning "Could not secure $Path. It may be readable by other local users until its permissions are corrected."
+        return
+    }
+    if ($state -eq "reparse") {
+        Write-Warning "Left $Path unchanged because it is a link."
+        return
+    }
+    if ($state -eq "foreign") {
+        $aside = Join-Path $Root ([System.IO.Path]::GetFileName($Path) + ".untrusted-" + [guid]::NewGuid().ToString("N"))
+        try {
+            Move-PathNoFollow -Path $Path -Destination $aside
+            $script:MovedThisRun.Add($aside)
+            Write-Warning "Moved $Path to $aside because SYSTEM or Administrators do not own it."
+        } catch {
+            Write-Warning "Could not move $Path aside, and SYSTEM or Administrators do not own it: $($_.Exception.Message)"
+        }
+        return
+    }
+    if ($state -eq "dir") {
+        foreach ($child in [System.IO.Directory]::GetFileSystemEntries($Path)) {
+            if ([System.IO.Path]::GetFileName($child) -like "*.untrusted-*") { continue }
+            Protect-ConfigEntry -Path $child -Root $Root
+        }
+    }
+}
+
+function Initialize-ConfigDir {
+    param([Parameter(Mandatory = $true)] [string]$Path, [Parameter(Mandatory = $true)] [bool]$FirstInstall, [Parameter(Mandatory = $true)] [bool]$HaveCredentials)
+    $verdict = Get-ConfigDirVerdict -Path $Path -FirstInstall $FirstInstall
+    if ($verdict -eq $UnlabelledVerdict -and -not $HaveCredentials) {
+        throw "$Path must be rebuilt because $verdict, and this run has no API credentials to configure the new one with. Nothing was changed. Run the install command from PatchMon, which carries an enrolment token."
+    }
+    $aside = $null
+    if ($verdict -ne "absent" -and $verdict -ne "trusted") {
+        $aside = "$Path.untrusted-" + [guid]::NewGuid().ToString("N")
+        Write-Host "Moving $Path aside to $aside because $verdict." -ForegroundColor Yellow
+        try {
+            Move-PathNoFollow -Path $Path -Destination $aside
+        } catch {
+            throw "Could not move $Path aside: $($_.Exception.Message) A process has something inside it open. With the PatchMon service stopped, that may be another local account holding it to block the install. Find the process holding it (Resource Monitor, Associated Handles), end it and run the installer again."
+        }
+    }
+    if ($verdict -eq "trusted") {
+        Set-PathSecurity -Path $Path -Sddl $DataDirSddl -RequirePrivilegedOwner
+        foreach ($entry in [System.IO.Directory]::GetFileSystemEntries($Path)) {
+            $name = [System.IO.Path]::GetFileName($entry)
+            if ($AgentDirs -contains $name -or $name -like "*.untrusted-*") { continue }
+            Protect-ConfigEntry -Path $entry -Root $Path
+        }
+    } else {
+        try {
+            New-SecureDirectory -Path $Path -Sddl $DataDirSddl
+        } catch {
+            throw "Could not create ${Path}: $($_.Exception.Message) If it exists again, something recreated it after it was moved aside, possibly another local account blocking the install. Find what creates it and run the installer again."
+        }
+    }
+    return $aside
+}
+
+# Read from the listing of the parent folder, because the entry itself may deny access.
+function Test-IsLinkEntry {
+    param([Parameter(Mandatory = $true)] [string]$Path)
+    $name = [System.IO.Path]::GetFileName($Path)
+    $parent = New-Object System.IO.DirectoryInfo ([System.IO.Path]::GetDirectoryName($Path))
+    foreach ($entry in $parent.GetFileSystemInfos($name)) {
+        if ($entry.Name -eq $name -and ($entry.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { return $true }
+    }
+    return $false
+}
+
+# Never /R or /T here, and always /L: without that the commands could act on what a link points to.
+function Get-ConfigDirFailure {
+    param([Parameter(Mandatory = $true)] $ErrorRecord, [Parameter(Mandatory = $true)] [string]$Path)
+    $cause = $ErrorRecord.Exception.GetBaseException()
+    if ($cause -isnot [System.ComponentModel.Win32Exception]) { return $ErrorRecord.Exception.Message }
+    $text = "Windows error $($cause.NativeErrorCode) at $($cause.Message)."
+    if ($cause.NativeErrorCode -ne 5) { return $text }
+    try { $isLink = Test-IsLinkEntry -Path $Path } catch { return $text }
+    $what = "The folder"
+    $move = "move it out of the way"
+    if ($isLink) {
+        $what = "It is a link (a junction or a symbolic link) that"
+        $move = "move the link out of the way, not the folder it points to"
+    }
+    return "$text $what denies access to SYSTEM and Administrators, so another account probably created it. To $move, run these three commands as administrator, then run the installer again:`n  takeown /F `"$Path`" /A`n  icacls `"$Path`" /reset /L`n  ren `"$Path`" PatchMon.old`nIf PatchMon.old already exists, use another free name."
+}
+
+# Looks only into a folder that SYSTEM or Administrators own: in any other, a link could lead anywhere.
+function Test-HoldsPolicy {
+    param([Parameter(Mandatory = $true)] [string]$Path)
+    try {
+        if ($PrivilegedSids -notcontains (Get-PathState -Path $Path)) { return $false }
+        return @([System.IO.Directory]::GetFileSystemEntries($Path, "policy.yaml")).Count -gt 0
+    } catch {
+        return $false
+    }
+}
+
+function Get-LostPolicies {
+    param([Parameter(Mandatory = $true)] [string]$Path)
+    if (Test-HoldsPolicy -Path $Path) { return }
+    foreach ($entry in [System.IO.Directory]::GetFileSystemEntries($Path, "policy.yaml.untrusted-*")) { $entry }
+    $leaf = [System.IO.Path]::GetFileName($Path)
+    foreach ($folder in [System.IO.Directory]::GetFileSystemEntries([System.IO.Path]::GetDirectoryName($Path), "$leaf.untrusted-*")) {
+        if (Test-HoldsPolicy -Path $folder) { Join-Path $folder "policy.yaml" }
+    }
+}
+
+function Show-LostPolicyWarning {
+    param([Parameter(Mandatory = $true)] [string]$Path, [string]$MovedAside)
+    $meaning = "Without that file PatchMon may start patch runs and reboots on this host."
+    $restore = "Read the old file before you use it, because another account may have changed it. If it is right, copy it (do not move it) to $Path\policy.yaml as administrator, then check the Host Policy section of: patchmon-agent diagnostics. If this host needs no policy.yaml, delete the old file."
+    try {
+        $lost = @(Get-LostPolicies -Path $Path)
+        if ($lost.Count -gt 0) {
+            Write-Warning "This host has no policy.yaml now. The installer did not put the old one back: $($lost -join ', '). $meaning $restore"
+        } elseif ($MovedAside -and -not (Test-HoldsPolicy -Path $Path) -and $PrivilegedSids -notcontains (Get-PathState -Path $MovedAside)) {
+            Write-Warning "This host has no policy.yaml now. The installer did not look for an old one in $MovedAside, because it is a link or belongs to another account. $meaning If this host had a policy.yaml, write it again as administrator."
+        }
+    } catch {
+        Write-Warning "Could not check whether this host lost its policy.yaml: $($_.Exception.Message) $meaning"
+    }
+}
+
+function Remove-UntrustedLeftovers {
+    param([Parameter(Mandatory = $true)] [string]$Path, [string]$Keep)
+    $parent = [System.IO.Path]::GetDirectoryName($Path)
+    $leaf = [System.IO.Path]::GetFileName($Path)
+    $leftovers = @([System.IO.Directory]::GetFileSystemEntries($parent, "$leaf.untrusted-*"))
+    $leftovers += @([System.IO.Directory]::GetFileSystemEntries($Path, "*.untrusted-*"))
+    $hasPolicy = Test-HoldsPolicy -Path $Path
+    foreach ($leftover in $leftovers) {
+        if ($leftover -eq $Keep -or $script:MovedThisRun -contains $leftover) { continue }
+        $privileged = $false
+        try { $privileged = Test-PrivilegedOwner -Path $leftover } catch { $privileged = $false }
+        if (-not $privileged) {
+            Write-Warning "Left $leftover in place: SYSTEM or Administrators do not own it, so it is not deleted. Check its contents and delete it by hand."
+            continue
+        }
+        if (-not $hasPolicy -and ([System.IO.Path]::GetFileName($leftover) -like "policy.yaml.untrusted-*" -or (Test-HoldsPolicy -Path $leftover))) {
+            Write-Host "Kept $leftover, because it holds a policy.yaml and this host has none." -ForegroundColor Yellow
+            continue
+        }
+        if (Remove-TreeIfPrivate -Path $leftover) {
+            Write-Host "Removed $leftover, left by an earlier install." -ForegroundColor Gray
+        } else {
+            Write-Warning "Left $leftover in place: another account can change what is inside it, so it cannot be deleted safely. Check its contents and delete it by hand."
+        }
+    }
+}
+
 # Read server-injected values from environment variables
 $ServerURL     = $env:PATCHMON_SERVER_URL
 $BootstrapToken = $env:PATCHMON_BOOTSTRAP_TOKEN
 $APIID         = $env:PATCHMON_API_ID
 $APIKey        = $env:PATCHMON_API_KEY
+$env:PATCHMON_API_KEY = $null
 $InstallPath   = "C:\Program Files\PatchMon"
 $ConfigPath    = "C:\ProgramData\PatchMon"
 $SkipSslVerify = ($env:PATCHMON_IGNORE_SSL -eq "true" -or $env:PATCHMON_IGNORE_SSL -eq "1")
@@ -156,8 +725,6 @@ Write-Host "Downloading agent from PatchMon server: $downloadURL" -ForegroundCol
 
 $binaryName = "patchmon-agent.exe"
 $targetPath = Join-Path $InstallPath $binaryName
-# PowerShell 5.1 cannot delete via an 8.3 TEMP path whose profile folder name has a dot, so use the long path.
-$tempPath = Join-Path (Get-Item -LiteralPath $env:TEMP).FullName "patchmon-agent-windows-${arch}.exe"
 
 Write-Host "Architecture: $arch" -ForegroundColor Cyan
 Write-Host "Install Path: $InstallPath" -ForegroundColor Cyan
@@ -167,26 +734,14 @@ Write-Host ""
 # Create installation directory
 Write-Host "Creating installation directory..." -ForegroundColor Yellow
 New-Item -ItemType Directory -Force -Path $InstallPath | Out-Null
-
-# Create config directory
-Write-Host "Creating configuration directory..." -ForegroundColor Yellow
-New-Item -ItemType Directory -Force -Path $ConfigPath | Out-Null
-
-# Lock the config dir to SYSTEM and Administrators before any secret is written.
-# No /T on the /inheritance:r line: it empties the ACL of existing files, so they are reset below instead.
-Write-Host "Securing configuration directory..." -ForegroundColor Yellow
 try {
-    & icacls $ConfigPath /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" | Out-Null
-    $aclFailed = $LASTEXITCODE -ne 0
-    foreach ($file in Get-ChildItem -LiteralPath $ConfigPath -File -Force) {
-        & icacls $file.FullName /reset /C | Out-Null
-        if ($LASTEXITCODE -ne 0) { $aclFailed = $true }
-    }
-    & icacls $ConfigPath /setowner "*S-1-5-32-544" /T /C | Out-Null
-    if ($aclFailed -or $LASTEXITCODE -ne 0) { throw "icacls reported a non-zero exit" }
+    Import-AclHelper -BuildDir $InstallPath
+    $downloadDir = New-DownloadDirectory -Parent $InstallPath
 } catch {
-    Write-Warning "Could not fully secure $ConfigPath. Credentials may be readable by other local users until permissions are corrected."
+    Write-Error "Could not create a download folder only SYSTEM and Administrators control in ${InstallPath}: $($_.Exception.Message)"
+    exit 1
 }
+$tempPath = Join-Path $downloadDir "patchmon-agent-windows-${arch}.exe"
 
 # Download the binary from the server
 Write-Host "Downloading PatchMon agent..." -ForegroundColor Yellow
@@ -199,11 +754,16 @@ try {
     Invoke-WebRequest -Uri $downloadURL -OutFile $tempPath -Headers $headers -UseBasicParsing -TimeoutSec 300
     Write-Host "Download completed." -ForegroundColor Green
 } catch {
-    Write-Error "Failed to download agent binary from server: $_"
+    Remove-DownloadDirectory -Path $downloadDir
+    if ($APIID -and $APIKey) {
+        Write-Error "Failed to download agent binary from server: $_"
+    } else {
+        Write-Error "Failed to download agent binary from server: $_ API credentials are required. Run the install command from PatchMon, which carries an enrolment token."
+    }
     exit 1
 }
 
-# Stop existing agent if running (so we can replace the binary)
+# Stop existing agent if running (so we can replace the binary and it holds nothing open in the config directory)
 $serviceName = "PatchMonAgent"
 if (Get-Service -Name $serviceName -ErrorAction SilentlyContinue) {
     Write-Host "Stopping existing PatchMon Agent service..." -ForegroundColor Yellow
@@ -213,22 +773,40 @@ if (Get-Service -Name $serviceName -ErrorAction SilentlyContinue) {
 Get-Process -Name "patchmon-agent" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 1
 
+# A config dir found on a first install, owned by a user, replaced by a link or without the installer's label is moved
+# aside, never adopted. keys, update, winget-tmp and baseline-tmp are never re-owned here: the agent trusts them only by their label.
+Write-Host "Securing configuration directory..." -ForegroundColor Yellow
+$firstInstall = -not (Get-Service -Name $serviceName -ErrorAction SilentlyContinue)
+try {
+    $movedAside = Initialize-ConfigDir -Path $ConfigPath -FirstInstall $firstInstall -HaveCredentials ([bool]($APIID -and $APIKey))
+} catch {
+    Remove-DownloadDirectory -Path $downloadDir
+    Write-Error "Could not create a configuration directory only SYSTEM and Administrators control at ${ConfigPath}: $(Get-ConfigDirFailure -ErrorRecord $_ -Path $ConfigPath) The PatchMon service, if installed, is stopped."
+    exit 1
+}
+try {
+    Remove-UntrustedLeftovers -Path $ConfigPath -Keep $movedAside
+} catch {
+    Write-Warning "Could not check for directories left by an earlier install: $($_.Exception.Message)"
+}
+if ($movedAside) {
+    Write-Host "The previous contents of $ConfigPath are in $movedAside, including any old credentials.yml. Nothing from it is reused: configuration and credentials are written from this install command, and settings changed by hand in config.yml have to be made again. The next install removes the folder if only SYSTEM and Administrators can change it and no policy.yaml in it is still missing here." -ForegroundColor Yellow
+}
+Show-LostPolicyWarning -Path $ConfigPath -MovedAside $movedAside
+
 # Copy to installation directory
 Write-Host "Installing agent to $targetPath..." -ForegroundColor Yellow
-Copy-Item -Path $tempPath -Destination $targetPath -Force
+try {
+    Copy-Item -Path $tempPath -Destination $targetPath -Force
+} finally {
+    Remove-DownloadDirectory -Path $downloadDir
+}
 
 # Clear the download marker if one was attached. Invoke-WebRequest does not
 # normally write a Zone.Identifier stream, but some endpoint protection products
 # do, and it survives an NTFS to NTFS copy, so it would follow the binary into
 # Program Files and SmartScreen would refuse to start it.
 Unblock-File -Path $targetPath -ErrorAction SilentlyContinue
-
-# Clean up temp file
-try {
-    Remove-Item -LiteralPath $tempPath -Force
-} catch {
-    Write-Warning "Could not delete the temporary file $tempPath. It is safe to delete it by hand."
-}
 
 # Create or update config file - ensure skip_ssl_verify reflects server settings
 $configFile = Join-Path $ConfigPath "config.yml"
@@ -393,12 +971,16 @@ try {
     Write-Host "  New-Service -Name $serviceName -BinaryPathName '`"$servicePath`" serve' -DisplayName '$serviceDisplayName' -StartupType Automatic" -ForegroundColor Cyan
     Write-Host "  Start-Service -Name $serviceName" -ForegroundColor Cyan
 }
+if (-not $serviceStarted) {
+    Write-Host "Waiting up to 30 seconds for the service..." -ForegroundColor Yellow
+    $serviceStarted = Wait-AgentService -Name $serviceName
+}
 
 Write-Host ""
 if ($serviceStarted) {
     Write-Host "PatchMon Agent installation completed successfully!" -ForegroundColor Green
 } else {
-    Write-Host "PatchMon Agent installation completed with warnings." -ForegroundColor Yellow
+    Write-Host "PatchMon Agent installation did not finish." -ForegroundColor Yellow
     Write-Host "The agent binary and credentials are installed, but the Windows Service could not be started." -ForegroundColor Yellow
 }
 Write-Host ""
@@ -429,10 +1011,13 @@ Write-Host "   - Restart service: Restart-Service -Name $serviceName" -Foregroun
 Write-Host ""
 if ($serviceStarted) {
     Write-Host "Your system is now being monitored by PatchMon!" -ForegroundColor Green
+    Show-LostPolicyWarning -Path $ConfigPath -MovedAside $movedAside
 } else {
     Write-Host "To start monitoring, run the agent manually:" -ForegroundColor Yellow
     Write-Host "  cd `"$InstallPath`"; .\patchmon-agent.exe serve" -ForegroundColor Cyan
     Write-Host ""
     Write-Host "Or run as a background task:" -ForegroundColor Yellow
     Write-Host "  Start-Process -FilePath `"$targetPath`" -ArgumentList 'serve' -WindowStyle Hidden" -ForegroundColor Cyan
+    Show-LostPolicyWarning -Path $ConfigPath -MovedAside $movedAside
+    exit 1
 }

@@ -1,0 +1,10 @@
+#!/bin/sh
+
+BIN=/usr/local/libexec/patchmon/patchmon-agent
+LABEL=net.patchmon.agent
+
+if [ -e "$BIN" ]; then
+    launchctl bootout "system/$LABEL" 2>/dev/null || true
+fi
+
+exit 0

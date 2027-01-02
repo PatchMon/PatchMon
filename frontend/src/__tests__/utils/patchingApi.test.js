@@ -49,6 +49,40 @@ describe("pollDryRunUntilDone", () => {
 		expect(result.packages_affected).toEqual(["KB5001"]);
 	});
 
+	it.each([
+		["while it waits", 1_000],
+		["during a request", 0],
+	])("asks again at once when woken %s", async (_label, at) => {
+		const wake = new EventTarget();
+		let done = false;
+		api.get.mockImplementation(async () => {
+			const status = done ? "validated" : "running";
+			await new Promise((resolve) => setTimeout(resolve, 100));
+			return { data: { status } };
+		});
+		setTimeout(() => {
+			done = true;
+			wake.dispatchEvent(new Event("wake"));
+		}, at + 50);
+		const result = await settle(pollDryRunUntilDone("r1", { wake }), at + 300);
+		expect(result?.status).toBe("validated");
+		expect(api.get).toHaveBeenCalledTimes(2);
+	});
+
+	it("reports a declined validation as declined, with who and why", async () => {
+		respondWith(() => ({
+			status: "declined",
+			declined_by_username: "bob",
+			decline_reason: "Release freeze",
+		}));
+		const result = await settle(pollDryRunUntilDone("r9"), 5_000);
+		expect(result).toMatchObject({
+			status: "failed",
+			declined: true,
+			error: "Declined by bob: Release freeze",
+		});
+	});
+
 	it("reports offline when the run is never dispatched", async () => {
 		respondWith(() => ({ status: "pending_validation" }));
 		const result = await settle(pollDryRunUntilDone("r2"), 60_000);
@@ -75,6 +109,15 @@ describe("pollDryRunUntilDone", () => {
 			expect(result.error).toBe(`run ${status}`);
 		},
 	);
+
+	it("says a dry run was cancelled when the server gives no message", async () => {
+		respondWith(() => ({ status: "cancelled" }));
+		const result = await settle(pollDryRunUntilDone("r4"), 5_000);
+		expect(result).toMatchObject({
+			status: "failed",
+			error: "The dry run was cancelled",
+		});
+	});
 
 	it("waits through an agent reconnect and reports the real result", async () => {
 		respondWith((now) => {

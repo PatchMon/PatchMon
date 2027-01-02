@@ -1,0 +1,7 @@
+{
+	"error": "billing_role_required",
+	"error_description": "Only a main or billing contact can see this.",
+	"reason": null,
+	"fields": null,
+	"retry_after": null
+}

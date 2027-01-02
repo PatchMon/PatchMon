@@ -16,9 +16,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/migrate"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/testnet"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -58,7 +58,7 @@ func URL(t testing.TB) string {
 func Open(t testing.TB) *database.DB {
 	t.Helper()
 	u := URL(t)
-	d, err := database.NewFromURL(context.Background(), u, 2, 1, &config.Config{DBConnectTimeout: 5})
+	d, err := Connect(context.Background(), u, 2, 1)
 	if err != nil {
 		t.Fatalf("pgtest: %v", err)
 	}
@@ -83,7 +83,7 @@ func OpenEmpty(t testing.TB) *database.DB {
 		t.Fatalf("pgtest: create database: %v", err)
 	}
 	t.Cleanup(func() { dropDatabase(name) })
-	d, err := database.NewFromURL(context.Background(), withPath(baseURL, name), 10, 1, &config.Config{DBConnectTimeout: 5})
+	d, err := Connect(context.Background(), withPath(baseURL, name), 10, 1)
 	if err != nil {
 		t.Fatalf("pgtest: %v", err)
 	}
@@ -93,7 +93,10 @@ func OpenEmpty(t testing.TB) *database.DB {
 
 // Main runs the tests, then drops the databases that URL and OpenEmpty created.
 func Main(m *testing.M) int {
-	code := m.Run()
+	if u := os.Getenv(EnvURL); u != "" {
+		_ = os.Setenv(EnvURL, testnet.Pin(u))
+	}
+	code := testnet.Main(m)
 	for _, n := range []string{dbName, tplName} {
 		if n != "" {
 			dropDatabase(n)
@@ -152,12 +155,12 @@ func setup(base string) error {
 }
 
 func adminExec(connURL, sql string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	conn, err := pgx.Connect(ctx, connURL)
+	conn, err := Conn(context.Background(), connURL)
 	if err != nil {
 		return err
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
 	defer func() { _ = conn.Close(ctx) }()
 	_, err = conn.Exec(ctx, sql)
 	return err

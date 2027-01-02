@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/authfail"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
@@ -24,6 +25,10 @@ func RequireAnyPermission(permissions *store.PermissionsStore, perms ...string) 
 				return
 			}
 			p, err := permissions.GetByRole(r.Context(), role)
+			if authfail.Outage(err) {
+				authfail.WriteUnavailable(w, "auth: role permissions", err, "role", role)
+				return
+			}
 			if err != nil || p == nil {
 				writeJSONError(w, http.StatusForbidden, "Access denied")
 				return
@@ -41,6 +46,11 @@ func writeJSONError(w http.ResponseWriter, status int, msg string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
+}
+
+// HasPermission reports whether p grants the named permission.
+func HasPermission(p *models.RolePermission, perm string) bool {
+	return hasPermission(p, perm)
 }
 
 func hasPermission(p *models.RolePermission, perm string) bool {
@@ -85,6 +95,24 @@ func hasPermission(p *models.RolePermission, perm string) bool {
 		return p.CanUseRemoteAccess
 	case "can_manage_billing":
 		return p.CanManageBilling
+	case "can_manage_license":
+		return p.CanManageLicense
+	case "can_reboot_hosts":
+		return p.CanRebootHosts
+	case "can_manage_policies":
+		return p.CanManagePolicies
+	case "can_manage_approval_rules":
+		return p.CanManageApprovalRules
+	case "can_view_calendar":
+		return p.CanViewCalendar
+	case "can_subscribe_calendar":
+		return p.CanSubscribeCalendar
+	case "can_use_support":
+		return p.CanUseSupport
+	case "can_view_fleet":
+		return p.CanViewFleet
+	case "can_manage_fleet":
+		return p.CanManageFleet
 	default:
 		return false
 	}

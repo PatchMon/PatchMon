@@ -2,12 +2,11 @@
 
 ## Overview
 
-PatchMon is a containerised application that monitors system patches and updates. The application consists of four main services:
+PatchMon is a containerised application that monitors system patches and updates. The application consists of three main services:
 
 - **Database**: PostgreSQL 17
 - **Redis**: Redis 7 for BullMQ job queues and caching
 - **Server**: Go API server with embedded frontend (serves both API and static files)
-- **guacd**: Apache Guacamole daemon for in-browser RDP (Windows hosts)
 
 ## Images
 
@@ -19,7 +18,7 @@ PatchMon is a containerised application that monitors system patches and updates
 - `x.y.z`: Full version tags (e.g. `1.2.3`) - Use this for exact version pinning.
 - `x.y`: Minor version tags (e.g. `1.2`) - Use this to get the latest patch release in a minor version series.
 - `x`: Major version tags (e.g. `1`) - Use this to get the latest minor and patch release in a major version series.
-- `edge`: The latest development build in main branch. This tag may often be unstable and is intended only for testing and development purposes.
+- `edge`: The latest development build from the main branch, published separately as `ghcr.io/patchmon/patchmon-server-edge:edge`. It may often be unstable and is intended only for testing and development.
 
 ## Quick Start
 
@@ -114,6 +113,18 @@ When you do this, updating to a new version requires manually updating the image
 
 > [!TIP]
 > Check the [releases page](https://github.com/PatchMon/PatchMon/releases) for version-specific changes and migration notes.
+
+### Upgrading to 2.2.0: remove the guacd service
+
+PatchMon 2.2.0 removes in-browser RDP, and the server no longer uses the `guacd` container. `docker compose pull` does not change your compose file, so after upgrading:
+
+1. Delete the `guacd` service from your `docker-compose.yml`, and the `GUACD_ADDRESS` line from the `server` service's `environment:` block. Delete any `GUACD_ADDRESS` or `GUACD_PATH` line from `.env` too; the server ignores both.
+2. Recreate the stack, which also removes the orphaned `guacd` container:
+   ```bash
+   docker compose pull
+   docker compose up -d --remove-orphans
+   ```
+3. Optionally, delete the image: `docker image rm guacamole/guacd:1.6.0`.
 
 ## Configuration
 

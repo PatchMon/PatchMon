@@ -15,6 +15,14 @@ export default defineConfig({
 		port: 3000,
 		host: "0.0.0.0", // Listen on all interfaces
 		strictPort: true, // Exit if port is already in use
+		warmup: {
+			clientFiles: [
+				"./src/main.jsx",
+				"./src/App.jsx",
+				"./src/pages/**/*.jsx",
+				"./src/ee/vulnerabilities/Vulnerabilities.jsx",
+			],
+		},
 		allowedHosts: true, // Allow all hosts in development
 		proxy: {
 			"/api": {
@@ -83,5 +91,14 @@ export default defineConfig({
 		sourcemap: process.env.NODE_ENV !== "production",
 		target: "es2018",
 		// No manual chunks - let Vite handle bundling to avoid initialization order issues
+		rollupOptions: {
+			output: {
+				// The licence texts have no extension. "patchmon-server licences" reads them under these names.
+				assetFileNames: ({ names }) =>
+					names[0]?.includes(".")
+						? "assets/[name]-[hash][extname]"
+						: "licence-texts/[name].txt",
+			},
+		},
 	},
 });

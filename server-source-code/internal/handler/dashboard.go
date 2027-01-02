@@ -1,13 +1,23 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/go-chi/chi/v5"
@@ -16,13 +26,133 @@ import (
 
 // DashboardHandler handles dashboard routes.
 type DashboardHandler struct {
-	dashboard *store.DashboardStore
-	hosts     *store.HostsStore
-	packages  *store.PackagesStore
-	users     *store.UsersStore
-	docker    *store.DockerStore
-	activity  *store.AgentActivityStore
-	inspector *asynq.Inspector
+	clientWindow func(ctx context.Context, hostID string) map[string]interface{}
+	dashboard    *store.DashboardStore
+	hosts        *store.HostsStore
+	packages     *store.PackagesStore
+	users        *store.UsersStore
+	docker       *store.DockerStore
+	activity     *store.AgentActivityStore
+	inspector    *asynq.Inspector
+	agents       connectedAgents
+	reboots      *RebootAvailability
+	policies     database.DBProvider
+}
+
+// WithPolicies adds the host-down threshold a policy sets to the hosts list and host detail.
+func (h *DashboardHandler) WithPolicies(d database.DBProvider) *DashboardHandler {
+	h.policies = d
+	return h
+}
+
+func (h *DashboardHandler) annotateHostDown(ctx context.Context, items ...map[string]interface{}) {
+	if h.policies == nil || len(items) == 0 || clientscope.IsClient(ctx) {
+		return
+	}
+	ids := make([]string, 0, len(items))
+	for _, m := range items {
+		if id, _ := m["id"].(string); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	reporting, err := policy.ReportingFor(ctx, h.policies.DB(ctx).Queries, ids)
+	if err != nil {
+		slog.Warn("hosts: host-down thresholds not read", "error", err)
+		return
+	}
+	for _, m := range items {
+		id, _ := m["id"].(string)
+		if own := reporting.For(id).HostDownThresholdSeconds; own != nil {
+			m["host_down_threshold_seconds"] = *own
+		}
+	}
+}
+
+// WithRebootAvailability adds the caller's reboot availability to the hosts list and host detail.
+func (h *DashboardHandler) WithRebootAvailability(a *RebootAvailability) *DashboardHandler {
+	h.reboots = a
+	return h
+}
+
+func annotateRebootItems(v *rebootView, items []map[string]interface{}) {
+	for _, m := range items {
+		apiID, _ := m["api_id"].(string)
+		osType, _ := m["os_type"].(string)
+		var perms []byte
+		switch p := m["agent_permissions"].(type) {
+		case models.JSON:
+			perms = p
+		case []byte:
+			perms = p
+		}
+		v.annotate(m, apiID, perms, osType)
+	}
+}
+
+// unknownToClients answers null, not false, for features a client user has no page for.
+func unknownToClients(ctx context.Context, items ...map[string]interface{}) {
+	if !clientscope.IsClient(ctx) {
+		return
+	}
+	for _, m := range items {
+		m["docker_enabled"], m["compliance_enabled"], m["compliance_on_demand_only"] = nil, nil, nil
+	}
+}
+
+func itemAPIIDs(items []map[string]interface{}) []string {
+	ids := make([]string, 0, len(items))
+	for _, m := range items {
+		if id, _ := m["api_id"].(string); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+type connectedAgents interface {
+	GetConnectedApiIDs(scope string) []string
+}
+
+type agentConnection interface {
+	Get(apiID string) agentregistry.ConnectionInfo
+}
+
+func attachConnection(detail map[string]interface{}, agents connectedAgents, scope string) {
+	src, ok := agents.(agentConnection)
+	if !ok {
+		return
+	}
+	apiID, _ := detail["api_id"].(string)
+	if apiID == "" {
+		return
+	}
+	info := src.Get(apiID)
+	if info.Scope != scope {
+		info = agentregistry.ConnectionInfo{}
+	}
+	detail["ws_status"] = toWSStatusResponse(info)
+}
+
+// WithConnectedAgents sets the source of live agent connections used by the
+// Connection and Reporting filters.
+func (h *DashboardHandler) WithConnectedAgents(a connectedAgents) *DashboardHandler {
+	h.agents = a
+	return h
+}
+
+func (h *DashboardHandler) attachConnectedAgents(r *http.Request, p *store.HostsListParams, facetColumn string) {
+	if p.Connection == "" && p.Reporting == "" && facetColumn != "connection" && facetColumn != "reporting" {
+		return
+	}
+	p.ConnectedAPIIDs = []string{}
+	if h.agents != nil {
+		p.ConnectedAPIIDs = h.agents.GetConnectedApiIDs(hostctx.TenantHostKey(r.Context()))
+	}
+}
+
+// WithClientWindow shows client users the maintenance window they keep to on a host.
+func (h *DashboardHandler) WithClientWindow(p *PatchingHandler) {
+	h.clientWindow = p.ClientWindow
 }
 
 // NewDashboardHandler creates a new dashboard handler.
@@ -106,7 +236,8 @@ func validHostsListFilter(filter string) bool {
 //
 // Supports server-side pagination via `limit` (default 100, max 500),
 // `offset` (default 0), `sort` (whitelisted: last_update, friendly_name,
-// hostname, os_type, status), `order` (asc|desc).
+// hostname, os_type, status), `order` (asc|desc). `lastPatch=true` adds
+// last_patched_at and last_patch_run to each host.
 //
 // Backwards compat: when no `limit` param is sent, the response shape
 // stays the legacy bare-array form so older frontend builds keep
@@ -116,58 +247,17 @@ func validHostsListFilter(filter string) bool {
 // `{items, total, limit, offset}` and can render a pager.
 func (h *DashboardHandler) Hosts(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	search := q.Get("search")
-	if len(search) > 200 {
-		search = search[:200]
-	}
 	limitRaw := q.Get("limit")
-	filter := q.Get("filter")
-	if !validHostsListFilter(filter) {
-		Error(w, http.StatusBadRequest, "Unsupported host filter")
-		return
-	}
-	if filter == "offline" && limitRaw != "" {
+	if q.Get("filter") == "offline" && limitRaw != "" {
 		Error(w, http.StatusBadRequest, "offline filter is not supported with server-side pagination")
 		return
 	}
-	sortKey := q.Get("sort")
-	if _, ok := store.HostsListSortKey(sortKey); !ok {
-		Error(w, http.StatusBadRequest, "Unsupported sort field")
+	params, ok := hostsListParamsFromQuery(w, q)
+	if !ok {
 		return
 	}
-	order := strings.ToLower(q.Get("order"))
-	if order != "" && order != "asc" && order != "desc" {
-		Error(w, http.StatusBadRequest, "Unsupported sort order")
-		return
-	}
-	selectedIDs := []string{}
-	if filter == "selected" {
-		selectedRaw := q.Get("selected")
-		if len(selectedRaw) > maxSelectedHostIDsQueryLength {
-			Error(w, http.StatusBadRequest, "selected query is too large")
-			return
-		}
-		ids, tooMany := parseCSVQuery(selectedRaw, maxSelectedHostIDs)
-		if tooMany {
-			Error(w, http.StatusBadRequest, "too many selected hosts requested")
-			return
-		}
-		selectedIDs = ids
-	}
-	params := store.HostsListParams{
-		Search:      search,
-		Group:       q.Get("group"),
-		Status:      q.Get("status"),
-		OS:          q.Get("os"),
-		OSVersion:   q.Get("osVersion"),
-		Filter:      filter,
-		SelectedIDs: selectedIDs,
-		RebootOnly:  q.Get("reboot") == "true",
-		HideStale:   q.Get("hideStale") == "true",
-		Sort:        sortKey,
-		Order:       order,
-		Offset:      clampOffset(parseIntQuery(r, "offset", 0)),
-	}
+	h.attachConnectedAgents(r, &params, "")
+	params.Offset = clampOffset(parseIntQuery(r, "offset", 0))
 	if limitRaw == "" {
 		// Legacy "give me everything" path — bare-array response, store
 		// uses its broader cap so 1k-host fleets keep working.
@@ -180,6 +270,12 @@ func (h *DashboardHandler) Hosts(w http.ResponseWriter, r *http.Request) {
 			params.Limit = hostsListAPIPageLimit
 		}
 	}
+	rows, notes, err := h.dashboard.HostListSize(r.Context(), params.Limit)
+	place := placeToRead(w, r, readHostRow*rows+readTextBytes*notes, err)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	res, err := h.dashboard.GetHostsWithCounts(r.Context(), params)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to load hosts")
@@ -188,12 +284,112 @@ func (h *DashboardHandler) Hosts(w http.ResponseWriter, r *http.Request) {
 	if res == nil {
 		res = &store.HostsListResult{Items: []map[string]interface{}{}}
 	}
+	if h.reboots != nil {
+		annotateRebootItems(h.reboots.view(r, itemAPIIDs(res.Items)), res.Items)
+	}
+	h.annotateHostDown(r.Context(), res.Items...)
+	unknownToClients(r.Context(), res.Items...)
 	if limitRaw == "" {
 		// Legacy unwrapped shape — the bare array.
-		JSON(w, http.StatusOK, res.Items)
+		place.json(res.Items)
 		return
 	}
-	JSON(w, http.StatusOK, res)
+	place.json(res)
+}
+
+// hostsListParamsFromQuery parses the parameters shared by the hosts list and
+// its facets; on a bad parameter it writes the 400 itself and returns false.
+func hostsListParamsFromQuery(w http.ResponseWriter, q url.Values) (store.HostsListParams, bool) {
+	search := truncateUTF8(q.Get("search"), 200)
+	if !utf8.ValidString(search) {
+		Error(w, http.StatusBadRequest, "Invalid search text")
+		return store.HostsListParams{}, false
+	}
+	filter := q.Get("filter")
+	if !validHostsListFilter(filter) {
+		Error(w, http.StatusBadRequest, "Unsupported host filter")
+		return store.HostsListParams{}, false
+	}
+	sortKey := q.Get("sort")
+	if _, ok := store.HostsListSortKey(sortKey); !ok {
+		Error(w, http.StatusBadRequest, "Unsupported sort field")
+		return store.HostsListParams{}, false
+	}
+	order := strings.ToLower(q.Get("order"))
+	if order != "" && order != "asc" && order != "desc" {
+		Error(w, http.StatusBadRequest, "Unsupported sort order")
+		return store.HostsListParams{}, false
+	}
+	selectedIDs := []string{}
+	if filter == "selected" {
+		selectedRaw := q.Get("selected")
+		if len(selectedRaw) > maxSelectedHostIDsQueryLength {
+			Error(w, http.StatusBadRequest, "selected query is too large")
+			return store.HostsListParams{}, false
+		}
+		ids, tooMany := parseCSVQuery(selectedRaw, maxSelectedHostIDs)
+		if tooMany {
+			Error(w, http.StatusBadRequest, "too many selected hosts requested")
+			return store.HostsListParams{}, false
+		}
+		selectedIDs = ids
+	}
+	columns, err := parseHostColumnFilters(q)
+	if err != nil {
+		Error(w, http.StatusBadRequest, "Unsupported column filter")
+		return store.HostsListParams{}, false
+	}
+	connection, ok := liveFilterValue(q.Get("connection"), "connected", "offline")
+	if !ok {
+		Error(w, http.StatusBadRequest, "Unsupported connection filter")
+		return store.HostsListParams{}, false
+	}
+	reporting, ok := liveFilterValue(q.Get("reporting"), "reporting", "overdue", "stale", "awaiting")
+	if !ok {
+		Error(w, http.StatusBadRequest, "Unsupported reporting filter")
+		return store.HostsListParams{}, false
+	}
+	guestKind, ok := liveFilterValue(q.Get("guest_kind"), "vm", "container", "none")
+	if !ok {
+		Error(w, http.StatusBadRequest, "Unsupported guest kind filter")
+		return store.HostsListParams{}, false
+	}
+	node := q.Get("hypervisor")
+	if len(node) > hostColumnFilterMaxValueLen || !utf8.ValidString(node) || strings.ContainsRune(node, 0) {
+		Error(w, http.StatusBadRequest, "Unsupported hypervisor filter")
+		return store.HostsListParams{}, false
+	}
+	return store.HostsListParams{
+		Search:      search,
+		Group:       q.Get("group"),
+		Status:      q.Get("status"),
+		OS:          q.Get("os"),
+		OSVersion:   q.Get("osVersion"),
+		Filter:      filter,
+		SelectedIDs: selectedIDs,
+		RebootOnly:  q.Get("reboot") == "true",
+		HideStale:   q.Get("hideStale") == "true",
+		LastPatch:   q.Get("lastPatch") == "true",
+		Columns:     columns,
+		Connection:  connection,
+		Reporting:   reporting,
+		Hypervisor:  node,
+		GuestKind:   guestKind,
+		Sort:        sortKey,
+		Order:       order,
+	}, true
+}
+
+func liveFilterValue(v string, allowed ...string) (string, bool) {
+	if v == "" || v == "all" {
+		return "", true
+	}
+	for _, a := range allowed {
+		if v == a {
+			return v, true
+		}
+	}
+	return "", false
 }
 
 // HostCounts handles GET /dashboard/host-counts.
@@ -215,6 +411,16 @@ func (h *DashboardHandler) HostCounts(w http.ResponseWriter, r *http.Request) {
 	JSON(w, http.StatusOK, counts)
 }
 
+func (h *DashboardHandler) placeForPage(w http.ResponseWriter, r *http.Request, hostID string, withDocker bool) *readPlace {
+	n, err := h.hosts.ReadSize(r.Context(), hostID)
+	size := readJSONCopies*n.InventoryBytes + readPackageRow*n.Packages
+	if withDocker && err == nil {
+		docker, dockerErr := h.docker.HostReadSize(r.Context(), hostID)
+		size, err = size+dockerDetailSize(docker), dockerErr
+	}
+	return placeToRead(w, r, size, err)
+}
+
 // HostDetail handles GET /dashboard/hosts/:hostId.
 func (h *DashboardHandler) HostDetail(w http.ResponseWriter, r *http.Request) {
 	hostID := chi.URLParam(r, "hostId")
@@ -225,14 +431,31 @@ func (h *DashboardHandler) HostDetail(w http.ResponseWriter, r *http.Request) {
 	offset := clampOffset(parseIntQuery(r, "offset", 0))
 	include := r.URL.Query().Get("include")
 
+	withDocker := include == "docker" && h.docker != nil && !clientscope.IsClient(r.Context())
+	place := h.placeForPage(w, r, hostID, withDocker)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	detail, err := h.dashboard.GetHostDetail(r.Context(), hostID, limit, offset)
 	if err != nil || detail == nil {
 		Error(w, http.StatusNotFound, "Host not found")
 		return
 	}
+	if h.reboots != nil {
+		annotateRebootItems(h.reboots.view(r, itemAPIIDs([]map[string]interface{}{detail})), []map[string]interface{}{detail})
+	}
+	attachConnection(detail, h.agents, hostctx.TenantHostKey(r.Context()))
+	h.annotateHostDown(r.Context(), detail)
+	unknownToClients(r.Context(), detail)
+	if h.clientWindow != nil {
+		if window := h.clientWindow(r.Context(), hostID); window != nil {
+			detail["maintenance_window"] = window
+		}
+	}
 
 	// Include Docker data when requested (matches Node dashboard API)
-	if include == "docker" && h.docker != nil {
+	if withDocker {
 		dockerDetail, err := h.docker.GetHostDockerDetail(r.Context(), hostID)
 		if err == nil && dockerDetail != nil {
 			containers := make([]map[string]interface{}, len(dockerDetail.Containers))
@@ -317,7 +540,7 @@ func (h *DashboardHandler) HostDetail(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	JSON(w, http.StatusOK, detail)
+	place.json(detail)
 }
 
 // formatBytes formats bytes as human-readable string (e.g. "1.5 GB").
@@ -336,12 +559,18 @@ func formatBytes(b int64) string {
 
 // Packages handles GET /dashboard/packages.
 func (h *DashboardHandler) Packages(w http.ResponseWriter, r *http.Request) {
+	rows, err := h.packages.CountNeedingUpdates(r.Context())
+	place := placeToRead(w, r, readListRow*rows, err)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	pkgs, err := h.dashboard.GetPackagesWithHosts(r.Context())
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to load packages")
 		return
 	}
-	JSON(w, http.StatusOK, pkgs)
+	place.json(pkgs)
 }
 
 // PackageTrends handles GET /dashboard/package-trends.
@@ -415,13 +644,19 @@ func (h *DashboardHandler) HostQueue(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Merge with DB job_history (exclude live job IDs already in data)
+	dbRows, _ := h.dashboard.GetJobHistoryByApiID(r.Context(), host.ApiID, limit)
+	recorded := make(map[string]bool, len(dbRows))
+	for _, dbRow := range dbRows {
+		recorded[dbRow.JobID] = true
+	}
 	liveIDs := make(map[string]bool)
 	if hist, ok := data["jobHistory"].([]queue.HostJobRow); ok {
+		hist = slices.DeleteFunc(hist, func(j queue.HostJobRow) bool { return recorded[j.JobID] && !liveStateCounts(j) })
+		data["jobHistory"] = hist
 		for _, j := range hist {
 			liveIDs[j.JobID] = true
 		}
 	}
-	dbRows, _ := h.dashboard.GetJobHistoryByApiID(r.Context(), host.ApiID, limit)
 	for _, dbRow := range dbRows {
 		if liveIDs[dbRow.JobID] {
 			continue
@@ -473,25 +708,26 @@ func (h *DashboardHandler) HostQueue(w http.ResponseWriter, r *http.Request) {
 // row. Combines Agent Activity (update_history) rows with live asynq jobs
 // for a unified per-host timeline.
 type activityItem struct {
-	Kind               string     `json:"kind"`
-	ID                 string     `json:"id"`
-	OccurredAt         time.Time  `json:"occurred_at"`
-	Type               string     `json:"type"`
-	JobID              *string    `json:"job_id,omitempty"`
-	JobName            *string    `json:"job_name,omitempty"`
-	QueueName          *string    `json:"queue_name,omitempty"`
-	SectionsSent       []string   `json:"sections_sent"`
-	SectionsUnchanged  []string   `json:"sections_unchanged"`
-	PayloadSizeKb      *float64   `json:"payload_size_kb,omitempty"`
-	ServerProcessingMs *float64   `json:"server_processing_ms,omitempty"`
-	AgentExecutionMs   *int       `json:"agent_execution_ms,omitempty"`
-	AttemptNumber      *int       `json:"attempt_number,omitempty"`
-	Status             string     `json:"status"`
-	ErrorMessage       *string    `json:"error_message,omitempty"`
-	PackagesCount      *int       `json:"packages_count,omitempty"`
-	SecurityCount      *int       `json:"security_count,omitempty"`
-	CompletedAt        *time.Time `json:"completed_at,omitempty"`
-	Output             *string    `json:"output,omitempty"`
+	Kind               string                `json:"kind"`
+	ID                 string                `json:"id"`
+	OccurredAt         time.Time             `json:"occurred_at"`
+	Type               string                `json:"type"`
+	JobID              *string               `json:"job_id,omitempty"`
+	JobName            *string               `json:"job_name,omitempty"`
+	QueueName          *string               `json:"queue_name,omitempty"`
+	SectionsSent       []string              `json:"sections_sent"`
+	SectionsUnchanged  []string              `json:"sections_unchanged"`
+	PayloadSizeKb      *float64              `json:"payload_size_kb,omitempty"`
+	ServerProcessingMs *float64              `json:"server_processing_ms,omitempty"`
+	AgentExecutionMs   *int                  `json:"agent_execution_ms,omitempty"`
+	AttemptNumber      *int                  `json:"attempt_number,omitempty"`
+	Status             string                `json:"status"`
+	ErrorMessage       *string               `json:"error_message,omitempty"`
+	PackagesCount      *int                  `json:"packages_count,omitempty"`
+	SecurityCount      *int                  `json:"security_count,omitempty"`
+	CompletedAt        *time.Time            `json:"completed_at,omitempty"`
+	Output             *string               `json:"output,omitempty"`
+	Reboot             *store.ActivityReboot `json:"reboot,omitempty"`
 }
 
 // HostActivity handles GET /dashboard/hosts/:hostId/activity. Returns the
@@ -500,8 +736,8 @@ type activityItem struct {
 //
 // Query params:
 //
-//	direction: "" (all) | "in" (reports) | "out" (jobs)
-//	type:      comma-separated report-type / job-name filter
+//	direction: "" (all) | "in" (reports) | "out" (jobs and reboots)
+//	type:      comma-separated report-type / job-name filter; "reboot" selects reboots
 //	status:    comma-separated status filter
 //	since:     RFC3339 timestamp; rows older than this are excluded
 //	search:    case-insensitive ILIKE match on error_message and job output
@@ -568,6 +804,11 @@ func (h *DashboardHandler) HostActivity(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
+	place := placeToRead(w, r, readActivityRow*int64(limit), nil)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	rows, total, err := h.activity.List(r.Context(), store.ListAgentActivityParams{
 		HostID:    hostID,
 		Direction: direction,
@@ -587,14 +828,14 @@ func (h *DashboardHandler) HostActivity(w http.ResponseWriter, r *http.Request) 
 	for _, row := range rows {
 		item := activityItemFromStore(row)
 		if row.Kind == "job" && row.JobID != nil {
-			if live, ok := liveByJobID[*row.JobID]; ok {
+			if live, ok := liveByJobID[*row.JobID]; ok && liveStateCounts(live) {
 				applyLiveJobState(&item, live)
 			}
 		}
 		items = append(items, item)
 	}
 
-	JSON(w, http.StatusOK, map[string]interface{}{
+	place.json(map[string]interface{}{
 		"hostId":       hostID,
 		"apiId":        host.ApiID,
 		"friendlyName": host.FriendlyName,
@@ -619,6 +860,10 @@ func splitCSV(s string) []string {
 	}
 	return out
 }
+
+// liveStateCounts is false for a job the queue has finished with: an install is only sent by then, and its history row
+// has the outcome the agent reported.
+func liveStateCounts(live queue.HostJobRow) bool { return live.Status != "completed" }
 
 func applyLiveJobState(item *activityItem, live queue.HostJobRow) {
 	item.Status = live.Status
@@ -655,5 +900,6 @@ func activityItemFromStore(r store.AgentActivityRow) activityItem {
 		SecurityCount:      r.SecurityCount,
 		CompletedAt:        r.CompletedAt,
 		Output:             r.Output,
+		Reboot:             r.Reboot,
 	}
 }

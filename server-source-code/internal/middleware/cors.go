@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 )
 
 // OriginResolver returns the allowed origin for a request in multi-context mode.
@@ -114,6 +116,16 @@ func CORSAllowsHost(r *http.Request, hostPort string) bool {
 	return set.allowsDirect(hostPort)
 }
 
+// corsListsOrigin reports whether origin is listed by name in the CORS origins the request was checked against.
+func corsListsOrigin(r *http.Request, origin string) bool {
+	set, ok := r.Context().Value(corsOriginSetKey{}).(originSet)
+	if !ok {
+		return false
+	}
+	o := ParseOrigins(origin)
+	return len(o) == 1 && o[0] != "*" && slices.Contains(set.origins, o[0])
+}
+
 func rejectHost(w http.ResponseWriter, reflectOrigin, msg, code string) {
 	if reflectOrigin != "" {
 		w.Header().Set("Access-Control-Allow-Origin", reflectOrigin)
@@ -127,16 +139,8 @@ func rejectHost(w http.ResponseWriter, reflectOrigin, msg, code string) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg, "code": code})
 }
 
-// Rightmost entry: an appending proxy puts its own value after whatever the
-// client sent, as with X-Forwarded-For, so anything further left is untrusted.
 func forwardedHost(r *http.Request) string {
-	parts := strings.Split(r.Header.Get("X-Forwarded-Host"), ",")
-	for i := len(parts) - 1; i >= 0; i-- {
-		if p := strings.TrimSpace(parts[i]); p != "" {
-			return p
-		}
-	}
-	return ""
+	return hostctx.ForwardedHost(r)
 }
 
 func hostAllowed(hosts map[string]bool, hostPort string) bool {
@@ -223,13 +227,19 @@ func EffectiveOrigin(r *http.Request, host string) string {
 	if host == "" {
 		return ""
 	}
-	scheme := "https"
-	if proto := r.Header.Get("X-Forwarded-Proto"); proto != "" {
-		scheme = strings.ToLower(proto)
-	} else if r.TLS == nil {
-		scheme = "http"
+	return RequestScheme(r) + "://" + host
+}
+
+// RequestScheme is X-Forwarded-Proto when it is exactly http or https, else the connection's own.
+func RequestScheme(r *http.Request) string {
+	switch proto := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto"))); proto {
+	case "http", "https":
+		return proto
 	}
-	return scheme + "://" + host
+	if r.TLS == nil {
+		return "http"
+	}
+	return "https"
 }
 
 // buildAllowedHosts maps each origin's host[:port] to true. Origins on a

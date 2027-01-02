@@ -1,0 +1,26 @@
+{
+	"ticket": {
+		"reference": "T-2652-0007",
+		"subject": "Agent offline",
+		"status": "open",
+		"created_at": "2026-12-21T23:30:00Z",
+		"updated_at": "2026-12-21T23:30:00Z",
+		"can_reply": true
+	},
+	"messages": [
+		{
+			"id": "991",
+			"from": "you",
+			"author": "Ana Ruiz",
+			"text": "The agent on web01 is offline.",
+			"sent_at": "2026-12-21T23:30:00Z",
+			"attachments": [
+				{
+					"id": "77",
+					"name": "log.txt",
+					"size": 1204
+				}
+			]
+		}
+	]
+}

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -16,9 +17,14 @@ import (
 
 const serverVersionDNS = "server.vcheck.patchmon.net"
 
+var lookupVersion = util.LookupVersionFromDNS
+
 // ProcessServerUpdate runs the server version check: DNS lookup, settings update, and alert create/resolve.
 // Called by the version-update-check queue job.
 func ProcessServerUpdate(ctx context.Context, db *database.DB, serverVersion string, tenantHost string, emit *notifications.Emitter, log *slog.Logger) error {
+	if hostctx.KindOf(ctx) == hostctx.KindWorkspace {
+		return nil
+	}
 	enabled, err := IsAlertsEnabled(ctx, db)
 	if err != nil || !enabled {
 		log.Debug("server_update: alerts disabled")
@@ -26,12 +32,12 @@ func ProcessServerUpdate(ctx context.Context, db *database.DB, serverVersion str
 	}
 
 	// DNS lookup for latest version
-	latest, dnsErr := util.LookupVersionFromDNS(serverVersionDNS)
+	latest, dnsErr := lookupVersion(serverVersionDNS)
 	if dnsErr != nil {
 		log.Warn("server_update: DNS lookup failed", "error", dnsErr)
 	} else if latest != "" {
 		latest = strings.TrimSpace(strings.Trim(latest, "\"'"))
-		if !util.HasVersionPrefix(latest) {
+		if !util.ValidConfigVersion(latest) {
 			latest = ""
 		}
 	}
@@ -39,14 +45,8 @@ func ProcessServerUpdate(ctx context.Context, db *database.DB, serverVersion str
 	// Persist to settings (so /version/current shows fresh data)
 	settingsStore := store.NewSettingsStore(db)
 	s, err := settingsStore.GetFirst(ctx)
-	if err == nil && (serverVersion != "" || latest != "") {
-		now := time.Now()
-		s.LastUpdateCheck = &now
-		if latest != "" {
-			s.LatestVersion = &latest
-			s.UpdateAvailable = util.CompareVersions(latest, serverVersion) > 0
-		}
-		_ = settingsStore.Update(ctx, s)
+	if err == nil && latest != "" {
+		_ = settingsStore.RecordVersionCheck(ctx, s.ID, time.Now(), &latest, util.CompareVersions(latest, serverVersion) > 0)
 	}
 
 	// Create/resolve alerts (only when server_update config is enabled)

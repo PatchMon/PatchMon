@@ -30,7 +30,7 @@ func (q *Queries) DeleteRolePermissions(ctx context.Context, role string) error 
 }
 
 const getRolePermissions = `-- name: GetRolePermissions :one
-SELECT id, role, can_view_dashboard, can_view_hosts, can_manage_hosts, can_view_packages, can_manage_packages, can_view_users, can_manage_users, can_manage_superusers, can_view_reports, can_export_data, can_manage_settings, can_manage_notifications, can_view_notification_logs, can_manage_patching, can_manage_compliance, can_manage_docker, can_manage_alerts, can_manage_automation, can_use_remote_access, can_manage_billing, created_at, updated_at FROM role_permissions WHERE role = $1
+SELECT id, role, can_view_dashboard, can_view_hosts, can_manage_hosts, can_view_packages, can_manage_packages, can_view_users, can_manage_users, can_manage_superusers, can_view_reports, can_export_data, can_manage_settings, can_manage_notifications, can_view_notification_logs, can_manage_patching, can_manage_compliance, can_manage_docker, can_manage_alerts, can_manage_automation, can_use_remote_access, can_manage_billing, can_manage_license, can_reboot_hosts, can_manage_policies, can_manage_approval_rules, can_view_calendar, can_subscribe_calendar, can_use_support, can_view_fleet, can_manage_fleet, created_at, updated_at FROM role_permissions WHERE role = $1
 `
 
 func (q *Queries) GetRolePermissions(ctx context.Context, role string) (RolePermission, error) {
@@ -59,6 +59,60 @@ func (q *Queries) GetRolePermissions(ctx context.Context, role string) (RolePerm
 		&i.CanManageAutomation,
 		&i.CanUseRemoteAccess,
 		&i.CanManageBilling,
+		&i.CanManageLicense,
+		&i.CanRebootHosts,
+		&i.CanManagePolicies,
+		&i.CanManageApprovalRules,
+		&i.CanViewCalendar,
+		&i.CanSubscribeCalendar,
+		&i.CanUseSupport,
+		&i.CanViewFleet,
+		&i.CanManageFleet,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getRolePermissionsForShare = `-- name: GetRolePermissionsForShare :one
+SELECT id, role, can_view_dashboard, can_view_hosts, can_manage_hosts, can_view_packages, can_manage_packages, can_view_users, can_manage_users, can_manage_superusers, can_view_reports, can_export_data, can_manage_settings, can_manage_notifications, can_view_notification_logs, can_manage_patching, can_manage_compliance, can_manage_docker, can_manage_alerts, can_manage_automation, can_use_remote_access, can_manage_billing, can_manage_license, can_reboot_hosts, can_manage_policies, can_manage_approval_rules, can_view_calendar, can_subscribe_calendar, can_use_support, can_view_fleet, can_manage_fleet, created_at, updated_at FROM role_permissions WHERE role = $1 FOR SHARE
+`
+
+func (q *Queries) GetRolePermissionsForShare(ctx context.Context, role string) (RolePermission, error) {
+	row := q.db.QueryRow(ctx, getRolePermissionsForShare, role)
+	var i RolePermission
+	err := row.Scan(
+		&i.ID,
+		&i.Role,
+		&i.CanViewDashboard,
+		&i.CanViewHosts,
+		&i.CanManageHosts,
+		&i.CanViewPackages,
+		&i.CanManagePackages,
+		&i.CanViewUsers,
+		&i.CanManageUsers,
+		&i.CanManageSuperusers,
+		&i.CanViewReports,
+		&i.CanExportData,
+		&i.CanManageSettings,
+		&i.CanManageNotifications,
+		&i.CanViewNotificationLogs,
+		&i.CanManagePatching,
+		&i.CanManageCompliance,
+		&i.CanManageDocker,
+		&i.CanManageAlerts,
+		&i.CanManageAutomation,
+		&i.CanUseRemoteAccess,
+		&i.CanManageBilling,
+		&i.CanManageLicense,
+		&i.CanRebootHosts,
+		&i.CanManagePolicies,
+		&i.CanManageApprovalRules,
+		&i.CanViewCalendar,
+		&i.CanSubscribeCalendar,
+		&i.CanUseSupport,
+		&i.CanViewFleet,
+		&i.CanManageFleet,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
@@ -66,7 +120,7 @@ func (q *Queries) GetRolePermissions(ctx context.Context, role string) (RolePerm
 }
 
 const listRoles = `-- name: ListRoles :many
-SELECT id, role, can_view_dashboard, can_view_hosts, can_manage_hosts, can_view_packages, can_manage_packages, can_view_users, can_manage_users, can_manage_superusers, can_view_reports, can_export_data, can_manage_settings, can_manage_notifications, can_view_notification_logs, can_manage_patching, can_manage_compliance, can_manage_docker, can_manage_alerts, can_manage_automation, can_use_remote_access, can_manage_billing, created_at, updated_at FROM role_permissions ORDER BY role
+SELECT id, role, can_view_dashboard, can_view_hosts, can_manage_hosts, can_view_packages, can_manage_packages, can_view_users, can_manage_users, can_manage_superusers, can_view_reports, can_export_data, can_manage_settings, can_manage_notifications, can_view_notification_logs, can_manage_patching, can_manage_compliance, can_manage_docker, can_manage_alerts, can_manage_automation, can_use_remote_access, can_manage_billing, can_manage_license, can_reboot_hosts, can_manage_policies, can_manage_approval_rules, can_view_calendar, can_subscribe_calendar, can_use_support, can_view_fleet, can_manage_fleet, created_at, updated_at FROM role_permissions ORDER BY role
 `
 
 func (q *Queries) ListRoles(ctx context.Context) ([]RolePermission, error) {
@@ -101,12 +155,45 @@ func (q *Queries) ListRoles(ctx context.Context) ([]RolePermission, error) {
 			&i.CanManageAutomation,
 			&i.CanUseRemoteAccess,
 			&i.CanManageBilling,
+			&i.CanManageLicense,
+			&i.CanRebootHosts,
+			&i.CanManagePolicies,
+			&i.CanManageApprovalRules,
+			&i.CanViewCalendar,
+			&i.CanSubscribeCalendar,
+			&i.CanUseSupport,
+			&i.CanViewFleet,
+			&i.CanManageFleet,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUserIDsByRole = `-- name: ListUserIDsByRole :many
+SELECT id FROM users WHERE role = $1
+`
+
+func (q *Queries) ListUserIDsByRole(ctx context.Context, role string) ([]string, error) {
+	rows, err := q.db.Query(ctx, listUserIDsByRole, role)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -123,10 +210,20 @@ INSERT INTO role_permissions (
     can_manage_patching, can_manage_compliance, can_manage_docker,
     can_manage_alerts, can_manage_automation, can_use_remote_access,
     can_manage_billing,
+    can_manage_license,
+    can_reboot_hosts,
+    can_manage_policies,
+    can_manage_approval_rules,
+    can_view_calendar,
+    can_subscribe_calendar,
+    can_use_support,
+    can_view_fleet,
+    can_manage_fleet,
     created_at, updated_at
 ) VALUES (
     $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
-    $16, $17, $18, $19, $20, $21, $22,
+    $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29,
+    $30, $31,
     CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
 )
 ON CONFLICT (role) DO UPDATE SET
@@ -150,8 +247,17 @@ ON CONFLICT (role) DO UPDATE SET
     can_manage_automation = EXCLUDED.can_manage_automation,
     can_use_remote_access = EXCLUDED.can_use_remote_access,
     can_manage_billing = EXCLUDED.can_manage_billing,
+    can_manage_license = EXCLUDED.can_manage_license,
+    can_reboot_hosts = EXCLUDED.can_reboot_hosts,
+    can_manage_policies = EXCLUDED.can_manage_policies,
+    can_manage_approval_rules = EXCLUDED.can_manage_approval_rules,
+    can_view_calendar = EXCLUDED.can_view_calendar,
+    can_subscribe_calendar = EXCLUDED.can_subscribe_calendar,
+    can_use_support = EXCLUDED.can_use_support,
+    can_view_fleet = EXCLUDED.can_view_fleet,
+    can_manage_fleet = EXCLUDED.can_manage_fleet,
     updated_at = CURRENT_TIMESTAMP
-RETURNING id, role, can_view_dashboard, can_view_hosts, can_manage_hosts, can_view_packages, can_manage_packages, can_view_users, can_manage_users, can_manage_superusers, can_view_reports, can_export_data, can_manage_settings, can_manage_notifications, can_view_notification_logs, can_manage_patching, can_manage_compliance, can_manage_docker, can_manage_alerts, can_manage_automation, can_use_remote_access, can_manage_billing, created_at, updated_at
+RETURNING id, role, can_view_dashboard, can_view_hosts, can_manage_hosts, can_view_packages, can_manage_packages, can_view_users, can_manage_users, can_manage_superusers, can_view_reports, can_export_data, can_manage_settings, can_manage_notifications, can_view_notification_logs, can_manage_patching, can_manage_compliance, can_manage_docker, can_manage_alerts, can_manage_automation, can_use_remote_access, can_manage_billing, can_manage_license, can_reboot_hosts, can_manage_policies, can_manage_approval_rules, can_view_calendar, can_subscribe_calendar, can_use_support, can_view_fleet, can_manage_fleet, created_at, updated_at
 `
 
 type UpsertRolePermissionsParams struct {
@@ -177,6 +283,15 @@ type UpsertRolePermissionsParams struct {
 	CanManageAutomation     bool   `json:"can_manage_automation"`
 	CanUseRemoteAccess      bool   `json:"can_use_remote_access"`
 	CanManageBilling        bool   `json:"can_manage_billing"`
+	CanManageLicense        bool   `json:"can_manage_license"`
+	CanRebootHosts          bool   `json:"can_reboot_hosts"`
+	CanManagePolicies       bool   `json:"can_manage_policies"`
+	CanManageApprovalRules  bool   `json:"can_manage_approval_rules"`
+	CanViewCalendar         bool   `json:"can_view_calendar"`
+	CanSubscribeCalendar    bool   `json:"can_subscribe_calendar"`
+	CanUseSupport           bool   `json:"can_use_support"`
+	CanViewFleet            bool   `json:"can_view_fleet"`
+	CanManageFleet          bool   `json:"can_manage_fleet"`
 }
 
 func (q *Queries) UpsertRolePermissions(ctx context.Context, arg UpsertRolePermissionsParams) (RolePermission, error) {
@@ -203,6 +318,15 @@ func (q *Queries) UpsertRolePermissions(ctx context.Context, arg UpsertRolePermi
 		arg.CanManageAutomation,
 		arg.CanUseRemoteAccess,
 		arg.CanManageBilling,
+		arg.CanManageLicense,
+		arg.CanRebootHosts,
+		arg.CanManagePolicies,
+		arg.CanManageApprovalRules,
+		arg.CanViewCalendar,
+		arg.CanSubscribeCalendar,
+		arg.CanUseSupport,
+		arg.CanViewFleet,
+		arg.CanManageFleet,
 	)
 	var i RolePermission
 	err := row.Scan(
@@ -228,6 +352,15 @@ func (q *Queries) UpsertRolePermissions(ctx context.Context, arg UpsertRolePermi
 		&i.CanManageAutomation,
 		&i.CanUseRemoteAccess,
 		&i.CanManageBilling,
+		&i.CanManageLicense,
+		&i.CanRebootHosts,
+		&i.CanManagePolicies,
+		&i.CanManageApprovalRules,
+		&i.CanViewCalendar,
+		&i.CanSubscribeCalendar,
+		&i.CanUseSupport,
+		&i.CanViewFleet,
+		&i.CanManageFleet,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)

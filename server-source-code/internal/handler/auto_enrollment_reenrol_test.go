@@ -262,6 +262,12 @@ func TestServeInstall_InjectsHostID(t *testing.T) {
 			if rec.Code != http.StatusOK {
 				t.Fatalf("install: %d %s", rec.Code, rec.Body.String())
 			}
+			if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+				t.Fatalf("Cache-Control = %q, want no-store", got)
+			}
+			if got := rec.Header().Get("Vary"); got != "X-Forwarded-Host, X-Forwarded-Proto" {
+				t.Fatalf("Vary = %q, want X-Forwarded-Host, X-Forwarded-Proto", got)
+			}
 			body := rec.Body.String()
 			want := `export PATCHMON_HOST_ID="` + host.ID + `"`
 			if osParam == "windows" {
@@ -375,7 +381,7 @@ func TestEnroll_ReissueKeepsHostGroups(t *testing.T) {
 		t.Fatalf("first enrol: %d %v", code, out)
 	}
 	hostID := hostField(out, "id")
-	if err := f.hosts.SetHostGroups(ctx, hostID, []string{groupB}); err != nil {
+	if err := f.hosts.SetHostGroupsChecked(ctx, []string{hostID}, []string{groupB}, nil); err != nil {
 		t.Fatal(err)
 	}
 

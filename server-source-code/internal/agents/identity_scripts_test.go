@@ -12,13 +12,18 @@ import (
 func extractShellFunc(t *testing.T, script []byte, name string) string {
 	t.Helper()
 	s := string(script)
+	open, closing := "{", "\n}\n"
 	start := strings.Index(s, name+"() {")
+	if start < 0 {
+		open, closing = "(", "\n)\n"
+		start = strings.Index(s, name+"() (")
+	}
 	if start < 0 {
 		t.Fatalf("%s not found", name)
 	}
-	end := strings.Index(s[start:], "\n}\n")
+	end := strings.Index(s[start:], closing)
 	if end < 0 {
-		t.Fatalf("%s has no closing brace", name)
+		t.Fatalf("%s has no closing %s", name, open)
 	}
 	return s[start : start+end+3]
 }
@@ -344,13 +349,15 @@ func TestRestoreIdentityUndoesSetAside(t *testing.T) {
 }
 
 func TestGetMachineIDMatchesInstallScript(t *testing.T) {
-	if extractShellFunc(t, DirectHostAutoEnrollScript, "get_machine_id") != extractShellFunc(t, PatchmonInstallScript, "get_machine_id") {
-		t.Error("get_machine_id differs between direct_host_auto_enroll.sh and patchmon_install.sh")
+	for _, name := range []string{"owned_entry", "get_machine_id"} {
+		if extractShellFunc(t, DirectHostAutoEnrollScript, name) != extractShellFunc(t, PatchmonInstallScript, name) {
+			t.Errorf("%s differs between direct_host_auto_enroll.sh and patchmon_install.sh", name)
+		}
 	}
 }
 
 func TestGetMachineIDFallbackIsStable(t *testing.T) {
-	fn := extractShellFunc(t, DirectHostAutoEnrollScript, "get_machine_id")
+	fn := extractShellFunc(t, DirectHostAutoEnrollScript, "owned_entry") + extractShellFunc(t, DirectHostAutoEnrollScript, "get_machine_id")
 	for _, sh := range shells(t) {
 		t.Run(filepath.Base(sh), func(t *testing.T) {
 			for _, osName := range []string{"Linux", "FreeBSD"} {

@@ -1,0 +1,7 @@
+{
+	"error": "code_invalid",
+	"error_description": "The code is wrong, used or expired.",
+	"reason": "expired",
+	"fields": null,
+	"retry_after": null
+}

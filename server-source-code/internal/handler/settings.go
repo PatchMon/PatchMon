@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/logref"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -34,12 +36,16 @@ type SettingsHandler struct {
 	resolved  *config.ResolvedConfig
 	// Per-context caches derived from the settings row, dropped on write.
 	evictors    []hostctx.HostEvictor
+	audit       *store.AuditLogsStore
+	policies    *store.PoliciesStore
 	permissions *store.PermissionsStore
+	flips       *VulnScanFlips
+	lookupTXT   func(string) (string, error)
 }
 
-// WithPermissions wires the role store used to stop default-role changes granting more than the caller holds.
-func (h *SettingsHandler) WithPermissions(p *store.PermissionsStore) *SettingsHandler {
-	h.permissions = p
+// WithAudit records every environment setting change in the audit log.
+func (h *SettingsHandler) WithAudit(a *store.AuditLogsStore) *SettingsHandler {
+	h.audit = a
 	return h
 }
 
@@ -85,14 +91,10 @@ func (h *SettingsHandler) Get(w http.ResponseWriter, r *http.Request) {
 func (h *SettingsHandler) GetServerURL(w http.ResponseWriter, r *http.Request) {
 	s, err := h.settings.GetFirst(r.Context())
 	if err != nil {
-		JSON(w, http.StatusOK, map[string]string{"server_url": "http://localhost:3001"})
+		JSON(w, http.StatusOK, map[string]string{"server_url": EffectiveServerURL(r, "")})
 		return
 	}
-	url := s.ServerURL
-	if url == "" {
-		url = "http://localhost:3001"
-	}
-	JSON(w, http.StatusOK, map[string]string{"server_url": url})
+	JSON(w, http.StatusOK, map[string]string{"server_url": EffectiveServerURL(r, s.ServerURL)})
 }
 
 type serverURLCORSCheckResponse struct {
@@ -108,11 +110,7 @@ func (h *SettingsHandler) ServerURLCORSCheck(w http.ResponseWriter, r *http.Requ
 		Error(w, http.StatusInternalServerError, "Failed to load settings")
 		return
 	}
-	serverURL := s.ServerURL
-	if serverURL == "" {
-		serverURL = "http://localhost:3001"
-	}
-	JSON(w, http.StatusOK, checkServerURLCORS(r, serverURL))
+	JSON(w, http.StatusOK, checkServerURLCORS(r, EffectiveServerURL(r, s.ServerURL)))
 }
 
 func checkServerURLCORS(r *http.Request, serverURL string) serverURLCORSCheckResponse {
@@ -122,7 +120,7 @@ func checkServerURLCORS(r *http.Request, serverURL string) serverURLCORSCheckRes
 		return resp
 	}
 	u, _ := url.Parse(serverURL)
-	if !middleware.CORSAllowsHost(r, u.Host) {
+	if !middleware.CORSAllowsHost(r, u.Host) && !contextServesURL(r, u) {
 		resp.Reason = "host_not_in_cors_origin"
 		return resp
 	}
@@ -132,12 +130,7 @@ func checkServerURLCORS(r *http.Request, serverURL string) serverURLCORSCheckRes
 
 // GetCurrentURL handles GET /settings/current-url (public). Returns the effective URL from X-Forwarded-* or Host.
 func (h *SettingsHandler) GetCurrentURL(w http.ResponseWriter, r *http.Request) {
-	scheme := "https"
-	if proto := r.Header.Get("X-Forwarded-Proto"); proto != "" {
-		scheme = strings.ToLower(proto)
-	} else if r.TLS == nil {
-		scheme = "http"
-	}
+	scheme := middleware.RequestScheme(r)
 	host := r.Header.Get("X-Forwarded-Host")
 	if host == "" {
 		host = r.Host
@@ -190,7 +183,15 @@ func (h *SettingsHandler) VersionCheckUpdates(currentVersion string) http.Handle
 		}
 
 		// Fetch fresh version from DNS (same as Node and agent version detection)
-		latestVersion, err := util.LookupVersionFromDNS(serverVersionDNS)
+		lookup := h.lookupTXT
+		if lookup == nil {
+			lookup = util.LookupVersionFromDNS
+		}
+		if hostctx.KindOf(ctx) == hostctx.KindWorkspace {
+			lookup = func(string) (string, error) { return currentVersion, nil }
+		}
+		checked := false
+		latestVersion, err := lookup(serverVersionDNS)
 		if err != nil {
 			// Fall back to cached data from settings
 			if s.LatestVersion != nil && *s.LatestVersion != "" {
@@ -200,13 +201,15 @@ func (h *SettingsHandler) VersionCheckUpdates(currentVersion string) http.Handle
 			}
 		} else {
 			latestVersion = strings.TrimSpace(strings.Trim(latestVersion, "\"'"))
-			if !util.HasVersionPrefix(latestVersion) {
+			if !util.ValidConfigVersion(latestVersion) {
 				latestVersion = ""
 				if s.LatestVersion != nil {
 					latestVersion = *s.LatestVersion
 				} else {
 					latestVersion = currentVersion
 				}
+			} else {
+				checked = true
 			}
 		}
 
@@ -227,13 +230,12 @@ func (h *SettingsHandler) VersionCheckUpdates(currentVersion string) http.Handle
 				"publishedAt": nil,
 				"htmlUrl":     "https://github.com/PatchMon/PatchMon/releases/tag/v" + latestVersion,
 			}
-
+		}
+		if checked {
 			// Persist to settings so /version/current shows fresh data (like Node versionUpdateCheck job)
 			now := time.Now()
-			s.LatestVersion = &latestVersion
-			s.UpdateAvailable = isUpdateAvailable
 			s.LastUpdateCheck = &now
-			_ = h.settings.Update(ctx, s)
+			_ = h.settings.RecordVersionCheck(ctx, s.ID, now, &latestVersion, isUpdateAvailable)
 		}
 
 		var lastCheck interface{}
@@ -317,20 +319,22 @@ func (h *SettingsHandler) GetLoginSettings(w http.ResponseWriter, r *http.Reques
 		// Settings table may be empty (e.g. fresh Docker deploy without default row).
 		// Still check users table for admin existence - do not assume hasAdminUsers=false.
 		hasAdminUsers := false
+		portalBypass := false
 		if h.users != nil {
 			if done, doneErr := h.users.SetupCompleted(r.Context()); doneErr == nil {
 				hasAdminUsers = done
+				portalBypass = !done && portalHandoffEntry(r.Context(), h.cfg) != nil
 			}
 		}
 		// In admin/multi-context mode, always hide GitHub version info on login.
 		showGithubVersionFallback := true
-		if h.cfg != nil && (h.cfg.AdminMode || h.cfg.RegistryDatabaseURL != "") {
+		if h.cfg != nil && (h.cfg.AdminMode || h.cfg.RegistryDatabaseURL != "" || inWorkspace(r.Context())) {
 			showGithubVersionFallback = false
 		}
 		currentVersion := h.loginPageVersion(showGithubVersionFallback)
-		showNewsletter := h.cfg == nil || !h.cfg.AdminMode
+		showNewsletter := (h.cfg == nil || !h.cfg.AdminMode) && !inWorkspace(r.Context())
 		adminMode := h.cfg != nil && h.cfg.AdminMode
-		JSON(w, http.StatusOK, map[string]interface{}{
+		JSON(w, http.StatusOK, markWorkspace(r.Context(), map[string]interface{}{
 			"signup_enabled":               false,
 			"show_github_version_on_login": showGithubVersionFallback,
 			"current_version":              currentVersion,
@@ -346,8 +350,9 @@ func (h *SettingsHandler) GetLoginSettings(w http.ResponseWriter, r *http.Reques
 				"autoCreateUsers":  false,
 				"canBypassWelcome": false,
 			},
+			"portal":          map[string]interface{}{"canBypassWelcome": portalBypass},
 			"password_policy": resolvePasswordPolicy(h.resolvedConfigFor(r.Context(), nil)),
-		})
+		}))
 		return
 	}
 	discordButtonText := "Login with Discord"
@@ -357,30 +362,28 @@ func (h *SettingsHandler) GetLoginSettings(w http.ResponseWriter, r *http.Reques
 
 	hasAdminUsers := false
 	canBypassWelcome := false
+	portalBypass := false
 	if h.users != nil {
 		done, err := h.users.SetupCompleted(r.Context())
 		if err == nil {
 			hasAdminUsers = done
 			canBypassWelcome = s.OidcEnabled && s.OidcAutoCreateUsers && !done
+			portalBypass = !done && portalHandoffEntry(r.Context(), h.cfg) != nil
 		}
 	}
 
 	// In admin/multi-context mode, always hide GitHub version info on the login page —
 	// managed contexts should not see the upstream repo's release panel.
 	showGithubVersion := s.ShowGithubVersionOnLogin
-	if h.cfg != nil && (h.cfg.AdminMode || h.cfg.RegistryDatabaseURL != "") {
+	if h.cfg != nil && (h.cfg.AdminMode || h.cfg.RegistryDatabaseURL != "" || inWorkspace(r.Context())) {
 		showGithubVersion = false
 	}
 	currentVersion := h.loginPageVersion(showGithubVersion)
 
-	showNewsletter := h.cfg == nil || !h.cfg.AdminMode
+	showNewsletter := (h.cfg == nil || !h.cfg.AdminMode) && !inWorkspace(r.Context())
 	adminMode := h.cfg != nil && h.cfg.AdminMode
-	signupEnabled := s.SignupEnabled
-	if h.cfg != nil && h.cfg.AdminMode {
-		signupEnabled = false
-	}
-	JSON(w, http.StatusOK, map[string]interface{}{
-		"signup_enabled":               signupEnabled,
+	JSON(w, http.StatusOK, markWorkspace(r.Context(), map[string]interface{}{
+		"signup_enabled":               signUpOpen(r.Context(), h.cfg, s),
 		"show_github_version_on_login": showGithubVersion,
 		"current_version":              currentVersion,
 		"show_newsletter":              showNewsletter,
@@ -399,13 +402,18 @@ func (h *SettingsHandler) GetLoginSettings(w http.ResponseWriter, r *http.Reques
 			"autoCreateUsers":  s.OidcAutoCreateUsers,
 			"canBypassWelcome": canBypassWelcome,
 		},
+		"portal":          map[string]interface{}{"canBypassWelcome": portalBypass},
 		"password_policy": resolvePasswordPolicy(h.resolvedConfigFor(r.Context(), s)),
-	})
+	}))
 }
 
 // GetEnvConfig handles GET /settings/env-config (environment config for settings page display).
 // Requires can_manage_settings permission. Matches Node backend for frontend compatibility.
 func (h *SettingsHandler) GetEnvConfig(w http.ResponseWriter, r *http.Request) {
+	if inWorkspace(r.Context()) {
+		Error(w, http.StatusForbidden, "Setting not available")
+		return
+	}
 	s, err := h.settings.GetFirst(r.Context())
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to load settings")
@@ -467,17 +475,18 @@ func (h *SettingsHandler) GetEnvironmentConfig(w http.ResponseWriter, r *http.Re
 	}
 	// Re-resolve config from fresh settings so EffectiveValue reflects current DB state
 	// (h.resolved is from server startup and would show stale values after DB updates)
-	resolved := config.ResolveConfig(r.Context(), h.cfg, s)
+	cfg := ContextConfig(r.Context(), h.cfg)
+	resolved := config.ResolveConfig(r.Context(), cfg, s)
 	dbTz := ""
 	if s.Timezone != nil {
 		dbTz = *s.Timezone
 	}
 	slog.Debug("env config get timezone", "db_raw", dbTz, "resolved", resolved.Timezone, "env_TZ", os.Getenv("TZ"), "env_TIMEZONE", os.Getenv("TIMEZONE"))
-	variables := buildEnvironmentVariables(h.cfg, resolved, s)
-	if h.cfg.AdminMode {
+	variables := buildEnvironmentVariables(cfg, resolved, s)
+	if h.cfg.AdminMode || inWorkspace(r.Context()) {
 		filtered := make([]envVarMeta, 0, 1)
 		for _, v := range variables {
-			if v.Key == "TIMEZONE" {
+			if adminModeConfigKeys[v.Key] {
 				filtered = append(filtered, v)
 			}
 		}
@@ -515,11 +524,13 @@ func buildEnvironmentVariables(cfg *config.Config, resolved *config.ResolvedConf
 		}
 		return *p
 	}
+	envTZ := strings.TrimSpace(config.EnvTimezone(cfg))
 	corsEffective := resolved.CORSOrigin
 	corsSource := source(env("CORS_ORIGIN"), dbStr(s.CorsOrigin), "http://localhost:3000")
 	enableLoggingStr := boolStr(resolved.EnableLogging)
 	logLevelEffective := resolved.LogLevel
 	trustProxyStr := boolStr(resolved.TrustProxy)
+	blockPrivateDefault := boolStr(cfg.RegistryDatabaseURL != "")
 	out := []envVarMeta{
 		// Database - env-only, startup/deployment; configure via .env
 		{Category: "Database", Key: "DATABASE_URL", EffectiveValue: maskDatabaseURL(cfg.DatabaseURL), EffectiveSource: source(env("DATABASE_URL"), "", ""), EnvValue: maskEnvIfSet("DATABASE_URL"), DBValue: "", DefaultValue: "(required)", Editable: false, Conflict: false, Description: "Connection string; startup/deployment only - configure via .env"},
@@ -531,9 +542,10 @@ func buildEnvironmentVariables(cfg *config.Config, resolved *config.ResolvedConf
 		{Category: "Server", Key: "ENABLE_HSTS", EffectiveValue: boolStr(resolved.EnableHSTS), EffectiveSource: source(env("ENABLE_HSTS"), dbBool(s.EnableHSTS), "false"), EnvValue: env("ENABLE_HSTS"), DBValue: dbBool(s.EnableHSTS), DefaultValue: "false", Editable: true, Conflict: env("ENABLE_HSTS") != "" && s.EnableHSTS != nil, Description: "Enable HSTS header for HTTPS"},
 		{Category: "Server", Key: "TRUST_PROXY", EffectiveValue: trustProxyStr, EffectiveSource: source(env("TRUST_PROXY"), dbBool(s.TrustProxy), "true"), EnvValue: env("TRUST_PROXY"), DBValue: dbBool(s.TrustProxy), DefaultValue: "true", Editable: false, Conflict: env("TRUST_PROXY") != "" && s.TrustProxy != nil, Description: "Trust proxy headers (X-Forwarded-Proto / X-Forwarded-For) from a reverse proxy. Read once at startup and applied process-wide, so it describes the deployment rather than a single context; configure via .env. Default true; set to false only if PatchMon is exposed directly to the internet without a proxy."},
 		{Category: "Server", Key: "TRUSTED_PROXY_RANGES", EffectiveValue: strings.Join(cfg.TrustedProxyRanges, ", "), EffectiveSource: source(env("TRUSTED_PROXY_RANGES"), "", ""), EnvValue: env("TRUSTED_PROXY_RANGES"), DBValue: "", DefaultValue: "(empty)", Editable: false, Conflict: false, Description: "Comma-separated CIDRs or IPs of reverse proxies in front of PatchMon, used to resolve the real client IP from X-Forwarded-For. When empty, X-Forwarded-For is read from loopback, private, link-local and CGNAT peers; when set, only from the peers listed, so include your own proxy. Leave empty for a single proxy on a private network; set it when the proxy has a public address or proxies are chained (e.g. Cloudflare in front of NPM). Env only, and deliberately not editable here: widening it would allow X-Forwarded-For spoofing."},
+		{Category: "Server", Key: "OUTBOUND_BLOCK_PRIVATE_ADDRESSES", EffectiveValue: boolStr(cfg.BlockPrivateOutbound), EffectiveSource: source(env("OUTBOUND_BLOCK_PRIVATE_ADDRESSES"), "", blockPrivateDefault), EnvValue: env("OUTBOUND_BLOCK_PRIVATE_ADDRESSES"), DBValue: "", DefaultValue: blockPrivateDefault, Editable: false, Conflict: false, Description: "Refuse connections from the server to private addresses for webhooks, ntfy, email, OIDC and direct SSH. Env only, and deliberately not editable here: it limits what someone with access to these settings can reach."},
 		{Category: "Server", Key: "PORT", EffectiveValue: strconv.Itoa(cfg.Port), EffectiveSource: source(env("PORT"), "", "3001"), EnvValue: env("PORT"), DBValue: "", DefaultValue: "3001", Editable: false, Conflict: false, Description: "Backend API port; configure via .env"},
 		{Category: "Server", Key: "APP_ENV", EffectiveValue: cfg.Env, EffectiveSource: source(env("APP_ENV"), "", envDefault("NODE_ENV", "production")), EnvValue: env("APP_ENV"), DBValue: "", DefaultValue: "production", Editable: false, Conflict: false, Description: "Environment mode (production/development)"},
-		{Category: "Server", Key: "TIMEZONE", EffectiveValue: resolved.Timezone, EffectiveSource: source(envTzOrTimezone(), dbStr(s.Timezone), "UTC"), EnvValue: envTzOrTimezone(), DBValue: dbStr(s.Timezone), DefaultValue: "UTC", Editable: true, Conflict: envTzOrTimezone() != "" && s.Timezone != nil && *s.Timezone != "", Description: "IANA timezone (e.g. America/New_York, Europe/London)"},
+		{Category: "Server", Key: "TIMEZONE", EffectiveValue: resolved.Timezone, EffectiveSource: source(envTZ, dbStr(s.Timezone), "UTC"), EnvValue: envTZ, DBValue: dbStr(s.Timezone), DefaultValue: "UTC", Editable: true, Conflict: envTZ != "" && s.Timezone != nil && *s.Timezone != "", Description: "IANA timezone (e.g. America/New_York, Europe/London)"},
 		{Category: "Logging", Key: "ENABLE_LOGGING", EffectiveValue: enableLoggingStr, EffectiveSource: source(env("ENABLE_LOGGING"), dbBool(s.EnableLogging), "true"), EnvValue: env("ENABLE_LOGGING"), DBValue: dbBool(s.EnableLogging), DefaultValue: "true", Editable: true, Conflict: env("ENABLE_LOGGING") != "" && s.EnableLogging != nil, Description: "Enable backend logging to stdout"},
 		{Category: "Logging", Key: "LOG_LEVEL", EffectiveValue: logLevelEffective, EffectiveSource: source(env("LOG_LEVEL"), dbStr(s.LogLevel), "info"), EnvValue: env("LOG_LEVEL"), DBValue: dbStr(s.LogLevel), DefaultValue: "info", Editable: true, Conflict: env("LOG_LEVEL") != "" && s.LogLevel != nil && *s.LogLevel != "", Description: "Log level: debug, info, warn, error"},
 		{Category: "Authentication", Key: "MAX_LOGIN_ATTEMPTS", EffectiveValue: strconv.Itoa(resolved.MaxLoginAttempts), EffectiveSource: source(env("MAX_LOGIN_ATTEMPTS"), dbInt(s.MaxLoginAttempts), strconv.Itoa(cfg.MaxLoginAttempts)), EnvValue: env("MAX_LOGIN_ATTEMPTS"), DBValue: dbInt(s.MaxLoginAttempts), DefaultValue: "5", Editable: true, Conflict: env("MAX_LOGIN_ATTEMPTS") != "" && s.MaxLoginAttempts != nil, Description: "Max failed login attempts before lockout"},
@@ -550,6 +562,7 @@ func buildEnvironmentVariables(cfg *config.Config, resolved *config.ResolvedConf
 		{Category: "Server performance", Key: "COMPLIANCE_BODY_LIMIT", EffectiveValue: formatBytesEnv(resolved.ComplianceBodyLimitBytes), EffectiveSource: source(env("COMPLIANCE_BODY_LIMIT"), dbStr(s.ComplianceBodyLimit), "20mb"), EnvValue: env("COMPLIANCE_BODY_LIMIT"), DBValue: dbStr(s.ComplianceBodyLimit), DefaultValue: "20mb", Editable: true, Conflict: env("COMPLIANCE_BODY_LIMIT") != "" && s.ComplianceBodyLimit != nil, Description: "Max compliance scan result body size"},
 		{Category: "Server performance", Key: "AGENT_PING_BODY_LIMIT", EffectiveValue: formatBytesEnv(resolved.AgentPingBodyLimitBytes), EffectiveSource: source(env("AGENT_PING_BODY_LIMIT"), dbStr(s.AgentPingBodyLimit), "64kb"), EnvValue: env("AGENT_PING_BODY_LIMIT"), DBValue: dbStr(s.AgentPingBodyLimit), DefaultValue: "64kb", Editable: true, Conflict: env("AGENT_PING_BODY_LIMIT") != "" && s.AgentPingBodyLimit != nil, Description: "Max agent ping body size"},
 		{Category: "Server performance", Key: "DB_TRANSACTION_LONG_TIMEOUT", EffectiveValue: strconv.Itoa(resolved.DBTransactionLongTimeout), EffectiveSource: source(env("DB_TRANSACTION_LONG_TIMEOUT"), dbInt(s.DBTransactionLongTimeout), "60000"), EnvValue: env("DB_TRANSACTION_LONG_TIMEOUT"), DBValue: dbInt(s.DBTransactionLongTimeout), DefaultValue: "60000", Editable: true, Conflict: env("DB_TRANSACTION_LONG_TIMEOUT") != "" && s.DBTransactionLongTimeout != nil, Description: "Long transaction timeout (ms)"},
+		rebootsEnabledMeta(env("REBOOTS_ENABLED"), dbBool(s.RebootsEnabled), resolved.RebootsEnabled),
 		{Category: "Patching", Key: "PATCH_RUN_STALL_TIMEOUT_MIN", EffectiveValue: strconv.Itoa(resolved.PatchRunStallTimeoutMin), EffectiveSource: source(env("PATCH_RUN_STALL_TIMEOUT_MIN"), dbInt(s.PatchRunStallTimeoutMinutes), "30"), EnvValue: env("PATCH_RUN_STALL_TIMEOUT_MIN"), DBValue: dbInt(s.PatchRunStallTimeoutMinutes), DefaultValue: "30", Editable: true, Conflict: env("PATCH_RUN_STALL_TIMEOUT_MIN") != "" && s.PatchRunStallTimeoutMinutes != nil, Description: "Minutes before stuck running patches are auto-marked as timed_out. Min 5. Picked up on the next cleanup sweep (every 10 min)."},
 		{Category: "Reporting", Key: "AGENT_REPORTS_RETENTION_DAYS", EffectiveValue: strconv.Itoa(resolved.AgentReportsRetentionDays), EffectiveSource: source(env("AGENT_REPORTS_RETENTION_DAYS"), dbInt(s.AgentReportsRetentionDays), "30"), EnvValue: env("AGENT_REPORTS_RETENTION_DAYS"), DBValue: dbInt(s.AgentReportsRetentionDays), DefaultValue: "30", Editable: true, Conflict: env("AGENT_REPORTS_RETENTION_DAYS") != "" && s.AgentReportsRetentionDays != nil, Description: "Days to retain Agent Activity rows (ping, full, partial, docker, compliance) before the daily cleanup deletes them. Min 7, max 365. Picked up on the next cleanup sweep (02:00 daily)."},
 		{Category: "Authentication", Key: "JWT_EXPIRES_IN", EffectiveValue: config.EffectiveJWTExpiresIn(resolved.JwtExpiresIn), EffectiveSource: jwtExpiresInSource(resolved.JwtExpiresIn, env("JWT_EXPIRES_IN"), dbStr(s.JwtExpiresIn)), EnvValue: env("JWT_EXPIRES_IN"), DBValue: dbStr(s.JwtExpiresIn), DefaultValue: "1h", Editable: true, Conflict: env("JWT_EXPIRES_IN") != "" && s.JwtExpiresIn != nil && *s.JwtExpiresIn != "", Description: "JWT access token expiration (e.g. 1h, 30m)"},
@@ -584,13 +597,6 @@ func buildEnvironmentVariables(cfg *config.Config, resolved *config.ResolvedConf
 		{Category: "Deployment", Key: "AGENT_BINARIES_DIR", EffectiveValue: orEmpty(env("AGENT_BINARIES_DIR"), " -"), EffectiveSource: source(env("AGENT_BINARIES_DIR"), "", ""), EnvValue: env("AGENT_BINARIES_DIR"), DBValue: "", DefaultValue: "(empty)", Editable: false, Conflict: false, Description: "Agent binaries path; overrides AGENTS_DIR; configure via .env"},
 	}
 	return out
-}
-
-func envTzOrTimezone() string {
-	if v := os.Getenv("TZ"); v != "" {
-		return strings.TrimSpace(v)
-	}
-	return os.Getenv("TIMEZONE")
 }
 
 // maskDatabaseURL returns "hidden" when the URL is set (sensitive); " -" when empty.
@@ -652,7 +658,7 @@ func (h *SettingsHandler) UpdateEnvironmentConfig(w http.ResponseWriter, r *http
 		Error(w, http.StatusBadRequest, "Key required")
 		return
 	}
-	if h.cfg != nil && h.cfg.AdminMode && key != "TIMEZONE" {
+	if (h.cfg != nil && h.cfg.AdminMode || inWorkspace(r.Context())) && !adminModeConfigKeys[key] {
 		Error(w, http.StatusForbidden, "Setting not available")
 		return
 	}
@@ -677,6 +683,14 @@ func (h *SettingsHandler) UpdateEnvironmentConfig(w http.ResponseWriter, r *http
 			Error(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		if hostctx.ProcessMode() == hostctx.ModeWorkspaces && slices.Contains(middleware.ParseOrigins(v), "*") {
+			Error(w, http.StatusBadRequest, "CORS_ORIGIN cannot be * on a server with workspaces, because every unknown name would open this server. List its addresses, for example https://patchmon.example.com")
+			return
+		}
+		if address := hostctx.WorkspaceInOrigins(r.Context(), v); address != "" {
+			Error(w, http.StatusBadRequest, address+" is the address of a workspace. CORS_ORIGIN lists only the addresses of this server itself; with that address in it, the workspace would stay closed after the next restart")
+			return
+		}
 	}
 	if key == "JWT_EXPIRES_IN" {
 		v, _ := req.Value.(string)
@@ -693,33 +707,77 @@ func (h *SettingsHandler) UpdateEnvironmentConfig(w http.ResponseWriter, r *http
 		}
 	}
 	slog.Debug("env config update", "key", key, "value", req.Value)
-	s, err := h.settings.GetFirst(r.Context())
-	if err != nil {
-		Error(w, http.StatusInternalServerError, "Failed to load settings")
-		return
-	}
-	if v, ok := req.Value.(string); ok && key == "DEFAULT_USER_ROLE" && strings.TrimSpace(v) != s.DefaultUserRole {
-		v = strings.TrimSpace(v)
-		req.Value = v
-		callerRole, _ := r.Context().Value(middleware.UserRoleKey).(string)
-		if !canGrantRole(r.Context(), h.permissions, callerRole, v) {
-			Error(w, http.StatusForbidden, "You cannot set the default role to a role you are not allowed to grant: "+v)
+	var err error
+	if key == "DEFAULT_USER_ROLE" {
+		role, ok := req.Value.(string)
+		if !ok {
+			Error(w, http.StatusBadRequest, "DEFAULT_USER_ROLE requires a string value")
 			return
 		}
+		if role = strings.TrimSpace(role); role == "" {
+			Error(w, http.StatusBadRequest, "Value is required")
+			return
+		}
+		req.Value = role
+		_, err = h.settings.Edit(r.Context(), func(perms *store.PermissionsStore, s *models.Settings) error {
+			callerRole, _ := r.Context().Value(middleware.UserRoleKey).(string)
+			if role != s.DefaultUserRole && !canGrantRole(r.Context(), perms, callerRole, role) {
+				return settingsRefusal("You cannot set the default role to a role you are not allowed to grant: " + role)
+			}
+			s.DefaultUserRole = role
+			return nil
+		})
+	} else {
+		var s *models.Settings
+		if s, err = h.settings.GetFirst(r.Context()); err != nil {
+			Error(w, http.StatusInternalServerError, "Failed to load settings")
+			return
+		}
+		if err = h.settings.UpdateConfigKey(r.Context(), s.ID, key, req.Value); err != nil {
+			err = invalidSetting{err}
+		}
 	}
-	if err := h.settings.UpdateConfigKey(r.Context(), s.ID, key, req.Value, s); err != nil {
+	if err != nil {
 		slog.Error("env config update failed", "key", key, "error", err)
-		Error(w, http.StatusBadRequest, err.Error())
+		writeSettingsEditError(w, err, "Failed to update settings")
 		return
 	}
 	h.invalidateContextCaches(r.Context())
-	slog.Debug("env config update saved", "key", key, "settings_id", s.ID)
+	if h.audit != nil {
+		actor, _ := r.Context().Value(middleware.UserIDKey).(string)
+		if err := h.audit.Record(r.Context(), newAuditEntry(r, "environment_setting_changed", actor, "", true, map[string]any{"key": key, "value": req.Value})); err != nil {
+			slog.Warn("env config: audit write failed", "key", key, "error", err)
+		}
+	}
+	slog.Debug("env config update saved", "key", key)
 	msg := "Saved. The new value is in effect."
 	if startupOnlyConfigKeys[key] {
 		msg = "Saved. Restart the application for this change to take effect."
 	}
 	JSON(w, http.StatusOK, map[string]string{"message": msg})
 }
+
+// rebootsEnabledMeta describes REBOOTS_ENABLED, which can only block: the source is the side that blocks.
+func rebootsEnabledMeta(envVal, dbVal string, effective bool) envVarMeta {
+	envBlocks := !config.EnvRebootsEnabled()
+	dbBlocks := dbVal == "false"
+	src, why := "default", "Reboots are allowed."
+	switch {
+	case envBlocks:
+		src, why = "env", "Reboots are blocked by REBOOTS_ENABLED in the server environment."
+	case dbBlocks:
+		src, why = "db", "Reboots are blocked by this setting."
+	case dbVal != "":
+		src = "db"
+	}
+	return envVarMeta{Category: "Patching", Key: "REBOOTS_ENABLED", EffectiveValue: boolStr(effective), EffectiveSource: src, EnvValue: envVal, DBValue: dbVal,
+		DefaultValue: "true", Editable: true, Conflict: envBlocks && dbVal != "",
+		Description: why + " Set to false to block every reboot PatchMon would send: manual, bulk, after a patch run and from policies. It can only block: false here or in the server environment wins over true anywhere else. Reboots already sent to an agent are not recalled."}
+}
+
+// adminModeConfigKeys are the settings a context admin may see and change under ADMIN_MODE or in a workspace. REBOOTS_ENABLED
+// is here because it can only block reboots in the admin's own context.
+var adminModeConfigKeys = map[string]bool{"TIMEZONE": true, "REBOOTS_ENABLED": true}
 
 // startupOnlyConfigKeys are wired into middleware or the logger when the process
 // boots, so a saved value sits unused until a restart. Everything else resolves
@@ -741,94 +799,147 @@ func orEmpty(s, fallback string) string {
 	return fallback
 }
 
+// billingInPortal reports a Cloud context whose billing is managed in the client portal: billed there, or no billing service here.
+func (h *SettingsHandler) billingInPortal(r *http.Request) bool {
+	if h.cfg == nil || !h.cfg.AdminMode {
+		return false
+	}
+	entry := hostctx.EntryFromContext(r.Context())
+	if entry == nil {
+		return false
+	}
+	return entry.BillingSource == "sirius" || strings.TrimSpace(h.cfg.BillingServiceURL) == ""
+}
+
+func (h *SettingsHandler) clientPortalURL(ctx context.Context) string {
+	if inWorkspace(ctx) {
+		return ""
+	}
+	return h.cfg.ClientPortalURL()
+}
+
 // GetPublic handles GET /settings/public (read-only settings for all authenticated users).
 func (h *SettingsHandler) GetPublic(w http.ResponseWriter, r *http.Request) {
 	s, err := h.settings.GetFirst(r.Context())
 	if err != nil {
 		// No settings row — resolve timezone from env/config defaults (no DB value).
 		adminMode := h.cfg != nil && h.cfg.AdminMode
-		JSON(w, http.StatusOK, map[string]interface{}{
-			"auto_update":    false,
-			"alerts_enabled": true,
-			"timezone":       config.ResolveTimezone(nil, h.cfg),
-			"admin_mode":     adminMode,
-		})
+		JSON(w, http.StatusOK, addPortalLinks(h.cfg, r, markWorkspace(r.Context(), map[string]interface{}{
+			"billing_portal":           h.billingInPortal(r),
+			"client_portal_url":        h.clientPortalURL(r.Context()),
+			"auto_update":              false,
+			"alerts_enabled":           true,
+			"timezone":                 config.ResolveTimezone(nil, ContextConfig(r.Context(), h.cfg)),
+			"admin_mode":               adminMode,
+			"signup_available":         !managedServer(r.Context(), h.cfg),
+			"calendar_feeds_enabled":   true,
+			"calendar_feed_max_detail": store.CalendarDetailMinimal,
+		})))
 		return
 	}
 
 	// Re-resolve timezone from this context's DB settings (not the startup-frozen h.resolved).
 	// This ensures each context gets its own timezone in multi-context mode.
-	timezone := config.ResolveTimezone(s.Timezone, h.cfg)
+	timezone := config.ResolveTimezone(s.Timezone, ContextConfig(r.Context(), h.cfg))
 
 	adminMode := h.cfg != nil && h.cfg.AdminMode
-	JSON(w, http.StatusOK, map[string]interface{}{
-		"auto_update":    s.AutoUpdate,
-		"alerts_enabled": s.AlertsEnabled,
-		"logo_dark":      s.LogoDark,
-		"logo_light":     s.LogoLight,
-		"favicon":        s.Favicon,
-		"updated_at":     s.UpdatedAt,
-		"timezone":       timezone,
-		"admin_mode":     adminMode,
+	JSON(w, http.StatusOK, addPortalLinks(h.cfg, r, markWorkspace(r.Context(), map[string]interface{}{
+		"billing_portal":    h.billingInPortal(r),
+		"client_portal_url": h.clientPortalURL(r.Context()),
+		"auto_update":       s.AutoUpdate,
+		"alerts_enabled":    s.AlertsEnabled,
+		"logo_dark":         s.LogoDark,
+		"logo_light":        s.LogoLight,
+		"favicon":           s.Favicon,
+		"updated_at":        s.UpdatedAt,
+		"timezone":          timezone,
+		"admin_mode":        adminMode,
+		"signup_available":  !managedServer(r.Context(), h.cfg),
 		// Exposed publicly so every authenticated user viewing hosts can render
 		// the Reporting pill correctly (green/amber/red boundary is computed as
 		// multiples of update_interval). Non-sensitive — just the agent
 		// reporting cadence in minutes.
-		"update_interval": s.UpdateInterval,
-	})
+		"update_interval":          s.UpdateInterval,
+		"calendar_feeds_enabled":   s.CalendarFeedsEnabled,
+		"calendar_feed_max_detail": s.CalendarFeedMaxDetail,
+	})))
 }
 
 // Update handles PATCH or PUT /settings.
 func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
-	s, err := h.settings.GetFirst(r.Context())
-	if err != nil {
-		Error(w, http.StatusInternalServerError, "Failed to load settings")
-		return
-	}
-
 	var req map[string]interface{}
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
 
-	// In managed/multi-context mode, prevent self-registration from being enabled.
-	if h.cfg != nil && h.cfg.AdminMode {
+	if managedServer(r.Context(), h.cfg) {
 		delete(req, "signupEnabled")
 		delete(req, "signup_enabled")
 	}
-
-	oldInterval := s.UpdateInterval
-	oldComplianceScanInterval := s.ComplianceScanInterval
-	oldPackageCacheRefreshMode := s.PackageCacheRefreshMode
-	oldPackageCacheRefreshMaxAge := s.PackageCacheRefreshMaxAge
-	oldAptDisableRetries := s.AptDisableRetries
-	before := *s
-	if err := applySettingsUpdate(s, req, h.enc); err != nil {
-		Error(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	callerRole, _ := r.Context().Value(middleware.UserRoleKey).(string)
-	if role := ungrantableRoleChange(r.Context(), h.permissions, callerRole, &before, s); role != "" {
-		Error(w, http.StatusForbidden, "You cannot set the default role to a role you are not allowed to grant: "+role)
+	provider, _ := getReqString(req, "ai_provider", "aiProvider")
+	aiKey, _ := getReqString(req, "ai_api_key", "aiApiKey")
+	if msg := aiProviderRefusal(provider, aiKey); msg != "" {
+		Error(w, http.StatusBadRequest, msg)
 		return
 	}
 
-	if err := h.settings.Update(r.Context(), s); err != nil {
-		Error(w, http.StatusInternalServerError, "Failed to update settings")
+	stored, err := h.settings.GetFirst(r.Context())
+	if err != nil {
+		writeSettingsEditError(w, err, "Failed to update settings")
 		return
+	}
+	scans, msg := takeComplianceDefaults(req, stored)
+	if msg != "" {
+		Error(w, http.StatusBadRequest, msg)
+		return
+	}
+	if !scans.Empty() && !roleHasPermission(r, h.permissions, "can_manage_hosts") {
+		writePolicyPermissionError(w, errIntegrationsPermission)
+		return
+	}
+
+	var before models.Settings
+	s, err := h.settings.Edit(r.Context(), func(perms *store.PermissionsStore, s *models.Settings) error {
+		before = *s
+		if err := applySettingsUpdate(s, req, h.enc); err != nil {
+			return invalidSetting{err}
+		}
+		callerRole, _ := r.Context().Value(middleware.UserRoleKey).(string)
+		if role, refused := ungrantableRoleChange(r.Context(), perms, h.cfg, callerRole, &before, s); refused {
+			if s.DefaultUserRole == before.DefaultUserRole {
+				return settingsRefusal("You cannot turn on sign-up, because new accounts would get a role you are not allowed to grant: " + role)
+			}
+			return settingsRefusal("You cannot set the default role to a role you are not allowed to grant: " + role)
+		}
+		return restrictedDiscordChange(r, perms, &before, s)
+	})
+	if err != nil {
+		writeSettingsEditError(w, err, "Failed to update settings")
+		return
+	}
+	if !scans.Empty() {
+		if err := h.writeComplianceDefaults(r, scans); err != nil {
+			if writePolicyPermissionError(w, err) {
+				return
+			}
+			slog.Error("settings: compliance defaults not written to the default policy", "error", err)
+			Error(w, http.StatusInternalServerError, "The other settings were saved, but the compliance settings were not")
+			return
+		}
+		if stored, err := h.settings.GetFirst(r.Context()); err == nil {
+			s = stored
+		}
 	}
 	h.invalidateContextCaches(r.Context())
 
-	intervalChanged := s.UpdateInterval != oldInterval && s.UpdateInterval > 0
-	complianceIntervalChanged := s.ComplianceScanInterval != oldComplianceScanInterval && s.ComplianceScanInterval > 0
-	cacheRefreshChanged := s.PackageCacheRefreshMode != oldPackageCacheRefreshMode || s.PackageCacheRefreshMaxAge != oldPackageCacheRefreshMaxAge
-	aptDisableRetriesChanged := s.AptDisableRetries != oldAptDisableRetries
-	if h.registry != nil && (intervalChanged || complianceIntervalChanged || cacheRefreshChanged || aptDisableRetriesChanged) {
+	intervalChanged := s.UpdateInterval != before.UpdateInterval && s.UpdateInterval > 0
+	cacheRefreshChanged := s.PackageCacheRefreshMode != before.PackageCacheRefreshMode || s.PackageCacheRefreshMaxAge != before.PackageCacheRefreshMaxAge
+	aptDisableRetriesChanged := s.AptDisableRetries != before.AptDisableRetries
+	if h.registry != nil && (intervalChanged || cacheRefreshChanged || aptDisableRetriesChanged) {
 		msg := map[string]interface{}{
 			"type":                          "settings_update",
 			"update_interval":               s.UpdateInterval,
-			"compliance_scan_interval":      s.ComplianceScanInterval,
 			"package_cache_refresh_mode":    s.PackageCacheRefreshMode,
 			"package_cache_refresh_max_age": s.PackageCacheRefreshMaxAge,
 			"apt_disable_retries":           s.AptDisableRetries,
@@ -837,15 +948,16 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 		// Scoped to the caller's context: the registry pools every context this
 		// process serves, so an unscoped fan-out would push one context's
 		// settings onto every other context's agents.
-		for _, apiID := range h.registry.GetConnectedApiIDs(hostctx.TenantHostKey(r.Context())) {
-			if err := h.registry.SendJSON(apiID, msg); err != nil {
-				slog.Warn("failed to push settings_update to agent", "api_id", apiID, "error", err)
+		scope := hostctx.TenantHostKey(r.Context())
+		for _, apiID := range h.registry.GetConnectedApiIDs(scope) {
+			if err := h.registry.SendJSONScoped(apiID, scope, msg); err != nil {
+				slog.Warn("failed to push settings_update to agent", logref.AgentKey, logref.Agent(apiID), "error", err)
 			} else {
 				pushed++
 			}
 		}
 		if pushed > 0 {
-			slog.Info("pushed settings_update to connected agents", "interval", s.UpdateInterval, "compliance_scan_interval", s.ComplianceScanInterval, "count", pushed)
+			slog.Info("pushed settings_update to connected agents", "interval", s.UpdateInterval, "count", pushed)
 		}
 	}
 
@@ -865,9 +977,11 @@ func settingsToResponse(s *models.Settings, enc *util.Encryption) map[string]int
 		"update_interval": s.UpdateInterval, "auto_update": s.AutoUpdate,
 		"default_compliance_mode": s.DefaultComplianceMode, "compliance_scan_interval": s.ComplianceScanInterval,
 		"package_cache_refresh_mode": s.PackageCacheRefreshMode, "package_cache_refresh_max_age": s.PackageCacheRefreshMaxAge,
-		"apt_disable_retries": s.AptDisableRetries,
-		"github_repo_url":     s.GithubRepoURL,
-		"ssh_key_path":        s.SSHKeyPath, "repository_type": s.RepositoryType,
+		"apt_disable_retries":      s.AptDisableRetries,
+		"calendar_feeds_enabled":   s.CalendarFeedsEnabled,
+		"calendar_feed_max_detail": s.CalendarFeedMaxDetail,
+		"github_repo_url":          s.GithubRepoURL,
+		"ssh_key_path":             s.SSHKeyPath, "repository_type": s.RepositoryType,
 		"last_update_check": s.LastUpdateCheck, "latest_version": s.LatestVersion,
 		"update_available": s.UpdateAvailable,
 		"signup_enabled":   s.SignupEnabled, "default_user_role": s.DefaultUserRole,
@@ -1042,15 +1156,6 @@ func applySettingsUpdate(s *models.Settings, req map[string]interface{}, enc *ut
 	if v, ok := getReqBool(req, "auto_update", "autoUpdate"); ok {
 		s.AutoUpdate = v
 	}
-	if v, ok := getReqString(req, "default_compliance_mode", "defaultComplianceMode"); ok {
-		s.DefaultComplianceMode = v
-	}
-	if v, ok := getReqFloat64(req, "compliance_scan_interval", "complianceScanInterval"); ok {
-		val := int(v)
-		if val >= 60 && val <= 10080 {
-			s.ComplianceScanInterval = val
-		}
-	}
 	if v, ok := getReqString(req, "package_cache_refresh_mode", "packageCacheRefreshMode"); ok {
 		if v == "always" || v == "if_stale" || v == "never" {
 			s.PackageCacheRefreshMode = v
@@ -1065,6 +1170,15 @@ func applySettingsUpdate(s *models.Settings, req map[string]interface{}, enc *ut
 	if v, ok := getReqBool(req, "apt_disable_retries", "aptDisableRetries"); ok {
 		s.AptDisableRetries = v
 	}
+	if v, ok := getReqBool(req, "calendar_feeds_enabled", "calendarFeedsEnabled"); ok {
+		s.CalendarFeedsEnabled = v
+	}
+	if v, ok := getReqString(req, "calendar_feed_max_detail", "calendarFeedMaxDetail"); ok {
+		if !store.ValidCalendarDetail(v) {
+			return errors.New("calendar_feed_max_detail must be minimal or full")
+		}
+		s.CalendarFeedMaxDetail = v
+	}
 	if v, ok := getReqString(req, "github_repo_url", "githubRepoUrl"); ok {
 		s.GithubRepoURL = v
 	}
@@ -1077,7 +1191,7 @@ func applySettingsUpdate(s *models.Settings, req map[string]interface{}, enc *ut
 	if v, ok := getReqBool(req, "signup_enabled", "signupEnabled"); ok {
 		s.SignupEnabled = v
 	}
-	if v, ok := getReqString(req, "default_user_role", "defaultUserRole"); ok {
+	if v, _ := getReqString(req, "default_user_role", "defaultUserRole"); strings.TrimSpace(v) != "" {
 		s.DefaultUserRole = strings.TrimSpace(v)
 	}
 	if v, ok := getReqBool(req, "ignore_ssl_self_signed", "ignoreSslSelfSigned"); ok {
@@ -1101,11 +1215,11 @@ func applySettingsUpdate(s *models.Settings, req map[string]interface{}, enc *ut
 	if v, ok := getReqBool(req, "discord_oauth_enabled", "discordOauthEnabled"); ok {
 		s.DiscordOAuthEnabled = v
 	}
-	if v, ok := getReqString(req, "discord_client_id", "discordClientId"); ok {
-		s.DiscordClientID = &v
+	if v, ok := getReqStringOrEmpty(req, "discord_client_id", "discordClientId"); ok {
+		s.DiscordClientID = strOrNil(strings.TrimSpace(v))
 	}
-	if v, ok := getReqString(req, "discord_redirect_uri", "discordRedirectUri"); ok {
-		s.DiscordRedirectURI = &v
+	if v, ok := getReqStringOrEmpty(req, "discord_redirect_uri", "discordRedirectUri"); ok {
+		s.DiscordRedirectURI = strOrNil(strings.TrimSpace(v))
 	}
 	if v, ok := getReqString(req, "discord_button_text", "discordButtonText"); ok {
 		s.DiscordButtonText = &v
@@ -1113,25 +1227,21 @@ func applySettingsUpdate(s *models.Settings, req map[string]interface{}, enc *ut
 	if v, ok := getReqStringOrEmpty(req, "discord_client_secret", "discordClientSecret"); ok {
 		if v == "" {
 			s.DiscordClientSecret = nil
-		} else if util.IsEncrypted(v) {
-			s.DiscordClientSecret = &v
-		} else if enc != nil {
-			encrypted, err := enc.Encrypt(v)
-			if err == nil {
-				s.DiscordClientSecret = &encrypted
-			}
 		} else {
-			s.DiscordClientSecret = &v
+			encrypted, err := encryptSecret(enc, "discord_client_secret", v)
+			if err != nil {
+				return err
+			}
+			s.DiscordClientSecret = &encrypted
 		}
 	}
 	// AI settings
 	if v, ok := getReqBool(req, "ai_enabled", "aiEnabled"); ok {
 		s.AiEnabled = v
 	}
-	if v, ok := getReqString(req, "ai_provider", "aiProvider"); ok {
-		if v == "openrouter" || v == "anthropic" || v == "openai" || v == "gemini" {
-			s.AiProvider = v
-		}
+	newAIKey, _ := getReqString(req, "ai_api_key", "aiApiKey")
+	if v, ok := getReqString(req, "ai_provider", "aiProvider"); ok && allowedProviders[v] {
+		setAIProvider(s, v, strings.TrimSpace(newAIKey) != "")
 	}
 	if v, ok := getReqString(req, "ai_model", "aiModel"); ok {
 		s.AiModel = &v
@@ -1139,17 +1249,12 @@ func applySettingsUpdate(s *models.Settings, req map[string]interface{}, enc *ut
 			s.AiModel = nil
 		}
 	}
-	if v, ok := getReqString(req, "ai_api_key", "aiApiKey"); ok && v != "" {
-		if util.IsEncrypted(v) {
-			s.AiAPIKey = &v
-		} else if enc != nil {
-			encrypted, err := enc.Encrypt(v)
-			if err == nil {
-				s.AiAPIKey = &encrypted
-			}
-		} else {
-			s.AiAPIKey = &v
+	if newAIKey != "" {
+		encrypted, err := encryptSecret(enc, "ai_api_key", newAIKey)
+		if err != nil {
+			return err
 		}
+		s.AiAPIKey = &encrypted
 	}
 	return nil
 }
@@ -1234,26 +1339,23 @@ func (h *SettingsHandler) UploadLogo(w http.ResponseWriter, r *http.Request) {
 	}
 
 	logoPath := "/api/v1/settings/logos/" + req.LogoType
-	s, err := h.settings.GetFirst(r.Context())
-	if err != nil {
-		Error(w, http.StatusInternalServerError, "Failed to load settings")
-		return
-	}
-	switch req.LogoType {
-	case "dark":
-		s.LogoDark = &logoPath
-		s.LogoDarkData = fileBuf
-		s.LogoDarkContentType = &contentType
-	case "light":
-		s.LogoLight = &logoPath
-		s.LogoLightData = fileBuf
-		s.LogoLightContentType = &contentType
-	case "favicon":
-		s.Favicon = &logoPath
-		s.FaviconData = fileBuf
-		s.FaviconContentType = &contentType
-	}
-	if err := h.settings.Update(r.Context(), s); err != nil {
+	if _, err := h.settings.Edit(r.Context(), func(_ *store.PermissionsStore, s *models.Settings) error {
+		switch req.LogoType {
+		case "dark":
+			s.LogoDark = &logoPath
+			s.LogoDarkData = fileBuf
+			s.LogoDarkContentType = &contentType
+		case "light":
+			s.LogoLight = &logoPath
+			s.LogoLightData = fileBuf
+			s.LogoLightContentType = &contentType
+		case "favicon":
+			s.Favicon = &logoPath
+			s.FaviconData = fileBuf
+			s.FaviconContentType = &contentType
+		}
+		return nil
+	}); err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to update settings")
 		return
 	}
@@ -1284,26 +1386,23 @@ func (h *SettingsHandler) ResetLogo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s, err := h.settings.GetFirst(r.Context())
-	if err != nil {
-		Error(w, http.StatusInternalServerError, "Failed to load settings")
-		return
-	}
-	switch req.LogoType {
-	case "dark":
-		s.LogoDark = nil
-		s.LogoDarkData = nil
-		s.LogoDarkContentType = nil
-	case "light":
-		s.LogoLight = nil
-		s.LogoLightData = nil
-		s.LogoLightContentType = nil
-	case "favicon":
-		s.Favicon = nil
-		s.FaviconData = nil
-		s.FaviconContentType = nil
-	}
-	if err := h.settings.Update(r.Context(), s); err != nil {
+	if _, err := h.settings.Edit(r.Context(), func(_ *store.PermissionsStore, s *models.Settings) error {
+		switch req.LogoType {
+		case "dark":
+			s.LogoDark = nil
+			s.LogoDarkData = nil
+			s.LogoDarkContentType = nil
+		case "light":
+			s.LogoLight = nil
+			s.LogoLightData = nil
+			s.LogoLightContentType = nil
+		case "favicon":
+			s.Favicon = nil
+			s.FaviconData = nil
+			s.FaviconContentType = nil
+		}
+		return nil
+	}); err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to update settings")
 		return
 	}

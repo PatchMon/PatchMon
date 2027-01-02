@@ -8,17 +8,35 @@ import {
 	RotateCcw,
 	X,
 } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import { useGlassSegmented } from "../../components/glass/useGlassSegmented";
+import NoLicenceBadge from "../../components/licence/NoLicenceBadge";
 import ModalPortal from "../../components/ui/ModalPortal";
+import Toggle from "../../components/ui/Toggle";
+import { useDialogFocus } from "../../components/ui/useDialogFocus";
+import { MacOSPackageInstall, OptionToggle } from "../../ee/macos/lazy";
+import MacLicenceNotice from "../../ee/macos/MacLicenceNotice";
+import { MAC_TOOLS_HINT, MAC_TOOLS_LABEL } from "../../ee/macos/macosAgent";
+import { useMacLicenceGate } from "../../ee/macos/useMacLicenceGate";
 import { adminHostsAPI, formatDate, settingsAPI } from "../../utils/api";
+import { isMacOSHost } from "../../utils/hostPlatform";
+import { isProxmox } from "../../utils/proxmox";
+import { windowsInstallCommand } from "../../utils/windowsScript";
 import WaitingForConnection from "./WaitingForConnection";
 
 const CredentialsModal = ({ host, isOpen, onClose, plaintextApiKey }) => {
 	const [showApiKey, setShowApiKey] = useState(false);
 	const [activeTab, setActiveTab] = useState("quick-install");
+	const panelRef = useRef(null);
+	const { ref: tabNavRef, indicator: tabIndicator } = useGlassSegmented([
+		activeTab,
+		isOpen,
+	]);
 	const [forceInstall, setForceInstall] = useState(false);
 	const [windowsIgnoreSsl, setWindowsIgnoreSsl] = useState(false);
 	const [windowsUseCurl, setWindowsUseCurl] = useState(false);
+	const [macTools, setMacTools] = useState(true);
+	const macGate = useMacLicenceGate();
 	const [regeneratedCredentials, setRegeneratedCredentials] = useState(null);
 	const [isRegenerating, setIsRegenerating] = useState(false);
 	const [showWaitingScreen, setShowWaitingScreen] = useState(false);
@@ -77,23 +95,28 @@ const CredentialsModal = ({ host, isOpen, onClose, plaintextApiKey }) => {
 	};
 
 	// Helper function to get the install URL (OS-specific)
+	const isMacHost = isMacOSHost(host);
+
 	const getInstallUrl = () => {
 		const base = `${serverUrl}/api/v1/hosts/install`;
 		const params = new URLSearchParams();
 		if (host?.expected_platform === "freebsd") params.set("os", "freebsd");
 		if (host?.expected_platform === "windows" || host?.os_type === "windows")
 			params.set("os", "windows");
-		if (forceInstall && host?.expected_platform !== "windows")
+		if (isMacHost) params.set("os", "darwin");
+		if (isMacHost && macTools) params.set("mac_tools", "1");
+		if (forceInstall && host?.expected_platform !== "windows" && !isMacHost)
 			params.set("force", "true");
 		const qs = params.toString();
 		return qs ? `${base}?${qs}` : base;
 	};
 
-	// Helper function to build the shell command suffix (no sudo on FreeBSD/pfSense)
+	// Helper function to build the shell command suffix (no sudo on FreeBSD/pfSense and Proxmox)
 	const getShellCommand = () => {
-		const use_sudo = host?.expected_platform !== "freebsd";
+		const use_sudo =
+			host?.expected_platform !== "freebsd" && !isProxmox(host?.os_type);
 		const base = use_sudo ? "sudo sh" : "sh";
-		return forceInstall ? `${base} -s -- --force` : base;
+		return forceInstall && !isMacHost ? `${base} -s -- --force` : base;
 	};
 
 	const isWindowsHost =
@@ -106,21 +129,14 @@ const CredentialsModal = ({ host, isOpen, onClose, plaintextApiKey }) => {
 		}
 	}, [settings?.ignore_ssl_self_signed]);
 
-	const getWindowsInstallCommand = () => {
-		const installUrl = getInstallUrl();
-		const sslBlock = windowsIgnoreSsl
-			? "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; [Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }; "
-			: "";
-		if (windowsUseCurl) {
-			const curlInsecure = windowsIgnoreSsl ? " -k" : "";
-			return `${sslBlock}curl.exe${curlInsecure} -s -H "X-API-ID: ${effectiveApiId}" -H "X-API-KEY: ${effectiveApiKey}" -o "$env:TEMP\\patchmon-install.ps1" "${installUrl}"; if ($LASTEXITCODE -eq 0) { Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force; & "$env:TEMP\\patchmon-install.ps1" } else { Write-Error "curl failed with exit code $LASTEXITCODE" }`;
-		}
-		// -OutFile writes the response bytes straight to disk. Reading
-		// $r.Content instead makes Windows PowerShell 5.1 decode the body
-		// through the Windows ANSI code page, which corrupts every non-ASCII
-		// character in the script.
-		return `${sslBlock}Invoke-WebRequest -Uri "${installUrl}" -Headers @{"X-API-ID"="${effectiveApiId}"; "X-API-KEY"="${effectiveApiKey}"} -UseBasicParsing -OutFile "$env:TEMP\\patchmon-install.ps1"; Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force; & "$env:TEMP\\patchmon-install.ps1"`;
-	};
+	const getWindowsInstallCommand = () =>
+		windowsInstallCommand({
+			installUrl: getInstallUrl(),
+			apiId: effectiveApiId,
+			apiKey: effectiveApiKey,
+			ignoreSsl: windowsIgnoreSsl,
+			useCurl: windowsUseCurl,
+		});
 
 	const getLinuxInstallCommand = () =>
 		`curl ${getCurlFlags()} "${getInstallUrl()}" -H "X-API-ID: ${effectiveApiId}" -H "X-API-KEY: ${effectiveApiKey}" | ${getShellCommand()}`;
@@ -161,6 +177,11 @@ const CredentialsModal = ({ host, isOpen, onClose, plaintextApiKey }) => {
 		}
 	};
 
+	useDialogFocus(panelRef, {
+		isOpen: Boolean(isOpen && host && !showWaitingScreen),
+		onClose,
+	});
+
 	if (!isOpen || !host) return null;
 
 	// Show waiting screen if enabled
@@ -182,14 +203,24 @@ const CredentialsModal = ({ host, isOpen, onClose, plaintextApiKey }) => {
 
 	const modal = (
 		<div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[120] p-4">
-			<div className="bg-white dark:bg-secondary-800 rounded-lg p-4 md:p-6 w-full max-w-4xl max-h-[90vh] overflow-y-auto">
+			<div
+				ref={panelRef}
+				role="dialog"
+				aria-modal="true"
+				aria-labelledby="host-setup-modal-title"
+				className="bg-white dark:bg-secondary-800 rounded-lg p-4 md:p-6 w-full max-w-4xl max-h-[90vh] overflow-y-auto"
+			>
 				<div className="flex justify-between items-center mb-4 gap-3">
-					<h3 className="text-base md:text-lg font-medium text-secondary-900 dark:text-white truncate">
+					<h3
+						id="host-setup-modal-title"
+						className="text-base md:text-lg font-medium text-secondary-900 dark:text-white truncate"
+					>
 						Host Setup - {host.friendly_name}
 					</h3>
 					<button
 						type="button"
 						onClick={onClose}
+						aria-label="Close"
 						className="text-secondary-400 hover:text-secondary-600 dark:text-white dark:hover:text-secondary-300 flex-shrink-0"
 					>
 						<X className="h-5 w-5" />
@@ -230,10 +261,16 @@ const CredentialsModal = ({ host, isOpen, onClose, plaintextApiKey }) => {
 
 				{/* Desktop Tab Navigation */}
 				<div className="hidden md:block border-b border-secondary-200 dark:border-secondary-600 mb-4 md:mb-6">
-					<nav className="-mb-px flex space-x-8">
+					<nav
+						ref={tabNavRef}
+						className="-mb-px flex gap-8 glass-segmented"
+						data-variant="underline"
+					>
+						{tabIndicator}
 						<button
 							type="button"
 							onClick={() => setActiveTab("quick-install")}
+							data-active={activeTab === "quick-install"}
 							className={`py-2 px-1 border-b-2 font-medium text-sm ${
 								activeTab === "quick-install"
 									? "border-primary-500 text-primary-600 dark:text-primary-400"
@@ -245,6 +282,7 @@ const CredentialsModal = ({ host, isOpen, onClose, plaintextApiKey }) => {
 						<button
 							type="button"
 							onClick={() => setActiveTab("credentials")}
+							data-active={activeTab === "credentials"}
 							className={`py-2 px-1 border-b-2 font-medium text-sm ${
 								activeTab === "credentials"
 									? "border-primary-500 text-primary-600 dark:text-primary-400"
@@ -259,142 +297,172 @@ const CredentialsModal = ({ host, isOpen, onClose, plaintextApiKey }) => {
 				{/* Tab Content */}
 				{activeTab === "quick-install" && (
 					<div className="space-y-4">
-						<div className="bg-primary-50 dark:bg-primary-900 border border-primary-200 dark:border-primary-700 rounded-lg p-3 md:p-4">
-							<h4 className="text-xs md:text-sm font-medium text-primary-900 dark:text-primary-200 mb-2">
-								One-Line Installation
-							</h4>
-							<p className="text-xs md:text-sm text-primary-700 dark:text-primary-300 mb-3">
-								Copy and run this command on the target host to securely install
-								and configure the PatchMon agent:
-							</p>
-
-							{/* Force Install Toggle (Linux/FreeBSD only) */}
-							{!isWindowsHost && (
-								<div className="mb-3">
-									<label className="flex items-center gap-2 text-xs md:text-sm">
-										<input
-											type="checkbox"
-											checked={forceInstall}
-											onChange={(e) => setForceInstall(e.target.checked)}
-											className="rounded border-secondary-300 dark:border-secondary-600 text-primary-600 focus:ring-primary-500 dark:focus:ring-primary-400 dark:bg-secondary-700"
-										/>
-										<span className="text-primary-800 dark:text-primary-200">
-											Force install (bypass broken packages)
-										</span>
-									</label>
-									<p className="text-xs text-primary-600 dark:text-primary-400 mt-1">
-										Enable this if the target host has broken packages
-										(CloudPanel, WHM, etc.) that block apt-get operations
-									</p>
+						{isMacHost && (
+							<div className="border border-secondary-200 dark:border-secondary-600 rounded-lg p-3 md:p-4">
+								<div className="flex items-center gap-2 mb-3">
+									<h4 className="text-xs md:text-sm font-medium text-secondary-900 dark:text-white">
+										macOS installer package
+									</h4>
+									{macGate.locked && <NoLicenceBadge />}
 								</div>
-							)}
-
-							{/* Windows options: SSL bypass and curl alternative */}
-							{isWindowsHost && (
-								<div className="mb-3 flex flex-wrap items-center gap-4">
-									<label className="flex items-center gap-2 cursor-pointer">
-										<input
-											type="checkbox"
-											checked={windowsIgnoreSsl}
-											onChange={(e) => setWindowsIgnoreSsl(e.target.checked)}
-											className="rounded border-secondary-400 text-primary-600 focus:ring-primary-500"
-										/>
-										<span className="text-xs md:text-sm text-primary-800 dark:text-primary-200">
-											Self-signed certificate (SSL bypass)
-										</span>
-									</label>
-									<label className="flex items-center gap-2 cursor-pointer">
-										<input
-											type="checkbox"
-											checked={windowsUseCurl}
-											onChange={(e) => setWindowsUseCurl(e.target.checked)}
-											className="rounded border-secondary-400 text-primary-600 focus:ring-primary-500"
-										/>
-										<span className="text-xs md:text-sm text-primary-800 dark:text-primary-200">
-											Use curl instead of Invoke-WebRequest
-										</span>
-									</label>
-								</div>
-							)}
-
-							{isApiKeyHash && (
-								<div className="mb-3 p-3 bg-warning-50 dark:bg-warning-900/20 border border-warning-200 dark:border-warning-700 rounded-lg">
-									<div className="flex items-start justify-between gap-2">
-										<div className="flex items-start gap-2">
-											<AlertTriangle className="h-4 w-4 text-warning-600 dark:text-warning-400 flex-shrink-0 mt-0.5" />
-											<div>
-												<p className="text-xs md:text-sm font-medium text-warning-800 dark:text-warning-200">
-													API Key Not Available
-												</p>
-												<p className="text-xs text-warning-700 dark:text-warning-300 mt-1">
-													The plaintext API key is only shown once when the host
-													is created. Regenerating replaces both the API ID and
-													key, so any machine still using the old ones stops
-													reporting until the agent is reinstalled.
-												</p>
-											</div>
-										</div>
-										<button
-											type="button"
-											onClick={handleRegenerateCredentials}
-											disabled={isRegenerating}
-											className="btn-outline flex items-center gap-1 text-xs whitespace-nowrap"
-										>
-											<RotateCcw
-												className={`h-3 w-3 ${isRegenerating ? "animate-spin" : ""}`}
-											/>
-											{isRegenerating ? "Regenerating..." : "Regenerate"}
-										</button>
-									</div>
-								</div>
-							)}
-
-							<div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-								{isWindowsHost ? (
-									<textarea
-										readOnly
-										rows={windowsIgnoreSsl && !windowsUseCurl ? 6 : 2}
-										value={
-											isApiKeyHash
-												? "API key not available - click Regenerate above"
-												: getWindowsInstallCommand()
-										}
-										disabled={isApiKeyHash}
-										className={`flex-1 px-3 py-2 border rounded-md text-xs md:text-sm font-mono break-all resize-none ${isApiKeyHash ? "border-warning-300 dark:border-warning-600 bg-warning-50 dark:bg-warning-900/20 text-warning-700 dark:text-warning-300" : "border-primary-300 dark:border-primary-600 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white"}`}
+								{macGate.locked ? (
+									<MacLicenceNotice
+										destination={macGate.destination}
+										message={macGate.message}
+										onOpen={() => {
+											if (macGate.redirect()) onClose();
+										}}
 									/>
 								) : (
-									<input
-										type="text"
-										value={
-											isApiKeyHash
-												? "API key not available - click Regenerate above"
-												: getLinuxInstallCommand()
-										}
-										readOnly
-										disabled={isApiKeyHash}
-										className={`flex-1 px-3 py-2 border rounded-md text-xs md:text-sm font-mono break-all ${isApiKeyHash ? "border-warning-300 dark:border-warning-600 bg-warning-50 dark:bg-warning-900/20 text-warning-700 dark:text-warning-300" : "border-primary-300 dark:border-primary-600 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white"}`}
-									/>
+									<>
+										<OptionToggle
+											checked={macTools}
+											onChange={setMacTools}
+											label={MAC_TOOLS_LABEL}
+											hint={MAC_TOOLS_HINT}
+										/>
+										<p className="text-xs text-secondary-500 dark:text-secondary-300 mb-3">
+											Applies to the installer package and the one-line command
+											below.
+										</p>
+										<MacOSPackageInstall
+											hostId={host.id}
+											apiKey={hasValidPlaintextKey ? effectiveApiKey : null}
+											macTools={macTools}
+										/>
+									</>
 								)}
-								<button
-									type="button"
-									onClick={async () => {
-										const command = isWindowsHost
-											? getWindowsInstallCommand()
-											: getLinuxInstallCommand();
-										await copyToClipboard(command);
-										// Show waiting screen after copying
-										if (!isApiKeyHash) {
-											setShowWaitingScreen(true);
-										}
-									}}
-									disabled={isApiKeyHash}
-									className="btn-outline flex items-center justify-center gap-1 whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
-								>
-									<Copy className="h-4 w-4" />
-									Copy
-								</button>
 							</div>
-						</div>
+						)}
+						{!(isMacHost && macGate.locked) && (
+							<div className="bg-primary-50 dark:bg-primary-900 border border-primary-200 dark:border-primary-700 rounded-lg p-3 md:p-4">
+								<h4 className="text-xs md:text-sm font-medium text-primary-900 dark:text-primary-200 mb-2">
+									One-Line Installation
+								</h4>
+								<p className="text-xs md:text-sm text-primary-700 dark:text-primary-300 mb-3">
+									Copy and run this command on the target host to securely
+									install and configure the PatchMon agent:
+									{!isWindowsHost &&
+										!isMacHost &&
+										host?.expected_platform !== "freebsd" &&
+										(!host?.os_type || host.os_type === "unknown") && (
+											<>
+												{" "}
+												On a Proxmox host, run it as root and leave out sudo.
+											</>
+										)}
+								</p>
+
+								{/* Force Install Toggle (Linux/FreeBSD only) */}
+								{!isWindowsHost && !isMacHost && (
+									<div className="mb-3">
+										<Toggle
+											size="sm"
+											checked={forceInstall}
+											onChange={setForceInstall}
+											label="Force install (bypass broken packages)"
+											description="Enable this if the target host has broken packages (CloudPanel, WHM, etc.) that block apt-get operations"
+										/>
+									</div>
+								)}
+
+								{/* Windows options: SSL bypass and curl alternative */}
+								{isWindowsHost && (
+									<div className="mb-3 flex flex-wrap items-center gap-4">
+										<Toggle
+											size="sm"
+											checked={windowsIgnoreSsl}
+											onChange={setWindowsIgnoreSsl}
+											label="Self-signed certificate (SSL bypass)"
+										/>
+										<Toggle
+											size="sm"
+											checked={windowsUseCurl}
+											onChange={setWindowsUseCurl}
+											label="Use curl instead of Invoke-WebRequest"
+										/>
+									</div>
+								)}
+
+								{isApiKeyHash && (
+									<div className="mb-3 p-3 bg-warning-50 dark:bg-warning-900/20 border border-warning-200 dark:border-warning-700 rounded-lg">
+										<div className="flex items-start justify-between gap-2">
+											<div className="flex items-start gap-2">
+												<AlertTriangle className="h-4 w-4 text-warning-600 dark:text-warning-400 flex-shrink-0 mt-0.5" />
+												<div>
+													<p className="text-xs md:text-sm font-medium text-warning-800 dark:text-warning-200">
+														API Key Not Available
+													</p>
+													<p className="text-xs text-warning-700 dark:text-warning-300 mt-1">
+														The plaintext API key is only shown once when the
+														host is created. Regenerating replaces both the API
+														ID and key, so any machine still using the old ones
+														stops reporting until the agent is reinstalled.
+													</p>
+												</div>
+											</div>
+											<button
+												type="button"
+												onClick={handleRegenerateCredentials}
+												disabled={isRegenerating}
+												className="btn-outline flex items-center gap-1 text-xs whitespace-nowrap"
+											>
+												<RotateCcw
+													className={`h-3 w-3 ${isRegenerating ? "animate-spin" : ""}`}
+												/>
+												{isRegenerating ? "Regenerating..." : "Regenerate"}
+											</button>
+										</div>
+									</div>
+								)}
+
+								<div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+									{isWindowsHost ? (
+										<textarea
+											readOnly
+											rows={windowsIgnoreSsl && !windowsUseCurl ? 6 : 2}
+											value={
+												isApiKeyHash
+													? "API key not available - click Regenerate above"
+													: getWindowsInstallCommand()
+											}
+											disabled={isApiKeyHash}
+											className={`flex-1 px-3 py-2 border rounded-md text-xs md:text-sm font-mono break-all resize-none ${isApiKeyHash ? "border-warning-300 dark:border-warning-600 bg-warning-50 dark:bg-warning-900/20 text-warning-700 dark:text-warning-300" : "border-primary-300 dark:border-primary-600 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white"}`}
+										/>
+									) : (
+										<input
+											type="text"
+											value={
+												isApiKeyHash
+													? "API key not available - click Regenerate above"
+													: getLinuxInstallCommand()
+											}
+											readOnly
+											disabled={isApiKeyHash}
+											className={`flex-1 px-3 py-2 border rounded-md text-xs md:text-sm font-mono break-all ${isApiKeyHash ? "border-warning-300 dark:border-warning-600 bg-warning-50 dark:bg-warning-900/20 text-warning-700 dark:text-warning-300" : "border-primary-300 dark:border-primary-600 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white"}`}
+										/>
+									)}
+									<button
+										type="button"
+										onClick={async () => {
+											const command = isWindowsHost
+												? getWindowsInstallCommand()
+												: getLinuxInstallCommand();
+											await copyToClipboard(command);
+											// Show waiting screen after copying
+											if (!isApiKeyHash) {
+												setShowWaitingScreen(true);
+											}
+										}}
+										disabled={isApiKeyHash}
+										className="btn-outline flex items-center justify-center gap-1 whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
+									>
+										<Copy className="h-4 w-4" />
+										Copy
+									</button>
+								</div>
+							</div>
+						)}
 					</div>
 				)}
 

@@ -11,29 +11,53 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const autoEnrollmentDailyLimitReached = `-- name: AutoEnrollmentDailyLimitReached :one
+SELECT (max_hosts_per_day > 0 AND last_reset_date >= CURRENT_DATE AND hosts_created_today >= max_hosts_per_day)::BOOLEAN
+FROM auto_enrollment_tokens WHERE id = $1
+`
+
+func (q *Queries) AutoEnrollmentDailyLimitReached(ctx context.Context, id string) (bool, error) {
+	row := q.db.QueryRow(ctx, autoEnrollmentDailyLimitReached, id)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const autoEnrollmentTokenUsable = `-- name: AutoEnrollmentTokenUsable :one
+SELECT EXISTS (SELECT 1 FROM auto_enrollment_tokens WHERE id = $1 AND is_active AND (expires_at IS NULL OR expires_at > NOW()))
+`
+
+func (q *Queries) AutoEnrollmentTokenUsable(ctx context.Context, id string) (bool, error) {
+	row := q.db.QueryRow(ctx, autoEnrollmentTokenUsable, id)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const createAutoEnrollmentToken = `-- name: CreateAutoEnrollmentToken :exec
 INSERT INTO auto_enrollment_tokens (
     id, token_name, token_key, token_secret,
     created_by_user_id, is_active, allowed_ip_ranges,
     max_hosts_per_day, default_host_group_id,
-    expires_at, metadata, scopes, updated_at
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+    expires_at, metadata, scopes, updated_at, allowed_host_group_ids
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 `
 
 type CreateAutoEnrollmentTokenParams struct {
-	ID                 string           `json:"id"`
-	TokenName          string           `json:"token_name"`
-	TokenKey           string           `json:"token_key"`
-	TokenSecret        string           `json:"token_secret"`
-	CreatedByUserID    *string          `json:"created_by_user_id"`
-	IsActive           bool             `json:"is_active"`
-	AllowedIpRanges    []string         `json:"allowed_ip_ranges"`
-	MaxHostsPerDay     int32            `json:"max_hosts_per_day"`
-	DefaultHostGroupID *string          `json:"default_host_group_id"`
-	ExpiresAt          pgtype.Timestamp `json:"expires_at"`
-	Metadata           []byte           `json:"metadata"`
-	Scopes             []byte           `json:"scopes"`
-	UpdatedAt          pgtype.Timestamp `json:"updated_at"`
+	ID                  string           `json:"id"`
+	TokenName           string           `json:"token_name"`
+	TokenKey            string           `json:"token_key"`
+	TokenSecret         string           `json:"token_secret"`
+	CreatedByUserID     *string          `json:"created_by_user_id"`
+	IsActive            bool             `json:"is_active"`
+	AllowedIpRanges     []string         `json:"allowed_ip_ranges"`
+	MaxHostsPerDay      int32            `json:"max_hosts_per_day"`
+	DefaultHostGroupID  *string          `json:"default_host_group_id"`
+	ExpiresAt           pgtype.Timestamp `json:"expires_at"`
+	Metadata            []byte           `json:"metadata"`
+	Scopes              []byte           `json:"scopes"`
+	UpdatedAt           pgtype.Timestamp `json:"updated_at"`
+	AllowedHostGroupIds []string         `json:"allowed_host_group_ids"`
 }
 
 func (q *Queries) CreateAutoEnrollmentToken(ctx context.Context, arg CreateAutoEnrollmentTokenParams) error {
@@ -51,6 +75,7 @@ func (q *Queries) CreateAutoEnrollmentToken(ctx context.Context, arg CreateAutoE
 		arg.Metadata,
 		arg.Scopes,
 		arg.UpdatedAt,
+		arg.AllowedHostGroupIds,
 	)
 	return err
 }
@@ -69,7 +94,7 @@ SELECT
     t.id, t.token_name, t.token_key, t.is_active,
     t.allowed_ip_ranges, t.max_hosts_per_day, t.hosts_created_today,
     t.last_used_at, t.expires_at, t.created_at, t.updated_at,
-    t.default_host_group_id, t.metadata, t.scopes, t.created_by_user_id,
+    t.default_host_group_id, t.metadata, t.scopes, t.allowed_host_group_ids, t.created_by_user_id,
     hg.id   AS hg_id,   hg.name AS hg_name,   hg.color AS hg_color,
     u.id    AS u_id,     u.username AS u_username,
     u.first_name AS u_first_name, u.last_name AS u_last_name
@@ -80,28 +105,29 @@ WHERE t.id = $1
 `
 
 type GetAutoEnrollmentTokenByIDRow struct {
-	ID                 string           `json:"id"`
-	TokenName          string           `json:"token_name"`
-	TokenKey           string           `json:"token_key"`
-	IsActive           bool             `json:"is_active"`
-	AllowedIpRanges    []string         `json:"allowed_ip_ranges"`
-	MaxHostsPerDay     int32            `json:"max_hosts_per_day"`
-	HostsCreatedToday  int32            `json:"hosts_created_today"`
-	LastUsedAt         pgtype.Timestamp `json:"last_used_at"`
-	ExpiresAt          pgtype.Timestamp `json:"expires_at"`
-	CreatedAt          pgtype.Timestamp `json:"created_at"`
-	UpdatedAt          pgtype.Timestamp `json:"updated_at"`
-	DefaultHostGroupID *string          `json:"default_host_group_id"`
-	Metadata           []byte           `json:"metadata"`
-	Scopes             []byte           `json:"scopes"`
-	CreatedByUserID    *string          `json:"created_by_user_id"`
-	HgID               *string          `json:"hg_id"`
-	HgName             *string          `json:"hg_name"`
-	HgColor            *string          `json:"hg_color"`
-	UID                *string          `json:"u_id"`
-	UUsername          *string          `json:"u_username"`
-	UFirstName         *string          `json:"u_first_name"`
-	ULastName          *string          `json:"u_last_name"`
+	ID                  string           `json:"id"`
+	TokenName           string           `json:"token_name"`
+	TokenKey            string           `json:"token_key"`
+	IsActive            bool             `json:"is_active"`
+	AllowedIpRanges     []string         `json:"allowed_ip_ranges"`
+	MaxHostsPerDay      int32            `json:"max_hosts_per_day"`
+	HostsCreatedToday   int32            `json:"hosts_created_today"`
+	LastUsedAt          pgtype.Timestamp `json:"last_used_at"`
+	ExpiresAt           pgtype.Timestamp `json:"expires_at"`
+	CreatedAt           pgtype.Timestamp `json:"created_at"`
+	UpdatedAt           pgtype.Timestamp `json:"updated_at"`
+	DefaultHostGroupID  *string          `json:"default_host_group_id"`
+	Metadata            []byte           `json:"metadata"`
+	Scopes              []byte           `json:"scopes"`
+	AllowedHostGroupIds []string         `json:"allowed_host_group_ids"`
+	CreatedByUserID     *string          `json:"created_by_user_id"`
+	HgID                *string          `json:"hg_id"`
+	HgName              *string          `json:"hg_name"`
+	HgColor             *string          `json:"hg_color"`
+	UID                 *string          `json:"u_id"`
+	UUsername           *string          `json:"u_username"`
+	UFirstName          *string          `json:"u_first_name"`
+	ULastName           *string          `json:"u_last_name"`
 }
 
 func (q *Queries) GetAutoEnrollmentTokenByID(ctx context.Context, id string) (GetAutoEnrollmentTokenByIDRow, error) {
@@ -122,6 +148,7 @@ func (q *Queries) GetAutoEnrollmentTokenByID(ctx context.Context, id string) (Ge
 		&i.DefaultHostGroupID,
 		&i.Metadata,
 		&i.Scopes,
+		&i.AllowedHostGroupIds,
 		&i.CreatedByUserID,
 		&i.HgID,
 		&i.HgName,
@@ -135,7 +162,7 @@ func (q *Queries) GetAutoEnrollmentTokenByID(ctx context.Context, id string) (Ge
 }
 
 const getAutoEnrollmentTokenByKey = `-- name: GetAutoEnrollmentTokenByKey :one
-SELECT id, token_name, token_key, token_secret, created_by_user_id, is_active, allowed_ip_ranges, max_hosts_per_day, hosts_created_today, last_reset_date, default_host_group_id, created_at, updated_at, last_used_at, expires_at, metadata, scopes FROM auto_enrollment_tokens WHERE token_key = $1
+SELECT id, token_name, token_key, token_secret, created_by_user_id, is_active, allowed_ip_ranges, max_hosts_per_day, hosts_created_today, last_reset_date, default_host_group_id, created_at, updated_at, last_used_at, expires_at, metadata, scopes, allowed_host_group_ids FROM auto_enrollment_tokens WHERE token_key = $1
 `
 
 func (q *Queries) GetAutoEnrollmentTokenByKey(ctx context.Context, tokenKey string) (AutoEnrollmentToken, error) {
@@ -159,12 +186,43 @@ func (q *Queries) GetAutoEnrollmentTokenByKey(ctx context.Context, tokenKey stri
 		&i.ExpiresAt,
 		&i.Metadata,
 		&i.Scopes,
+		&i.AllowedHostGroupIds,
+	)
+	return i, err
+}
+
+const getAutoEnrollmentTokenForUpdate = `-- name: GetAutoEnrollmentTokenForUpdate :one
+SELECT id, token_name, token_key, token_secret, created_by_user_id, is_active, allowed_ip_ranges, max_hosts_per_day, hosts_created_today, last_reset_date, default_host_group_id, created_at, updated_at, last_used_at, expires_at, metadata, scopes, allowed_host_group_ids FROM auto_enrollment_tokens WHERE id = $1 FOR UPDATE
+`
+
+func (q *Queries) GetAutoEnrollmentTokenForUpdate(ctx context.Context, id string) (AutoEnrollmentToken, error) {
+	row := q.db.QueryRow(ctx, getAutoEnrollmentTokenForUpdate, id)
+	var i AutoEnrollmentToken
+	err := row.Scan(
+		&i.ID,
+		&i.TokenName,
+		&i.TokenKey,
+		&i.TokenSecret,
+		&i.CreatedByUserID,
+		&i.IsActive,
+		&i.AllowedIpRanges,
+		&i.MaxHostsPerDay,
+		&i.HostsCreatedToday,
+		&i.LastResetDate,
+		&i.DefaultHostGroupID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.LastUsedAt,
+		&i.ExpiresAt,
+		&i.Metadata,
+		&i.Scopes,
+		&i.AllowedHostGroupIds,
 	)
 	return i, err
 }
 
 const getAutoEnrollmentTokenRaw = `-- name: GetAutoEnrollmentTokenRaw :one
-SELECT id, token_name, token_key, token_secret, created_by_user_id, is_active, allowed_ip_ranges, max_hosts_per_day, hosts_created_today, last_reset_date, default_host_group_id, created_at, updated_at, last_used_at, expires_at, metadata, scopes FROM auto_enrollment_tokens WHERE id = $1
+SELECT id, token_name, token_key, token_secret, created_by_user_id, is_active, allowed_ip_ranges, max_hosts_per_day, hosts_created_today, last_reset_date, default_host_group_id, created_at, updated_at, last_used_at, expires_at, metadata, scopes, allowed_host_group_ids FROM auto_enrollment_tokens WHERE id = $1
 `
 
 func (q *Queries) GetAutoEnrollmentTokenRaw(ctx context.Context, id string) (AutoEnrollmentToken, error) {
@@ -188,21 +246,59 @@ func (q *Queries) GetAutoEnrollmentTokenRaw(ctx context.Context, id string) (Aut
 		&i.ExpiresAt,
 		&i.Metadata,
 		&i.Scopes,
+		&i.AllowedHostGroupIds,
 	)
 	return i, err
 }
 
-const incrementAutoEnrollmentHostsCreated = `-- name: IncrementAutoEnrollmentHostsCreated :exec
-UPDATE auto_enrollment_tokens SET
-    hosts_created_today = CASE WHEN last_reset_date::date < CURRENT_DATE THEN 1 ELSE hosts_created_today + 1 END,
-    last_reset_date = CASE WHEN last_reset_date::date < CURRENT_DATE THEN CURRENT_DATE ELSE last_reset_date END,
-    last_used_at = NOW()
-WHERE id = $1
+const groupHasEnrolmentToken = `-- name: GroupHasEnrolmentToken :one
+SELECT EXISTS (SELECT 1 FROM auto_enrollment_tokens WHERE default_host_group_id = $1::TEXT)
 `
 
-func (q *Queries) IncrementAutoEnrollmentHostsCreated(ctx context.Context, id string) error {
-	_, err := q.db.Exec(ctx, incrementAutoEnrollmentHostsCreated, id)
-	return err
+func (q *Queries) GroupHasEnrolmentToken(ctx context.Context, hostGroupID string) (bool, error) {
+	row := q.db.QueryRow(ctx, groupHasEnrolmentToken, hostGroupID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const listActiveTokensCreatedByUser = `-- name: ListActiveTokensCreatedByUser :many
+SELECT id, token_name, metadata, expires_at
+FROM auto_enrollment_tokens
+WHERE created_by_user_id = $1 AND is_active AND (expires_at IS NULL OR expires_at > NOW())
+ORDER BY created_at, id
+`
+
+type ListActiveTokensCreatedByUserRow struct {
+	ID        string           `json:"id"`
+	TokenName string           `json:"token_name"`
+	Metadata  []byte           `json:"metadata"`
+	ExpiresAt pgtype.Timestamp `json:"expires_at"`
+}
+
+func (q *Queries) ListActiveTokensCreatedByUser(ctx context.Context, createdByUserID *string) ([]ListActiveTokensCreatedByUserRow, error) {
+	rows, err := q.db.Query(ctx, listActiveTokensCreatedByUser, createdByUserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListActiveTokensCreatedByUserRow
+	for rows.Next() {
+		var i ListActiveTokensCreatedByUserRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.TokenName,
+			&i.Metadata,
+			&i.ExpiresAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listAutoEnrollmentTokens = `-- name: ListAutoEnrollmentTokens :many
@@ -210,10 +306,10 @@ SELECT
     t.id, t.token_name, t.token_key, t.is_active,
     t.allowed_ip_ranges, t.max_hosts_per_day, t.hosts_created_today,
     t.last_used_at, t.expires_at, t.created_at, t.default_host_group_id,
-    t.metadata, t.scopes,
-    hg.id   AS hg_id,   hg.name AS hg_name,   hg.color AS hg_color,
-    u.id    AS u_id,     u.username AS u_username,
-    u.first_name AS u_first_name, u.last_name AS u_last_name
+    t.metadata, t.scopes, t.allowed_host_group_ids,
+    hg.id   AS hg_id,   COALESCE(left(hg.name, 255), '')::text AS hg_name,   hg.color AS hg_color,
+    u.id    AS u_id,     COALESCE(left(u.username, 255), '')::text AS u_username,
+    COALESCE(left(u.first_name, 255), '')::text AS u_first_name, COALESCE(left(u.last_name, 255), '')::text AS u_last_name
 FROM auto_enrollment_tokens t
 LEFT JOIN host_groups hg ON hg.id = t.default_host_group_id
 LEFT JOIN users u ON u.id = t.created_by_user_id
@@ -221,26 +317,27 @@ ORDER BY t.created_at DESC
 `
 
 type ListAutoEnrollmentTokensRow struct {
-	ID                 string           `json:"id"`
-	TokenName          string           `json:"token_name"`
-	TokenKey           string           `json:"token_key"`
-	IsActive           bool             `json:"is_active"`
-	AllowedIpRanges    []string         `json:"allowed_ip_ranges"`
-	MaxHostsPerDay     int32            `json:"max_hosts_per_day"`
-	HostsCreatedToday  int32            `json:"hosts_created_today"`
-	LastUsedAt         pgtype.Timestamp `json:"last_used_at"`
-	ExpiresAt          pgtype.Timestamp `json:"expires_at"`
-	CreatedAt          pgtype.Timestamp `json:"created_at"`
-	DefaultHostGroupID *string          `json:"default_host_group_id"`
-	Metadata           []byte           `json:"metadata"`
-	Scopes             []byte           `json:"scopes"`
-	HgID               *string          `json:"hg_id"`
-	HgName             *string          `json:"hg_name"`
-	HgColor            *string          `json:"hg_color"`
-	UID                *string          `json:"u_id"`
-	UUsername          *string          `json:"u_username"`
-	UFirstName         *string          `json:"u_first_name"`
-	ULastName          *string          `json:"u_last_name"`
+	ID                  string           `json:"id"`
+	TokenName           string           `json:"token_name"`
+	TokenKey            string           `json:"token_key"`
+	IsActive            bool             `json:"is_active"`
+	AllowedIpRanges     []string         `json:"allowed_ip_ranges"`
+	MaxHostsPerDay      int32            `json:"max_hosts_per_day"`
+	HostsCreatedToday   int32            `json:"hosts_created_today"`
+	LastUsedAt          pgtype.Timestamp `json:"last_used_at"`
+	ExpiresAt           pgtype.Timestamp `json:"expires_at"`
+	CreatedAt           pgtype.Timestamp `json:"created_at"`
+	DefaultHostGroupID  *string          `json:"default_host_group_id"`
+	Metadata            []byte           `json:"metadata"`
+	Scopes              []byte           `json:"scopes"`
+	AllowedHostGroupIds []string         `json:"allowed_host_group_ids"`
+	HgID                *string          `json:"hg_id"`
+	HgName              string           `json:"hg_name"`
+	HgColor             *string          `json:"hg_color"`
+	UID                 *string          `json:"u_id"`
+	UUsername           string           `json:"u_username"`
+	UFirstName          string           `json:"u_first_name"`
+	ULastName           string           `json:"u_last_name"`
 }
 
 func (q *Queries) ListAutoEnrollmentTokens(ctx context.Context) ([]ListAutoEnrollmentTokensRow, error) {
@@ -266,6 +363,7 @@ func (q *Queries) ListAutoEnrollmentTokens(ctx context.Context) ([]ListAutoEnrol
 			&i.DefaultHostGroupID,
 			&i.Metadata,
 			&i.Scopes,
+			&i.AllowedHostGroupIds,
 			&i.HgID,
 			&i.HgName,
 			&i.HgColor,
@@ -284,6 +382,23 @@ func (q *Queries) ListAutoEnrollmentTokens(ctx context.Context) ([]ListAutoEnrol
 	return items, nil
 }
 
+const reserveAutoEnrollmentHost = `-- name: ReserveAutoEnrollmentHost :execrows
+UPDATE auto_enrollment_tokens SET
+    hosts_created_today = CASE WHEN last_reset_date::date < CURRENT_DATE THEN 1 ELSE hosts_created_today + 1 END,
+    last_reset_date = CASE WHEN last_reset_date::date < CURRENT_DATE THEN CURRENT_DATE ELSE last_reset_date END,
+    last_used_at = NOW()
+WHERE id = $1 AND is_active AND (expires_at IS NULL OR expires_at > NOW())
+  AND (max_hosts_per_day <= 0 OR last_reset_date < CURRENT_DATE OR hosts_created_today < max_hosts_per_day)
+`
+
+func (q *Queries) ReserveAutoEnrollmentHost(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.Exec(ctx, reserveAutoEnrollmentHost, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const updateAutoEnrollmentToken = `-- name: UpdateAutoEnrollmentToken :exec
 UPDATE auto_enrollment_tokens SET
     token_name = $1,
@@ -293,20 +408,22 @@ UPDATE auto_enrollment_tokens SET
     expires_at = $5,
     default_host_group_id = $6,
     scopes = $7,
-    updated_at = $8
+    updated_at = $8,
+    allowed_host_group_ids = $10
 WHERE id = $9
 `
 
 type UpdateAutoEnrollmentTokenParams struct {
-	TokenName          string           `json:"token_name"`
-	IsActive           bool             `json:"is_active"`
-	MaxHostsPerDay     int32            `json:"max_hosts_per_day"`
-	AllowedIpRanges    []string         `json:"allowed_ip_ranges"`
-	ExpiresAt          pgtype.Timestamp `json:"expires_at"`
-	DefaultHostGroupID *string          `json:"default_host_group_id"`
-	Scopes             []byte           `json:"scopes"`
-	UpdatedAt          pgtype.Timestamp `json:"updated_at"`
-	ID                 string           `json:"id"`
+	TokenName           string           `json:"token_name"`
+	IsActive            bool             `json:"is_active"`
+	MaxHostsPerDay      int32            `json:"max_hosts_per_day"`
+	AllowedIpRanges     []string         `json:"allowed_ip_ranges"`
+	ExpiresAt           pgtype.Timestamp `json:"expires_at"`
+	DefaultHostGroupID  *string          `json:"default_host_group_id"`
+	Scopes              []byte           `json:"scopes"`
+	UpdatedAt           pgtype.Timestamp `json:"updated_at"`
+	ID                  string           `json:"id"`
+	AllowedHostGroupIds []string         `json:"allowed_host_group_ids"`
 }
 
 func (q *Queries) UpdateAutoEnrollmentToken(ctx context.Context, arg UpdateAutoEnrollmentTokenParams) error {
@@ -320,6 +437,7 @@ func (q *Queries) UpdateAutoEnrollmentToken(ctx context.Context, arg UpdateAutoE
 		arg.Scopes,
 		arg.UpdatedAt,
 		arg.ID,
+		arg.AllowedHostGroupIds,
 	)
 	return err
 }

@@ -14,7 +14,15 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { useHasMacHosts, useHasWindowsHosts } from "../../hooks/useHasMacHosts";
 import { complianceAPI } from "../../utils/complianceApi";
+import {
+	profileTypeBadgeClass,
+	profileTypeLabel,
+} from "../../utils/complianceProfiles";
+import { failedToLoad } from "../../utils/loadErrors";
+import LoadError from "../LoadError";
+import TableShell from "../ui/TableShell";
 
 const SEVERITY_COLORS = {
 	critical: "bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-300",
@@ -33,6 +41,8 @@ const ScanResultsTab = ({
 	scannedHosts,
 	initialFilters,
 }) => {
+	const hasMacHosts = useHasMacHosts();
+	const hasWindowsHosts = useHasWindowsHosts();
 	const [search, setSearch] = useState("");
 	const [severity_filter, set_severity_filter] = useState("");
 	const [status_filter, set_status_filter] = useState("");
@@ -71,7 +81,7 @@ const ScanResultsTab = ({
 		profileTypeFilter && profileTypeFilter !== "all" ? profileTypeFilter : "";
 	const effective_scan_type = page_scan_type || scan_type_filter;
 
-	const { data, isLoading, isFetching } = useQuery({
+	const rulesQuery = useQuery({
 		queryKey: [
 			"compliance-rules",
 			search,
@@ -100,6 +110,7 @@ const ScanResultsTab = ({
 		placeholderData: keepPreviousData,
 	});
 
+	const { data, isLoading, isFetching } = rulesQuery;
 	const sorted_rules = data?.rules || [];
 	const total = data?.pagination?.total || 0;
 	const total_pages = Math.ceil(total / limit);
@@ -255,6 +266,10 @@ const ScanResultsTab = ({
 							<option value="">All Scan Types</option>
 							<option value="openscap">OpenSCAP</option>
 							<option value="docker-bench">Docker Bench</option>
+							{hasMacHosts && <option value="mscp">mSCP (macOS)</option>}
+							{hasWindowsHosts && (
+								<option value="windows-baseline">Windows baseline</option>
+							)}
 						</select>
 					)}
 
@@ -269,6 +284,8 @@ const ScanResultsTab = ({
 				<div className="flex items-center justify-center py-12">
 					<RefreshCw className="h-6 w-6 animate-spin text-secondary-400" />
 				</div>
+			) : failedToLoad(rulesQuery) ? (
+				<LoadError query={rulesQuery} what="the rules" />
 			) : sorted_rules.length === 0 ? (
 				<div className="card p-8 text-center">
 					<Shield className="h-8 w-8 text-secondary-400 mx-auto mb-3" />
@@ -312,7 +329,7 @@ const ScanResultsTab = ({
 							</div>
 						</div>
 					)}
-					<div className="overflow-x-auto">
+					<TableShell>
 						<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 							<thead className="bg-secondary-50 dark:bg-secondary-700">
 								<tr>
@@ -388,15 +405,13 @@ const ScanResultsTab = ({
 										</td>
 										<td className="px-4 py-2 whitespace-nowrap">
 											<span
-												className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${
-													rule.profile_type === "docker-bench"
-														? "bg-blue-900/30 text-blue-400"
-														: "bg-green-900/30 text-green-400"
-												}`}
+												className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${profileTypeBadgeClass(
+													rule.profile_type,
+												)}`}
 											>
 												{rule.profile_type === "docker-bench"
 													? "Docker"
-													: "OpenSCAP"}
+													: profileTypeLabel(rule.profile_type)}
 											</span>
 										</td>
 										<td className="px-4 py-2 text-center whitespace-nowrap">
@@ -433,7 +448,7 @@ const ScanResultsTab = ({
 								))}
 							</tbody>
 						</table>
-					</div>
+					</TableShell>
 
 					{/* Pagination - always visible when results exist */}
 					<div className="flex items-center justify-between px-4 py-3 border-t border-secondary-200 dark:border-secondary-700">

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"patchmon-agent/internal/config"
+	"patchmon-agent/internal/packages"
 	"patchmon-agent/internal/pkgversion"
 
 	"github.com/spf13/cobra"
@@ -44,13 +45,21 @@ kept when the API ID is unchanged and cleared otherwise, then learned again
 from the server.`,
 	Args: cobra.ExactArgs(3),
 	RunE: func(_ *cobra.Command, args []string) error {
-		if err := checkRoot(); err != nil {
+		if err := checkPrivilege(); err != nil {
 			return err
 		}
 
 		apiID := args[0]
 		apiKey := args[1]
 		serverURL := args[2]
+
+		target, err := normaliseServerURL(serverURL)
+		if err != nil {
+			target = serverURL
+		}
+		if err := checkEnrolmentPolicy(cfgManager.LoadCredentials() == nil, target); err != nil {
+			return err
+		}
 
 		return configureCreds(apiID, apiKey, serverURL, setAPIHostID)
 	},
@@ -65,7 +74,7 @@ var configSyncHostIDCmd = &cobra.Command{
 that host ID to config.yml, replacing any different value already there.`,
 	Args: cobra.NoArgs,
 	RunE: func(_ *cobra.Command, _ []string) error {
-		if err := checkRoot(); err != nil {
+		if err := checkPrivilege(); err != nil {
 			return err
 		}
 		return syncHostID()
@@ -133,6 +142,12 @@ func showConfig() error {
 
 	fmt.Printf("\nAlpine secdb:\n")
 	fmt.Printf("  Enabled: %t (Alpine hosts only)\n", cfgManager.GetAPKSecDBEnabled())
+
+	if packages.New(logger, packages.CacheRefreshConfig{}).DetectPackageManager() == "apt" && !packages.IsUCS() {
+		fmt.Printf("\nPackage Upgrades:\n")
+		fmt.Printf("  Method: %s\n", aptUpgradeMethod())
+		fmt.Printf("  Detected on this host, not a setting\n")
+	}
 
 	fmt.Printf("\nCredentials:\n")
 	if creds != nil {

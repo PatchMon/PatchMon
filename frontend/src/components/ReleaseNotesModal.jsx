@@ -7,19 +7,26 @@ import {
 	RefreshCw,
 	Sparkles,
 } from "lucide-react";
-import { useCallback, useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { useAuth } from "../contexts/AuthContext";
 import { useSettings } from "../contexts/SettingsContext";
+import { useThemeOptional } from "../contexts/ThemeContext";
+import { useInWorkspace } from "../ee/msp/workspaces/useInWorkspace";
 import { authAPI, versionAPI } from "../utils/api";
+import { useMotionAllowed } from "./glass/useMotionAllowed";
 import ModalPortal from "./ui/ModalPortal";
+import Toggle from "./ui/Toggle";
+import { useDialogFocus } from "./ui/useDialogFocus";
 
 // Closing the modal or finishing the last step calls `acceptReleaseNotes` so
 // the version is marked read even if the user skips later steps.
 const ReleaseNotesModal = ({ isOpen, onAccept }) => {
 	const { acceptReleaseNotes, user } = useAuth();
 	const { settings: publicSettings } = useSettings();
+	const inWorkspace = useInWorkspace();
+	const runByOthers = publicSettings?.admin_mode || inWorkspace;
 
 	// Steps are captured when the modal opens so mid-session context updates
 	// don't reshape `steps` under the current `stepIndex`. Newsletter signup
@@ -27,8 +34,7 @@ const ReleaseNotesModal = ({ isOpen, onAccept }) => {
 	// refetch profile mid-wizard. The subscribe step is self-hosted only and
 	// omitted when `admin_mode` or already subscribed at open.
 	const buildSteps = () => {
-		const showSubscribeStep =
-			!publicSettings?.admin_mode && !user?.newsletter_subscribed;
+		const showSubscribeStep = !runByOthers && !user?.newsletter_subscribed;
 		return [
 			"whatsNew",
 			...(showSubscribeStep ? ["subscribe"] : []),
@@ -39,9 +45,16 @@ const ReleaseNotesModal = ({ isOpen, onAccept }) => {
 	const [steps, setSteps] = useState(buildSteps);
 	const [stepIndex, setStepIndex] = useState(0);
 	const [isAccepting, setIsAccepting] = useState(false);
+	const acceptingRef = useRef(false);
 	const [optIn, setOptIn] = useState(false);
 	const stayUpdatedId = useId();
 	const stepKey = steps[stepIndex] ?? "whatsNew";
+	const isGlass = Boolean(useThemeOptional()?.isGlass);
+	const motionAllowed = useMotionAllowed();
+	const titleId = useId();
+	const panelRef = useRef(null);
+	const [entered, setEntered] = useState(false);
+	const shown = !motionAllowed || entered;
 
 	const { data: versionInfo } = useQuery({
 		queryKey: ["versionInfo"],
@@ -62,9 +75,9 @@ const ReleaseNotesModal = ({ isOpen, onAccept }) => {
 		enabled: isOpen && !!versionInfo?.version,
 	});
 
-	const isCloudVersion = window.location.hostname.endsWith(".patchmon.cloud");
-
 	const handleAccept = useCallback(async () => {
+		if (acceptingRef.current) return;
+		acceptingRef.current = true;
 		const maybeSubscribe = () => {
 			if (!optIn || user?.newsletter_subscribed) return;
 			void authAPI.subscribeNewsletter().catch(() => {});
@@ -89,6 +102,7 @@ const ReleaseNotesModal = ({ isOpen, onAccept }) => {
 			maybeSubscribe();
 			onAccept();
 		} finally {
+			acceptingRef.current = false;
 			setIsAccepting(false);
 		}
 	}, [
@@ -124,36 +138,43 @@ const ReleaseNotesModal = ({ isOpen, onAccept }) => {
 		await handleAccept();
 	};
 
-	const handleMembershipNow = async () => {
-		window.open(
-			"https://buymeacoffee.com/iby___/membership",
-			"_blank",
-			"noopener,noreferrer",
-		);
-		await handleAccept();
-	};
-
 	// Reset state and capture the step list whenever the modal opens. Deps
 	// are intentionally limited to `isOpen` so the running flow is stable.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: capture steps once on open
 	useEffect(() => {
 		if (isOpen) {
+			acceptingRef.current = false;
 			setSteps(buildSteps());
 			setStepIndex(0);
 			setOptIn(false);
 		}
 	}, [isOpen]);
 
+	useDialogFocus(panelRef, { isOpen, onClose: handleClose });
+
 	useEffect(() => {
-		if (!isOpen) return;
-		const onKeyDown = (e) => {
-			if (e.key === "Escape") {
-				handleClose();
-			}
+		if (!isOpen) return undefined;
+		const previous = document.body.style.overflow;
+		document.body.style.overflow = "hidden";
+		return () => {
+			document.body.style.overflow = previous;
 		};
-		window.addEventListener("keydown", onKeyDown);
-		return () => window.removeEventListener("keydown", onKeyDown);
-	}, [isOpen, handleClose]);
+	}, [isOpen]);
+
+	useEffect(() => {
+		if (!isOpen || !motionAllowed) {
+			setEntered(false);
+			return undefined;
+		}
+		let inner = 0;
+		const outer = requestAnimationFrame(() => {
+			inner = requestAnimationFrame(() => setEntered(true));
+		});
+		return () => {
+			cancelAnimationFrame(outer);
+			cancelAnimationFrame(inner);
+		};
+	}, [isOpen, motionAllowed]);
 
 	if (!isOpen) return null;
 
@@ -171,7 +192,448 @@ const ReleaseNotesModal = ({ isOpen, onAccept }) => {
 		</svg>
 	);
 
-	const modal = (
+	const bodyText = isGlass ? "text-sm sm:text-[15px]" : "text-sm";
+	const scrollCls = isGlass
+		? "min-h-0 flex-1 overflow-y-auto px-5 py-5 sm:px-8"
+		: "max-h-[60vh] overflow-y-auto pr-2";
+	const footerCls = isGlass
+		? "shrink-0 border-t border-[color:var(--card-border,var(--glass-edge))] bg-[var(--glass-subtle)] px-5 py-4 sm:px-8"
+		: "bg-secondary-50 dark:bg-secondary-700 px-4 py-3 sm:px-6";
+	const fadeStyle =
+		isGlass && motionAllowed
+			? {
+					opacity: shown ? 1 : 0,
+					transition: "opacity 260ms ease-out 90ms",
+				}
+			: undefined;
+
+	const content = (
+		<>
+			<div
+				className={
+					isGlass
+						? "flex min-h-0 flex-1 flex-col"
+						: "bg-white dark:bg-secondary-800 px-4 pt-5 pb-4 sm:p-6 sm:pb-4"
+				}
+				style={fadeStyle}
+			>
+				{/* Header */}
+				<div
+					className={
+						isGlass
+							? "flex shrink-0 items-center justify-between gap-3 border-b border-[color:var(--card-border,var(--glass-edge))] px-5 py-4 sm:px-8 sm:py-5"
+							: "flex items-center justify-between mb-4"
+					}
+				>
+					<div className="flex items-center gap-2">
+						{stepKey === "whatsNew" && (
+							<Sparkles className="h-5 w-5 text-primary-600 dark:text-primary-400" />
+						)}
+						{stepKey === "subscribe" && (
+							<Bell className="h-5 w-5 text-primary-600 dark:text-primary-400" />
+						)}
+						{stepKey === "personalNote" && (
+							<Heart className="h-5 w-5 text-primary-600 dark:text-primary-400 fill-current" />
+						)}
+						<h3
+							id={titleId}
+							className={`${isGlass ? "text-xl font-semibold" : "text-lg font-medium"} text-secondary-900 dark:text-white`}
+						>
+							{stepKey === "whatsNew" && "What's New"}
+							{stepKey === "subscribe" && "Stay Updated"}
+							{stepKey === "personalNote" && "A Personal Note"}
+						</h3>
+						{stepKey === "whatsNew" && (
+							<span className="text-xs bg-primary-100 dark:bg-primary-900 text-primary-800 dark:text-primary-200 px-2 py-1 rounded font-medium">
+								v{currentVersion}
+							</span>
+						)}
+					</div>
+					<button
+						type="button"
+						onClick={handleClose}
+						disabled={isAccepting}
+						className="btn-outline px-3 py-1.5 min-h-[44px] sm:min-h-0 disabled:opacity-50 disabled:cursor-not-allowed"
+						aria-label="Close"
+					>
+						Close
+					</button>
+				</div>
+
+				{/* Step: What's New */}
+				{stepKey === "whatsNew" && (
+					<div className={scrollCls}>
+						{isLoading ? (
+							<div className="flex items-center justify-center py-12">
+								<RefreshCw className="h-8 w-8 animate-spin text-primary-600" />
+							</div>
+						) : hasReleaseNotes ? (
+							<div className="prose prose-sm dark:prose-invert max-w-none">
+								<ReactMarkdown
+									// Tables, strikethrough and autolinks are GitHub
+									// Flavoured Markdown, not CommonMark. Without this the
+									// release-note tables render as literal pipe characters.
+									remarkPlugins={[remarkGfm]}
+									components={{
+										h1: ({ node, ...props }) => (
+											<h1
+												className="text-xl font-bold text-secondary-900 dark:text-white mb-3 mt-2"
+												{...props}
+											/>
+										),
+										h2: ({ node, ...props }) => (
+											<h2
+												className="text-lg font-semibold text-secondary-900 dark:text-white mt-5 mb-2"
+												{...props}
+											/>
+										),
+										h3: ({ node, ...props }) => (
+											<h3
+												className="text-base font-medium text-secondary-900 dark:text-white mt-4 mb-2"
+												{...props}
+											/>
+										),
+										p: ({ node, ...props }) => (
+											<p
+												className={`${bodyText} text-secondary-600 dark:text-white mb-2 leading-relaxed`}
+												{...props}
+											/>
+										),
+										ul: ({ node, ...props }) => (
+											<ul
+												className={`list-disc list-inside ${bodyText} text-secondary-600 dark:text-white mb-3 space-y-1.5 ml-2`}
+												{...props}
+											/>
+										),
+										li: ({ node, ...props }) => (
+											<li className="ml-2" {...props} />
+										),
+										strong: ({ node, ...props }) => (
+											<strong
+												className="font-semibold text-secondary-900 dark:text-white"
+												{...props}
+											/>
+										),
+										code: ({ node, ...props }) => (
+											<code
+												className="bg-secondary-100 dark:bg-secondary-700 px-1.5 py-0.5 rounded text-xs font-mono"
+												{...props}
+											/>
+										),
+										hr: ({ node, ...props }) => (
+											<hr
+												className="my-4 border-secondary-200 dark:border-secondary-600"
+												{...props}
+											/>
+										),
+										h4: ({ node, ...props }) => (
+											<h4
+												className="text-sm font-semibold text-secondary-900 dark:text-white mt-3 mb-1.5"
+												{...props}
+											/>
+										),
+										ol: ({ node, ...props }) => (
+											<ol
+												className={`list-decimal list-inside ${bodyText} text-secondary-600 dark:text-white mb-3 space-y-1.5 ml-2`}
+												{...props}
+											/>
+										),
+										a: ({ node, ...props }) => (
+											<a
+												className="text-primary-600 dark:text-primary-400 hover:text-primary-700 dark:hover:text-primary-300 underline"
+												target="_blank"
+												rel="noopener noreferrer"
+												{...props}
+											/>
+										),
+										blockquote: ({ node, ...props }) => (
+											<blockquote
+												className="border-l-4 border-secondary-300 dark:border-secondary-600 pl-3 my-3 text-sm text-secondary-600 dark:text-secondary-300 italic"
+												{...props}
+											/>
+										),
+										// The inline `code` styling above would double up
+										// inside a fenced block, so it is neutralised here.
+										pre: ({ node, ...props }) => (
+											<pre
+												className="bg-secondary-100 dark:bg-secondary-900 rounded-md p-3 mb-3 overflow-x-auto text-xs font-mono text-secondary-800 dark:text-secondary-100 [&>code]:bg-transparent [&>code]:p-0"
+												{...props}
+											/>
+										),
+										// Wide tables scroll inside their own container
+										// rather than stretching the modal.
+										table: ({ node, ...props }) => (
+											<div className="overflow-x-auto mb-4 rounded-xl border border-secondary-200 dark:border-secondary-600">
+												<table
+													className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600"
+													{...props}
+												/>
+											</div>
+										),
+										thead: ({ node, ...props }) => (
+											<thead
+												className={
+													isGlass
+														? "bg-[var(--glass-subtle)]"
+														: "bg-secondary-50 dark:bg-secondary-700"
+												}
+												{...props}
+											/>
+										),
+										tbody: ({ node, ...props }) => (
+											<tbody
+												className={`${isGlass ? "bg-transparent" : "bg-white dark:bg-secondary-800"} divide-y divide-secondary-200 dark:divide-secondary-600`}
+												{...props}
+											/>
+										),
+										tr: ({ node, ...props }) => (
+											<tr
+												className="hover:bg-secondary-50 dark:hover:bg-secondary-700 transition-colors"
+												{...props}
+											/>
+										),
+										th: ({ node, ...props }) => (
+											<th
+												className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white"
+												{...props}
+											/>
+										),
+										td: ({ node, ...props }) => (
+											<td
+												className="px-3 sm:px-4 py-2 align-top text-sm text-secondary-900 dark:text-white"
+												{...props}
+											/>
+										),
+									}}
+								>
+									{releaseNotes.content}
+								</ReactMarkdown>
+							</div>
+						) : (
+							<div className="text-center py-12">
+								<p className="text-sm text-secondary-600 dark:text-white">
+									No release notes available for this version.
+								</p>
+							</div>
+						)}
+					</div>
+				)}
+
+				{/* Step: Subscribe (self-hosted, not yet subscribed) */}
+				{stepKey === "subscribe" && (
+					<div className={scrollCls}>
+						<div className="space-y-5">
+							<p className="text-sm text-secondary-600 dark:text-white leading-relaxed">
+								Get security advisories and heads-up emails when important
+								updates or releases affect how you run PatchMon. Optional: you
+								can turn this on below.
+							</p>
+
+							<div className="flex items-start justify-between gap-4 p-4 bg-secondary-50 dark:bg-secondary-800/50 rounded-lg border border-secondary-200 dark:border-secondary-600">
+								<div className="flex-1">
+									<span
+										id={stayUpdatedId}
+										className="text-sm font-medium text-secondary-900 dark:text-secondary-100"
+									>
+										Email me security and release updates for PatchMon
+									</span>
+									{optIn && user?.email && (
+										<div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-secondary-600 dark:text-secondary-400">
+											<span>Using:</span>
+											<span>{user.email}</span>
+										</div>
+									)}
+								</div>
+								<Toggle
+									checked={optIn}
+									onChange={setOptIn}
+									ariaLabelledby={stayUpdatedId}
+								/>
+							</div>
+						</div>
+					</div>
+				)}
+
+				{/* Step: Personal Note */}
+				{stepKey === "personalNote" && (
+					<div className={scrollCls}>
+						<div className="space-y-6">
+							<div>
+								<h2 className="text-lg font-semibold text-secondary-900 dark:text-white mb-4">
+									A personal note from the founder Iby
+								</h2>
+								<div className="space-y-4 text-sm text-secondary-600 dark:text-white leading-relaxed">
+									<p>
+										PatchMon wouldn't be what it is today without the incredible
+										support the community has shown over the last 6 months.
+									</p>
+									<p>
+										Your feedback and dedication on Discord has been keeping me
+										going - I love each and every one of you.
+									</p>
+								</div>
+							</div>
+
+							{!runByOthers && (
+								<div className="border-t border-secondary-200 dark:border-secondary-600 pt-6">
+									<div className="space-y-3">
+										<h3 className="text-base font-medium text-secondary-900 dark:text-white">
+											Do you find PatchMon useful?
+										</h3>
+										<p className="text-sm text-secondary-600 dark:text-white leading-relaxed">
+											Please consider supporting the project to keep the project
+											OpenSource to help me maintain the infrastructure and
+											develop new features.
+										</p>
+									</div>
+								</div>
+							)}
+						</div>
+					</div>
+				)}
+			</div>
+
+			{/* Footer: What's New */}
+			{stepKey === "whatsNew" && (
+				<div
+					className={`${footerCls} sm:flex sm:flex-row-reverse sm:items-center sm:justify-between`}
+					style={fadeStyle}
+				>
+					<button
+						type="button"
+						onClick={handleNext}
+						className="btn-primary w-full sm:w-auto sm:ml-3 gap-2 min-h-[44px]"
+					>
+						Next
+						<ArrowRight className="h-4 w-4" />
+					</button>
+					<a
+						href="https://feedback.patchmon.net/changelog"
+						target="_blank"
+						rel="noopener noreferrer"
+						className="mt-3 sm:mt-0 sm:mr-auto w-full sm:w-auto inline-flex justify-center items-center gap-1.5 text-sm font-medium text-primary-600 dark:text-primary-400 hover:text-primary-700 dark:hover:text-primary-300 transition-colors min-h-[44px]"
+					>
+						Full changelog
+						<ExternalLink className="h-4 w-4" />
+					</a>
+				</div>
+			)}
+
+			{/* Footer: Subscribe */}
+			{stepKey === "subscribe" && (
+				<div
+					className={`${footerCls} sm:flex sm:flex-row-reverse sm:items-center sm:gap-3`}
+					style={fadeStyle}
+				>
+					<button
+						type="button"
+						onClick={handleSubscribeNext}
+						className="btn-primary w-full sm:w-auto sm:ml-3 gap-2 min-h-[44px]"
+					>
+						Next
+						<ArrowRight className="h-4 w-4" />
+					</button>
+					<button
+						type="button"
+						onClick={handleBack}
+						className="btn-outline mt-3 sm:mt-0 w-full sm:w-auto min-h-[44px]"
+					>
+						Back
+					</button>
+				</div>
+			)}
+
+			{/* Footer: Personal Note (terminal, fires acceptance) */}
+			{stepKey === "personalNote" && (
+				<div
+					className={`${footerCls} sm:flex sm:flex-row-reverse sm:items-center sm:gap-3`}
+					style={fadeStyle}
+				>
+					{runByOthers ? (
+						<button
+							type="button"
+							onClick={handleClose}
+							disabled={isAccepting}
+							className={`w-full inline-flex justify-center items-center gap-2 rounded-md border border-transparent shadow-sm px-4 py-2 text-base font-medium text-white sm:w-auto sm:text-sm transition-colors min-h-[44px] ${
+								isAccepting
+									? "bg-secondary-400 cursor-not-allowed"
+									: "bg-secondary-800 dark:bg-secondary-800 hover:bg-secondary-700 dark:hover:bg-secondary-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-secondary-500"
+							}`}
+						>
+							{isAccepting ? (
+								<>
+									<RefreshCw className="h-4 w-4 animate-spin" />
+									Saving...
+								</>
+							) : (
+								"Close"
+							)}
+						</button>
+					) : (
+						<button
+							type="button"
+							onClick={handleDonateNow}
+							disabled={isAccepting}
+							className={`w-full inline-flex justify-center items-center gap-2 rounded-md border border-transparent shadow-sm px-4 py-2 text-base font-medium text-white sm:w-auto sm:text-sm transition-colors min-h-[44px] ${
+								isAccepting
+									? "bg-secondary-400 cursor-not-allowed"
+									: "bg-secondary-800 dark:bg-secondary-800 hover:bg-secondary-700 dark:hover:bg-secondary-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-secondary-500"
+							}`}
+						>
+							{isAccepting ? (
+								<>
+									<RefreshCw className="h-4 w-4 animate-spin" />
+									Saving...
+								</>
+							) : (
+								<>
+									<BuyMeACoffeeIcon />
+									Buy me a Coffee
+									<ExternalLink className="h-4 w-4" />
+								</>
+							)}
+						</button>
+					)}
+				</div>
+			)}
+		</>
+	);
+
+	const modal = isGlass ? (
+		<div
+			className="fixed inset-0 flex items-center justify-center p-3 sm:p-6"
+			style={{ zIndex: 120 }}
+		>
+			<button
+				type="button"
+				tabIndex={-1}
+				className={`absolute inset-0 cursor-default backdrop-blur-lg transition-colors duration-[240ms] ease-out [@media(prefers-reduced-transparency:reduce)]:backdrop-blur-none ${shown ? "bg-secondary-900/40" : "bg-secondary-900/0"}`}
+				onClick={handleClose}
+				aria-label="Close modal"
+			/>
+			<div
+				ref={panelRef}
+				role="dialog"
+				aria-modal="true"
+				aria-labelledby={titleId}
+				className="relative flex max-h-[calc(100dvh-1.5rem)] w-full max-w-5xl flex-col overflow-hidden rounded-2xl text-left sm:max-h-[88vh]"
+				style={{
+					backgroundColor: "var(--glass-surface-strong)",
+					WebkitBackdropFilter: "var(--glass-blur)",
+					backdropFilter: "var(--glass-blur)",
+					boxShadow:
+						"0 0 0 1px var(--card-border, var(--glass-edge)), inset 0 1px 0 var(--glass-highlight), var(--glass-shadow-overlay)",
+					translate: shown ? "0 0" : "0 12px",
+					scale: shown ? "1" : "0.96",
+					transition: motionAllowed
+						? "translate 320ms var(--glass-ease), scale 320ms var(--glass-ease)"
+						: undefined,
+				}}
+			>
+				{content}
+			</div>
+		</div>
+	) : (
 		<div className="fixed inset-0 z-[120] overflow-y-auto">
 			<div className="flex items-center justify-center min-h-screen pt-4 px-4 pb-20 text-center sm:block sm:p-0">
 				<button
@@ -183,392 +645,14 @@ const ReleaseNotesModal = ({ isOpen, onAccept }) => {
 
 				{/* Wider than the standard max-w-2xl modal: release notes are a
 				    document, not a form, and the tables need the room. */}
-				<div className="inline-block align-bottom bg-white dark:bg-secondary-800 rounded-lg text-left overflow-hidden shadow-xl transform transition-all sm:my-8 sm:align-middle sm:max-w-4xl sm:w-full">
-					<div className="bg-white dark:bg-secondary-800 px-4 pt-5 pb-4 sm:p-6 sm:pb-4">
-						{/* Header */}
-						<div className="flex items-center justify-between mb-4">
-							<div className="flex items-center gap-2">
-								{stepKey === "whatsNew" && (
-									<Sparkles className="h-5 w-5 text-primary-600 dark:text-primary-400" />
-								)}
-								{stepKey === "subscribe" && (
-									<Bell className="h-5 w-5 text-primary-600 dark:text-primary-400" />
-								)}
-								{stepKey === "personalNote" && (
-									<Heart className="h-5 w-5 text-primary-600 dark:text-primary-400 fill-current" />
-								)}
-								<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
-									{stepKey === "whatsNew" && "What's New"}
-									{stepKey === "subscribe" && "Stay Updated"}
-									{stepKey === "personalNote" && "A Personal Note"}
-								</h3>
-								{stepKey === "whatsNew" && (
-									<span className="text-xs bg-primary-100 dark:bg-primary-900 text-primary-800 dark:text-primary-200 px-2 py-1 rounded font-medium">
-										v{currentVersion}
-									</span>
-								)}
-							</div>
-							<button
-								type="button"
-								onClick={handleClose}
-								disabled={isAccepting}
-								className="inline-flex items-center px-3 py-1.5 text-sm font-medium text-secondary-700 dark:text-white bg-secondary-100 dark:bg-secondary-700 border border-secondary-300 dark:border-secondary-600 rounded-md hover:bg-secondary-200 dark:hover:bg-secondary-600 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-secondary-500 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-								aria-label="Close"
-							>
-								Close
-							</button>
-						</div>
-
-						{/* Step: What's New */}
-						{stepKey === "whatsNew" && (
-							<div className="max-h-[60vh] overflow-y-auto pr-2">
-								{isLoading ? (
-									<div className="flex items-center justify-center py-12">
-										<RefreshCw className="h-8 w-8 animate-spin text-primary-600" />
-									</div>
-								) : hasReleaseNotes ? (
-									<div className="prose prose-sm dark:prose-invert max-w-none">
-										<ReactMarkdown
-											// Tables, strikethrough and autolinks are GitHub
-											// Flavoured Markdown, not CommonMark. Without this the
-											// release-note tables render as literal pipe characters.
-											remarkPlugins={[remarkGfm]}
-											components={{
-												h1: ({ node, ...props }) => (
-													<h1
-														className="text-xl font-bold text-secondary-900 dark:text-white mb-3 mt-2"
-														{...props}
-													/>
-												),
-												h2: ({ node, ...props }) => (
-													<h2
-														className="text-lg font-semibold text-secondary-900 dark:text-white mt-5 mb-2"
-														{...props}
-													/>
-												),
-												h3: ({ node, ...props }) => (
-													<h3
-														className="text-base font-medium text-secondary-900 dark:text-white mt-4 mb-2"
-														{...props}
-													/>
-												),
-												p: ({ node, ...props }) => (
-													<p
-														className="text-sm text-secondary-600 dark:text-white mb-2 leading-relaxed"
-														{...props}
-													/>
-												),
-												ul: ({ node, ...props }) => (
-													<ul
-														className="list-disc list-inside text-sm text-secondary-600 dark:text-white mb-3 space-y-1.5 ml-2"
-														{...props}
-													/>
-												),
-												li: ({ node, ...props }) => (
-													<li className="ml-2" {...props} />
-												),
-												strong: ({ node, ...props }) => (
-													<strong
-														className="font-semibold text-secondary-900 dark:text-white"
-														{...props}
-													/>
-												),
-												code: ({ node, ...props }) => (
-													<code
-														className="bg-secondary-100 dark:bg-secondary-700 px-1.5 py-0.5 rounded text-xs font-mono"
-														{...props}
-													/>
-												),
-												hr: ({ node, ...props }) => (
-													<hr
-														className="my-4 border-secondary-200 dark:border-secondary-600"
-														{...props}
-													/>
-												),
-												h4: ({ node, ...props }) => (
-													<h4
-														className="text-sm font-semibold text-secondary-900 dark:text-white mt-3 mb-1.5"
-														{...props}
-													/>
-												),
-												ol: ({ node, ...props }) => (
-													<ol
-														className="list-decimal list-inside text-sm text-secondary-600 dark:text-white mb-3 space-y-1.5 ml-2"
-														{...props}
-													/>
-												),
-												a: ({ node, ...props }) => (
-													<a
-														className="text-primary-600 dark:text-primary-400 hover:text-primary-700 dark:hover:text-primary-300 underline"
-														target="_blank"
-														rel="noopener noreferrer"
-														{...props}
-													/>
-												),
-												blockquote: ({ node, ...props }) => (
-													<blockquote
-														className="border-l-4 border-secondary-300 dark:border-secondary-600 pl-3 my-3 text-sm text-secondary-600 dark:text-secondary-300 italic"
-														{...props}
-													/>
-												),
-												// The inline `code` styling above would double up
-												// inside a fenced block, so it is neutralised here.
-												pre: ({ node, ...props }) => (
-													<pre
-														className="bg-secondary-100 dark:bg-secondary-900 rounded-md p-3 mb-3 overflow-x-auto text-xs font-mono text-secondary-800 dark:text-secondary-100 [&>code]:bg-transparent [&>code]:p-0"
-														{...props}
-													/>
-												),
-												// Wide tables scroll inside their own container
-												// rather than stretching the modal.
-												table: ({ node, ...props }) => (
-													<div className="overflow-x-auto mb-4 rounded-md border border-secondary-200 dark:border-secondary-600">
-														<table
-															className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600"
-															{...props}
-														/>
-													</div>
-												),
-												thead: ({ node, ...props }) => (
-													<thead
-														className="bg-secondary-50 dark:bg-secondary-700"
-														{...props}
-													/>
-												),
-												tbody: ({ node, ...props }) => (
-													<tbody
-														className="bg-white dark:bg-secondary-800 divide-y divide-secondary-200 dark:divide-secondary-600"
-														{...props}
-													/>
-												),
-												tr: ({ node, ...props }) => (
-													<tr
-														className="hover:bg-secondary-50 dark:hover:bg-secondary-700 transition-colors"
-														{...props}
-													/>
-												),
-												th: ({ node, ...props }) => (
-													<th
-														className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider"
-														{...props}
-													/>
-												),
-												td: ({ node, ...props }) => (
-													<td
-														className="px-3 sm:px-4 py-2 align-top text-sm text-secondary-900 dark:text-white"
-														{...props}
-													/>
-												),
-											}}
-										>
-											{releaseNotes.content}
-										</ReactMarkdown>
-									</div>
-								) : (
-									<div className="text-center py-12">
-										<p className="text-sm text-secondary-600 dark:text-white">
-											No release notes available for this version.
-										</p>
-									</div>
-								)}
-							</div>
-						)}
-
-						{/* Step: Subscribe (self-hosted, not yet subscribed) */}
-						{stepKey === "subscribe" && (
-							<div className="max-h-[60vh] overflow-y-auto pr-2">
-								<div className="space-y-5">
-									<p className="text-sm text-secondary-600 dark:text-white leading-relaxed">
-										Get security advisories and heads-up emails when important
-										updates or releases affect how you run PatchMon. Optional —
-										you can turn this on below.
-									</p>
-
-									<div className="flex items-start justify-between gap-4 p-4 bg-secondary-50 dark:bg-secondary-800/50 rounded-lg border border-secondary-200 dark:border-secondary-600">
-										<div className="flex-1">
-											<span
-												id={stayUpdatedId}
-												className="text-sm font-medium text-secondary-900 dark:text-secondary-100"
-											>
-												Email me security and release updates for PatchMon
-											</span>
-											{optIn && user?.email && (
-												<div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-secondary-600 dark:text-secondary-400">
-													<span>Using:</span>
-													<span>{user.email}</span>
-												</div>
-											)}
-										</div>
-										<button
-											type="button"
-											role="switch"
-											aria-checked={optIn}
-											aria-labelledby={stayUpdatedId}
-											onClick={() => setOptIn((v) => !v)}
-											className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-md border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 ${
-												optIn
-													? "bg-primary-600 dark:bg-primary-500"
-													: "bg-secondary-200 dark:bg-secondary-600"
-											}`}
-										>
-											<span
-												className={`pointer-events-none inline-block h-5 w-5 transform rounded-md bg-white shadow ring-0 transition duration-200 ease-in-out ${
-													optIn ? "translate-x-5" : "translate-x-0"
-												}`}
-											/>
-										</button>
-									</div>
-								</div>
-							</div>
-						)}
-
-						{/* Step: Personal Note */}
-						{stepKey === "personalNote" && (
-							<div className="max-h-[60vh] overflow-y-auto pr-2">
-								<div className="space-y-6">
-									<div>
-										<h2 className="text-lg font-semibold text-secondary-900 dark:text-white mb-4">
-											A personal note from the founder Iby
-										</h2>
-										<div className="space-y-4 text-sm text-secondary-600 dark:text-white leading-relaxed">
-											<p>
-												PatchMon wouldn't be what it is today without the
-												incredible support the community has shown over the last
-												6 months.
-											</p>
-											<p>
-												Your feedback and dedication on Discord has been keeping
-												me going - I love each and every one of you.
-											</p>
-										</div>
-									</div>
-
-									{!publicSettings?.admin_mode && (
-										<div className="border-t border-secondary-200 dark:border-secondary-600 pt-6">
-											<div className="space-y-3">
-												<h3 className="text-base font-medium text-secondary-900 dark:text-white">
-													{isCloudVersion
-														? "Upgrade Your PatchMon Cloud Experience"
-														: "Do you find PatchMon useful?"}
-												</h3>
-												<p className="text-sm text-secondary-600 dark:text-white leading-relaxed">
-													{isCloudVersion
-														? "Join as a member to unlock premium features like isolated resources, custom domains, priority support, and more. Help support the project while getting enhanced capabilities for your PatchMon Cloud instance."
-														: "Please consider supporting the project to keep the project OpenSource to help me maintain the infrastructure and develop new features."}
-												</p>
-											</div>
-										</div>
-									)}
-								</div>
-							</div>
-						)}
-					</div>
-
-					{/* Footer: What's New */}
-					{stepKey === "whatsNew" && (
-						<div className="bg-secondary-50 dark:bg-secondary-700 px-4 py-3 sm:px-6 sm:flex sm:flex-row-reverse sm:items-center sm:justify-between">
-							<button
-								type="button"
-								onClick={handleNext}
-								className="w-full inline-flex justify-center items-center gap-2 rounded-md border border-transparent shadow-sm px-4 py-2 text-base font-medium text-white bg-primary-600 hover:bg-primary-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary-500 sm:ml-3 sm:w-auto sm:text-sm transition-colors min-h-[44px]"
-							>
-								Next
-								<ArrowRight className="h-4 w-4" />
-							</button>
-							<a
-								href="https://feedback.patchmon.net/changelog"
-								target="_blank"
-								rel="noopener noreferrer"
-								className="mt-3 sm:mt-0 sm:mr-auto w-full sm:w-auto inline-flex justify-center items-center gap-1.5 text-sm font-medium text-primary-600 dark:text-primary-400 hover:text-primary-700 dark:hover:text-primary-300 transition-colors min-h-[44px]"
-							>
-								Full changelog
-								<ExternalLink className="h-4 w-4" />
-							</a>
-						</div>
-					)}
-
-					{/* Footer: Subscribe */}
-					{stepKey === "subscribe" && (
-						<div className="bg-secondary-50 dark:bg-secondary-700 px-4 py-3 sm:px-6 sm:flex sm:flex-row-reverse sm:items-center sm:gap-3">
-							<button
-								type="button"
-								onClick={handleSubscribeNext}
-								className="w-full inline-flex justify-center items-center gap-2 rounded-md border border-transparent shadow-sm px-4 py-2 text-base font-medium text-white bg-primary-600 hover:bg-primary-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary-500 sm:ml-3 sm:w-auto sm:text-sm transition-colors min-h-[44px]"
-							>
-								Next
-								<ArrowRight className="h-4 w-4" />
-							</button>
-							<button
-								type="button"
-								onClick={handleBack}
-								className="mt-3 sm:mt-0 w-full sm:w-auto inline-flex justify-center items-center px-4 py-2 text-sm font-medium text-secondary-700 dark:text-white bg-white dark:bg-secondary-800 border border-secondary-300 dark:border-secondary-600 rounded-md hover:bg-secondary-50 dark:hover:bg-secondary-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-secondary-500 transition-colors min-h-[44px]"
-							>
-								Back
-							</button>
-						</div>
-					)}
-
-					{/* Footer: Personal Note (terminal — fires acceptance) */}
-					{stepKey === "personalNote" && (
-						<div className="bg-secondary-50 dark:bg-secondary-700 px-4 py-3 sm:px-6 sm:flex sm:flex-row-reverse sm:items-center sm:gap-3">
-							{publicSettings?.admin_mode ? (
-								<button
-									type="button"
-									onClick={handleClose}
-									disabled={isAccepting}
-									className={`w-full inline-flex justify-center items-center gap-2 rounded-md border border-transparent shadow-sm px-4 py-2 text-base font-medium text-white sm:w-auto sm:text-sm transition-colors min-h-[44px] ${
-										isAccepting
-											? "bg-secondary-400 cursor-not-allowed"
-											: "bg-secondary-800 dark:bg-secondary-800 hover:bg-secondary-700 dark:hover:bg-secondary-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-secondary-500"
-									}`}
-								>
-									{isAccepting ? (
-										<>
-											<RefreshCw className="h-4 w-4 animate-spin" />
-											Saving...
-										</>
-									) : (
-										"Close"
-									)}
-								</button>
-							) : (
-								<button
-									type="button"
-									onClick={
-										isCloudVersion ? handleMembershipNow : handleDonateNow
-									}
-									disabled={isAccepting}
-									className={`w-full inline-flex justify-center items-center gap-2 rounded-md border border-transparent shadow-sm px-4 py-2 text-base font-medium text-white sm:w-auto sm:text-sm transition-colors min-h-[44px] ${
-										isAccepting
-											? "bg-secondary-400 cursor-not-allowed"
-											: "bg-secondary-800 dark:bg-secondary-800 hover:bg-secondary-700 dark:hover:bg-secondary-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-secondary-500"
-									}`}
-								>
-									{isAccepting ? (
-										<>
-											<RefreshCw className="h-4 w-4 animate-spin" />
-											Saving...
-										</>
-									) : (
-										<>
-											{isCloudVersion ? (
-												<>
-													<Heart className="h-4 w-4" />
-													Join Membership
-												</>
-											) : (
-												<>
-													<BuyMeACoffeeIcon />
-													Buy me a Coffee
-												</>
-											)}
-											<ExternalLink className="h-4 w-4" />
-										</>
-									)}
-								</button>
-							)}
-						</div>
-					)}
+				<div
+					ref={panelRef}
+					role="dialog"
+					aria-modal="true"
+					aria-labelledby={titleId}
+					className="inline-block align-bottom bg-white dark:bg-secondary-800 rounded-lg text-left overflow-hidden shadow-xl transform transition-all sm:my-8 sm:align-middle sm:max-w-4xl sm:w-full"
+				>
+					{content}
 				</div>
 			</div>
 		</div>

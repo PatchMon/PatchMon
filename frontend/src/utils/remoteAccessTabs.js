@@ -1,4 +1,3 @@
-export const getRemoteAccessTabs = ({ isWindowsHost, canUseRemoteAccess }) => ({
+export const getRemoteAccessTabs = ({ canUseRemoteAccess }) => ({
 	terminal: canUseRemoteAccess,
-	rdp: isWindowsHost && canUseRemoteAccess,
 });

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"patchmon-agent/internal/logutil"
+	"patchmon-agent/internal/privileged"
 	"patchmon-agent/pkg/models"
 
 	"github.com/sirupsen/logrus"
@@ -21,7 +22,8 @@ const (
 	// Docker Bench for Security image
 	// Using jauderho's maintained image - the official docker/docker-bench-security is deprecated
 	// and uses an ancient Docker client (API 1.38) incompatible with modern Docker daemons (API 1.44+)
-	dockerBenchImage = "jauderho/docker-bench-security:latest"
+	// Pinned because it gets the Docker socket. Raise it here, with the index digest of the new image.
+	dockerBenchImage = "jauderho/docker-bench-security@sha256:e737ce4cd637287e09903309d6cc866a062e7a36b150e7ca5c63516cdeddc5a1"
 )
 
 // DockerBenchScanner handles Docker Bench for Security scanning
@@ -66,30 +68,37 @@ func (s *DockerBenchScanner) checkAvailability() {
 	s.logger.Debug("Docker is available for Docker Bench scanning")
 }
 
+// ensureImage pulls the pinned image unless the host already has it.
+func (s *DockerBenchScanner) ensureImage(ctx context.Context) error {
+	if exec.CommandContext(ctx, dockerBinary, "image", "inspect", dockerBenchImage).Run() == nil {
+		s.logger.Debug("The Docker Bench image is already on this host")
+		return nil
+	}
+	s.logger.WithField("image", dockerBenchImage).Info("Pulling Docker Bench for Security image...")
+	if output, err := exec.CommandContext(ctx, dockerBinary, "pull", dockerBenchImage).CombinedOutput(); err != nil {
+		s.logger.WithError(err).WithField("output", logutil.Sanitize(string(output))).Warn("Failed to pull Docker Bench image")
+		return fmt.Errorf("failed to pull Docker Bench image %s: %w", dockerBenchImage, err)
+	}
+	s.logger.Info("Docker Bench image pulled successfully")
+	return nil
+}
+
 // RunScan executes a Docker Bench for Security scan
 func (s *DockerBenchScanner) RunScan(ctx context.Context) (*models.ComplianceScan, error) {
 	if !s.available {
 		return nil, fmt.Errorf("docker is not available")
 	}
+	if ops := privilegedOps(); ops != nil {
+		return ops.DockerBench(ctx, false)
+	}
+	if err := checkLocal(&privileged.Request{Op: privileged.OpDockerBench}); err != nil {
+		return nil, err
+	}
 
 	startTime := time.Now()
 
-	s.logger.WithField("image", dockerBenchImage).Info("Pulling Docker Bench for Security image...")
-
-	// Pull the latest Docker Bench image
-	pullCmd := exec.CommandContext(ctx, dockerBinary, "pull", dockerBenchImage)
-	if output, err := pullCmd.CombinedOutput(); err != nil {
-		s.logger.WithError(err).WithField("output", string(output)).Warn("Failed to pull Docker Bench image, attempting to use existing image")
-
-		// Check if image exists locally
-		checkCmd := exec.CommandContext(ctx, dockerBinary, "images", "-q", dockerBenchImage)
-		checkOutput, checkErr := checkCmd.Output()
-		if checkErr != nil || strings.TrimSpace(string(checkOutput)) == "" {
-			return nil, fmt.Errorf("docker bench image not available and pull failed: %w", err)
-		}
-		s.logger.Info("Using existing Docker Bench image")
-	} else {
-		s.logger.Info("Docker Bench image pulled successfully")
+	if err := s.ensureImage(ctx); err != nil {
+		return nil, err
 	}
 
 	// Run Docker Bench
@@ -437,6 +446,13 @@ func (s *DockerBenchScanner) getSectionFromID(ruleID string, currentSection stri
 
 // EnsureInstalled pre-pulls the Docker Bench image if Docker is available
 func (s *DockerBenchScanner) EnsureInstalled() error {
+	ops := privilegedOps()
+	if ops == nil {
+		if err := checkLocal(&privileged.Request{Op: privileged.OpDockerBench}); err != nil {
+			return err
+		}
+	}
+
 	// Re-check availability
 	s.checkAvailability()
 
@@ -444,18 +460,13 @@ func (s *DockerBenchScanner) EnsureInstalled() error {
 		return fmt.Errorf("docker is not available - Docker Bench requires Docker to run")
 	}
 
-	s.logger.Info("Pre-pulling Docker Bench for Security image...")
-
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
-	pullCmd := exec.CommandContext(ctx, dockerBinary, "pull", dockerBenchImage)
-	output, err := pullCmd.CombinedOutput()
-	if err != nil {
-		s.logger.WithError(err).WithField("output", string(output)).Warn("Failed to pull Docker Bench image")
-		return fmt.Errorf("failed to pull Docker Bench image: %w", err)
+	if ops != nil {
+		_, err := ops.DockerBench(ctx, true)
+		return err
 	}
 
-	s.logger.Info("Docker Bench image pulled successfully")
-	return nil
+	return s.ensureImage(ctx)
 }

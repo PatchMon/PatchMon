@@ -48,6 +48,8 @@ var agentBinaryNames = map[string]string{
 	"freebsd/arm":   "patchmon-agent-freebsd-arm",
 	"windows/amd64": "patchmon-agent-windows-amd64.exe",
 	"windows/arm64": "patchmon-agent-windows-arm64.exe",
+	"darwin/amd64":  "patchmon-agent-darwin-amd64",
+	"darwin/arm64":  "patchmon-agent-darwin-arm64",
 }
 
 // AgentBinaryName returns the on-disk binary name for an os/arch pair, and
@@ -88,10 +90,10 @@ type AgentBinaryInfo struct {
 }
 
 type agentBinaryCacheEntry struct {
-	info    AgentBinaryInfo
-	modTime time.Time
-	size    int64
-	readAt  time.Time
+	info      AgentBinaryInfo
+	binary    fileStamp
+	signature fileStamp
+	readAt    time.Time
 }
 
 // agentBinaryCache keys derived metadata by path. ServeAgentVersion is called by
@@ -157,7 +159,7 @@ func GetVersionFromBinaryPath(ctx context.Context, binaryPath string) string {
 }
 
 // GetAgentBinaryInfo returns the version and SHA-256 of the agent binary at the
-// given path, cached until the file changes or the TTL lapses. An undeterminable
+// given path, cached until the file or its signature changes or the TTL lapses. An undeterminable
 // version comes back empty rather than guessed: a wrong version here silently
 // disables agent auto-update for every host on that platform.
 // Callers must pass binaryPath validated with SafePathUnderBase(baseDir, binaryName).
@@ -178,10 +180,12 @@ func GetAgentBinaryInfo(ctx context.Context, binaryPath string) (AgentBinaryInfo
 		return AgentBinaryInfo{}, fmt.Errorf("not a regular file: %s", binaryPath)
 	}
 
+	binary, signature := fileStamp{stat.ModTime(), stat.Size()}, signatureStamp(binaryPath)
+
 	if cached, ok := agentBinaryCache.Load(binaryPath); ok {
 		if entry, ok := cached.(agentBinaryCacheEntry); ok &&
-			entry.modTime.Equal(stat.ModTime()) &&
-			entry.size == stat.Size() &&
+			entry.binary.equal(binary) &&
+			entry.signature.equal(signature) &&
 			time.Since(entry.readAt) < agentBinaryCacheTTL {
 			return entry.info, nil
 		}
@@ -192,17 +196,22 @@ func GetAgentBinaryInfo(ctx context.Context, binaryPath string) (AgentBinaryInfo
 		return AgentBinaryInfo{}, err
 	}
 
-	version := versionFromBuildInfo(f)
+	sum := hex.EncodeToString(hash.Sum(nil))
+
+	version := versionFromSignature(binaryPath, sum, signature)
+	if version == "" {
+		version = versionFromBuildInfo(f)
+	}
 	if version == "" {
 		version = versionFromExec(ctx, binaryPath)
 	}
 
-	info := AgentBinaryInfo{Version: version, Hash: hex.EncodeToString(hash.Sum(nil))}
+	info := AgentBinaryInfo{Version: version, Hash: sum}
 	agentBinaryCache.Store(binaryPath, agentBinaryCacheEntry{
-		info:    info,
-		modTime: stat.ModTime(),
-		size:    stat.Size(),
-		readAt:  time.Now(),
+		info:      info,
+		binary:    binary,
+		signature: signature,
+		readAt:    time.Now(),
 	})
 
 	return info, nil
@@ -246,6 +255,8 @@ func versionFromExec(ctx context.Context, binaryPath string) string {
 	switch {
 	case strings.Contains(name, "freebsd"):
 		binaryOS = "freebsd"
+	case strings.Contains(name, "darwin"):
+		binaryOS = "darwin"
 	case strings.Contains(name, "windows"), strings.HasSuffix(name, ".exe"):
 		binaryOS = "windows"
 	}

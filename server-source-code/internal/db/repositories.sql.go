@@ -51,6 +51,7 @@ WHERE ($1::text IS NULL OR EXISTS (SELECT 1 FROM host_repositories hr WHERE hr.r
 AND ($2::text IS NULL OR r.name ILIKE '%' || $2 || '%' OR r.url ILIKE '%' || $2 || '%' OR r.distribution ILIKE '%' || $2 || '%' OR COALESCE(r.description, '') ILIKE '%' || $2 || '%')
 AND ($3::text IS NULL OR ($3 = 'active' AND r.is_active = true) OR ($3 = 'inactive' AND r.is_active = false))
 AND ($4::text IS NULL OR ($4 = 'secure' AND r.is_secure = true) OR ($4 = 'insecure' AND r.is_secure = false))
+AND ($5::boolean IS NOT TRUE OR NOT EXISTS (SELECT 1 FROM host_repositories hr2 WHERE hr2.repository_id = r.id))
 `
 
 type CountRepositoriesForListParams struct {
@@ -58,6 +59,7 @@ type CountRepositoriesForListParams struct {
 	Search *string `json:"search"`
 	Status *string `json:"status"`
 	Type   *string `json:"type"`
+	Stale  *bool   `json:"stale"`
 }
 
 func (q *Queries) CountRepositoriesForList(ctx context.Context, arg CountRepositoriesForListParams) (int32, error) {
@@ -66,6 +68,7 @@ func (q *Queries) CountRepositoriesForList(ctx context.Context, arg CountReposit
 		arg.Search,
 		arg.Status,
 		arg.Type,
+		arg.Stale,
 	)
 	var column_1 int32
 	err := row.Scan(&column_1)
@@ -78,6 +81,18 @@ SELECT COUNT(*)::int FROM repositories WHERE is_secure = true
 
 func (q *Queries) CountSecureRepositories(ctx context.Context) (int32, error) {
 	row := q.db.QueryRow(ctx, countSecureRepositories)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const countStaleRepositories = `-- name: CountStaleRepositories :one
+SELECT COUNT(*)::int FROM repositories r
+WHERE NOT EXISTS (SELECT 1 FROM host_repositories hr WHERE hr.repository_id = r.id)
+`
+
+func (q *Queries) CountStaleRepositories(ctx context.Context) (int32, error) {
+	row := q.db.QueryRow(ctx, countStaleRepositories)
 	var column_1 int32
 	err := row.Scan(&column_1)
 	return column_1, err
@@ -533,6 +548,7 @@ WITH filtered_repositories AS (
     AND ($6::text IS NULL OR r.name ILIKE '%' || $6 || '%' OR r.url ILIKE '%' || $6 || '%' OR r.distribution ILIKE '%' || $6 || '%' OR COALESCE(r.description, '') ILIKE '%' || $6 || '%')
     AND ($7::text IS NULL OR ($7 = 'active' AND r.is_active = true) OR ($7 = 'inactive' AND r.is_active = false))
     AND ($8::text IS NULL OR ($8 = 'secure' AND r.is_secure = true) OR ($8 = 'insecure' AND r.is_secure = false))
+    AND ($9::boolean IS NOT TRUE OR NOT EXISTS (SELECT 1 FROM host_repositories hr2 WHERE hr2.repository_id = r.id))
 ),
 repo_counts AS (
     SELECT hr.repository_id, COUNT(*)::int AS host_count
@@ -576,6 +592,7 @@ type ListRepositoriesParams struct {
 	Search    *string `json:"search"`
 	Status    *string `json:"status"`
 	Type      *string `json:"type"`
+	Stale     *bool   `json:"stale"`
 }
 
 type ListRepositoriesRow struct {
@@ -603,6 +620,7 @@ func (q *Queries) ListRepositories(ctx context.Context, arg ListRepositoriesPara
 		arg.Search,
 		arg.Status,
 		arg.Type,
+		arg.Stale,
 	)
 	if err != nil {
 		return nil, err

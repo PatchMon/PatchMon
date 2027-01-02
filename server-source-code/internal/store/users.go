@@ -2,9 +2,11 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
@@ -12,11 +14,28 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/safeconv"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
+
+var userIdentityConstraints = map[string]bool{
+	"users_username_key":       true,
+	"users_email_key":          true,
+	"users_username_lower_key": true,
+	"users_email_lower_key":    true,
+	"user_identifiers_pkey":    true,
+}
+
+// IsUserIdentityConflict reports whether err is a unique violation on a username or email constraint.
+func IsUserIdentityConflict(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505" && userIdentityConstraints[pgErr.ConstraintName]
+}
 
 // UsersStore provides user access.
 type UsersStore struct {
-	db database.DBProvider
+	db            database.DBProvider
+	signInPolicy  SignInPolicyFunc
+	firstUserRule FirstUserRule
 }
 
 // NewUsersStore creates a new users store.
@@ -124,14 +143,58 @@ func (s *UsersStore) GetByOidcSubOrEmail(ctx context.Context, oidcSub, email str
 	return &out, nil
 }
 
-// CreateOidcUser creates a new user from OIDC claims.
+// CreateOidcUser creates a new user from OIDC claims. Without EmailSetBy the email counts as the user's own word.
 func (s *UsersStore) CreateOidcUser(ctx context.Context, u *models.User, oidcSub, oidcProvider string, avatarURL *string) error {
+	if u.Role == models.RoleMSPClient {
+		return ErrReservedRole
+	}
 	return s.db.DB(ctx).Queries.CreateOidcUser(ctx, oidcUserParams(u, oidcSub, oidcProvider, avatarURL))
+}
+
+// CreateSelfMadeOidcUser is CreateOidcUser for someone whom no SSO group gives a role.
+func (s *UsersStore) CreateSelfMadeOidcUser(ctx context.Context, u *models.User, oidcSub, oidcProvider string, avatarURL *string) error {
+	if err := s.selfMadeRole(ctx, &u.Role); err != nil {
+		return err
+	}
+	return s.db.DB(ctx).Queries.CreateOidcUser(ctx, oidcUserParams(u, oidcSub, oidcProvider, avatarURL))
+}
+
+// selfMadeRole takes the default role from an account nobody assigned once the database has had a client, so that it is never staff.
+func (s *UsersStore) selfMadeRole(ctx context.Context, role *string) error {
+	if *role == models.RoleMSPClient {
+		return ErrReservedRole
+	}
+	had, err := s.HadClients(ctx)
+	if err != nil {
+		return err
+	}
+	if had {
+		*role = models.RoleMSPClient
+	}
+	return nil
+}
+
+// HadClients reports whether the database has or ever had a client of client logins.
+func (s *UsersStore) HadClients(ctx context.Context) (bool, error) {
+	hook := clientscope.Installed()
+	if hook == nil {
+		return false, nil
+	}
+	return hook.HasClients(ctx, s.db.DB(ctx).RawQueryRow)
+}
+
+// HasWorkspaces reports whether this server has or ever had a workspace, deleted ones included.
+func (s *UsersStore) HasWorkspaces(ctx context.Context) (bool, error) {
+	return s.db.DB(ctx).Queries.HasWorkspaces(ctx)
 }
 
 func oidcUserParams(u *models.User, oidcSub, oidcProvider string, avatarURL *string) db.CreateOidcUserParams {
 	if u.ID == "" {
 		u.ID = uuid.New().String()
+	}
+	if u.EmailSetBy == nil {
+		self := EmailSetBySelf
+		u.EmailSetBy = &self
 	}
 	now := time.Now()
 	u.CreatedAt = now
@@ -148,43 +211,42 @@ func oidcUserParams(u *models.User, oidcSub, oidcProvider string, avatarURL *str
 		OidcSub:      &oidcSub,
 		OidcProvider: &oidcProvider,
 		AvatarUrl:    avatarURL,
+		EmailSetBy:   u.EmailSetBy,
 	}
 }
 
-// UpdateOidcLink links OIDC to an existing user.
-func (s *UsersStore) UpdateOidcLink(ctx context.Context, userID, oidcSub, oidcProvider string, avatarURL *string) error {
-	d := s.db.DB(ctx)
-	return d.Queries.UpdateUserOidcLink(ctx, db.UpdateUserOidcLinkParams{
+// LinkOidcByEmail links an OIDC subject only to a user with no other binding, password or 2FA, checked in the same statement.
+func (s *UsersStore) LinkOidcByEmail(ctx context.Context, userID, oidcSub, oidcProvider string, avatarURL *string) (bool, error) {
+	n, err := s.db.DB(ctx).Queries.LinkUserOidcByEmail(ctx, db.LinkUserOidcByEmailParams{
 		ID:           userID,
 		OidcSub:      &oidcSub,
 		OidcProvider: &oidcProvider,
 		AvatarUrl:    avatarURL,
 	})
+	return n == 1, err
+}
+
+// LinkOidcByRelinkAllowance links an OIDC subject using an unexpired relink allowance for the account's current email, and reports whether it did.
+func (s *UsersStore) LinkOidcByRelinkAllowance(ctx context.Context, userID, oidcSub, oidcProvider, claimEmail string, avatarURL *string) (bool, error) {
+	n, err := s.db.DB(ctx).Queries.LinkUserOidcByRelinkAllowance(ctx, db.LinkUserOidcByRelinkAllowanceParams{
+		ID:           userID,
+		ClaimEmail:   claimEmail,
+		OidcSub:      &oidcSub,
+		OidcProvider: &oidcProvider,
+		AvatarUrl:    avatarURL,
+	})
+	return n == 1, err
+}
+
+// ClearOidcRelinkAllowance removes any unused relink allowance from a user.
+func (s *UsersStore) ClearOidcRelinkAllowance(ctx context.Context, userID string) error {
+	return s.db.DB(ctx).Queries.ClearUserOidcRelinkAllowance(ctx, userID)
 }
 
 // UpdateOidcProvider records the issuer a user's OIDC subject belongs to.
 func (s *UsersStore) UpdateOidcProvider(ctx context.Context, userID, oidcProvider string) error {
 	d := s.db.DB(ctx)
 	return d.Queries.UpdateUserOidcProvider(ctx, db.UpdateUserOidcProviderParams{ID: userID, OidcProvider: &oidcProvider})
-}
-
-// ClearOidcLink removes a user's OIDC subject binding.
-func (s *UsersStore) ClearOidcLink(ctx context.Context, userID string) error {
-	d := s.db.DB(ctx)
-	return d.Queries.ClearUserOidcLink(ctx, userID)
-}
-
-// UpdateOidcProfile updates user profile from OIDC (last_login, avatar, name, role).
-func (s *UsersStore) UpdateOidcProfile(ctx context.Context, userID string, lastLogin time.Time, avatarURL, firstName, lastName *string, role string) error {
-	d := s.db.DB(ctx)
-	return d.Queries.UpdateUserOidcProfile(ctx, db.UpdateUserOidcProfileParams{
-		ID:        userID,
-		LastLogin: pgtime.From(lastLogin),
-		AvatarUrl: avatarURL,
-		FirstName: firstName,
-		LastName:  lastName,
-		Role:      role,
-	})
 }
 
 // List returns all users (for admin).
@@ -221,12 +283,19 @@ func (s *UsersStore) CountAdmins(ctx context.Context) (int, error) {
 	return int(n), nil
 }
 
-// Create creates a new user.
+// Create creates a user who signed up with an email of their own.
 func (s *UsersStore) Create(ctx context.Context, u *models.User) error {
-	return s.db.DB(ctx).Queries.CreateUser(ctx, userParams(u))
+	if err := s.mayAddUser(ctx); err != nil {
+		return err
+	}
+	if err := s.selfMadeRole(ctx, &u.Role); err != nil {
+		return err
+	}
+	return s.db.DB(ctx).Queries.CreateUser(ctx, userParams(u, EmailSetBySelf))
 }
 
-func userParams(u *models.User) db.CreateUserParams {
+func userParams(u *models.User, emailSetBy string) db.CreateUserParams {
+	u.EmailSetBy = &emailSetBy
 	if u.ID == "" {
 		u.ID = uuid.New().String()
 	}
@@ -247,34 +316,8 @@ func userParams(u *models.User) db.CreateUserParams {
 		LastName:        u.LastName,
 		ThemePreference: u.ThemePreference,
 		ColorTheme:      u.ColorTheme,
+		EmailSetBy:      u.EmailSetBy,
 	}
-}
-
-// Update updates a user.
-func (s *UsersStore) Update(ctx context.Context, u *models.User) error {
-	return s.db.DB(ctx).Queries.UpdateUser(ctx, updateUserParams(u))
-}
-
-func updateUserParams(u *models.User) db.UpdateUserParams {
-	u.UpdatedAt = time.Now()
-	return db.UpdateUserParams{
-		Username:        u.Username,
-		Email:           u.Email,
-		Role:            u.Role,
-		IsActive:        u.IsActive,
-		UpdatedAt:       pgtime.From(u.UpdatedAt),
-		FirstName:       u.FirstName,
-		LastName:        u.LastName,
-		ThemePreference: u.ThemePreference,
-		ColorTheme:      u.ColorTheme,
-		ID:              u.ID,
-	}
-}
-
-// UpdatePassword updates a user's password hash.
-func (s *UsersStore) UpdatePassword(ctx context.Context, userID, hash string) error {
-	d := s.db.DB(ctx)
-	return d.Queries.UpdatePassword(ctx, db.UpdatePasswordParams{PasswordHash: &hash, ID: userID})
 }
 
 // UpgradePasswordHash replaces oldHash only if it is still the stored hash, so a
@@ -295,12 +338,6 @@ func (s *UsersStore) UpdateLastLogin(ctx context.Context, userID string, at time
 		LastLogin: pgtime.From(at),
 		ID:        userID,
 	})
-}
-
-// Delete deletes a user.
-func (s *UsersStore) Delete(ctx context.Context, id string) error {
-	d := s.db.DB(ctx)
-	return d.Queries.DeleteUser(ctx, id)
 }
 
 // UpdatePreferences updates user preferences (theme_preference, color_theme, ui_preferences).
@@ -324,7 +361,8 @@ func (s *UsersStore) ListForAssignment(ctx context.Context) ([]models.User, erro
 	}
 	out := make([]models.User, len(rows))
 	for i := range rows {
-		out[i] = dbUserToModel(rows[i])
+		u := rows[i]
+		out[i] = models.User{ID: u.ID, Username: u.Username, Email: u.Email, FirstName: u.FirstName, LastName: u.LastName, IsActive: u.IsActive}
 	}
 	return out, nil
 }
@@ -333,31 +371,6 @@ func (s *UsersStore) ListForAssignment(ctx context.Context) ([]models.User, erro
 func (s *UsersStore) UpdateTfaSecret(ctx context.Context, userID string, secret *string) error {
 	d := s.db.DB(ctx)
 	return d.Queries.UpdateTfaSecret(ctx, db.UpdateTfaSecretParams{ID: userID, TfaSecret: secret})
-}
-
-// UpdateTfaEnabled enables TFA and sets backup codes.
-func (s *UsersStore) UpdateTfaEnabled(ctx context.Context, userID string, backupCodesJSON *string) error {
-	d := s.db.DB(ctx)
-	return d.Queries.UpdateTfaEnabled(ctx, db.UpdateTfaEnabledParams{
-		ID:             userID,
-		TfaEnabled:     true,
-		TfaBackupCodes: backupCodesJSON,
-	})
-}
-
-// UpdateTfaBackupCodes replaces backup codes (e.g. after regeneration or one-time use).
-func (s *UsersStore) UpdateTfaBackupCodes(ctx context.Context, userID string, backupCodesJSON *string) error {
-	d := s.db.DB(ctx)
-	return d.Queries.UpdateTfaBackupCodes(ctx, db.UpdateTfaBackupCodesParams{
-		ID:             userID,
-		TfaBackupCodes: backupCodesJSON,
-	})
-}
-
-// DisableTfa turns off TFA and clears secret and backup codes.
-func (s *UsersStore) DisableTfa(ctx context.Context, userID string) error {
-	d := s.db.DB(ctx)
-	return d.Queries.DisableTfa(ctx, userID)
 }
 
 // GetByDiscordID returns a user by Discord ID.
@@ -387,6 +400,12 @@ func (s *UsersStore) GetByDiscordIDOrEmail(ctx context.Context, discordID, email
 
 // CreateDiscordUser creates a new user from Discord OAuth.
 func (s *UsersStore) CreateDiscordUser(ctx context.Context, id, username, email, role string, discordID, discordUsername, discordAvatar *string, discordLinkedAt time.Time) error {
+	if err := s.mayAddUser(ctx); err != nil {
+		return err
+	}
+	if err := s.selfMadeRole(ctx, &role); err != nil {
+		return err
+	}
 	d := s.db.DB(ctx)
 	now := time.Now()
 	ts := pgtime.From(now)
@@ -408,32 +427,18 @@ func (s *UsersStore) CreateDiscordUser(ctx context.Context, id, username, email,
 	return d.Queries.CreateDiscordUser(ctx, arg)
 }
 
-// UpdateDiscordLink links Discord to an existing user.
-func (s *UsersStore) UpdateDiscordLink(ctx context.Context, userID, discordID, username string, avatar *string) error {
-	d := s.db.DB(ctx)
-	now := time.Now()
-	ts := pgtime.From(now)
-	return d.Queries.UpdateUserDiscordLink(ctx, db.UpdateUserDiscordLinkParams{
-		ID:              userID,
-		DiscordID:       &discordID,
-		DiscordUsername: &username,
-		DiscordAvatar:   avatar,
-		DiscordLinkedAt: ts,
-	})
-}
-
 // UpdateDiscordUnlink removes Discord from a user.
 func (s *UsersStore) UpdateDiscordUnlink(ctx context.Context, userID string) error {
 	d := s.db.DB(ctx)
 	return d.Queries.UpdateUserDiscordUnlink(ctx, userID)
 }
 
-// UpdateDiscordProfile updates last_login and Discord profile fields for a user.
-func (s *UsersStore) UpdateDiscordProfile(ctx context.Context, userID string, lastLogin time.Time, username string, avatar *string) error {
+// UpdateDiscordProfile updates the Discord profile fields for a user who still has that Discord account linked.
+func (s *UsersStore) UpdateDiscordProfile(ctx context.Context, userID, discordID, username string, avatar *string) error {
 	d := s.db.DB(ctx)
 	return d.Queries.UpdateUserDiscordProfile(ctx, db.UpdateUserDiscordProfileParams{
 		ID:              userID,
-		LastLogin:       pgtime.From(lastLogin),
+		DiscordID:       &discordID,
 		DiscordUsername: &username,
 		DiscordAvatar:   avatar,
 	})
@@ -447,7 +452,7 @@ func (s *UsersStore) SetNewsletterSubscribed(ctx context.Context, userID string)
 // AdminResetTfa clears TFA, flags local accounts for re-enrolment, revokes sessions and trusted
 // devices, optionally sets a temporary password, and writes the audit row in one transaction.
 // reset is false, changing nothing, when TFA was off.
-func (s *UsersStore) AdminResetTfa(ctx context.Context, userID string, tempPasswordHash *string, audit AuditEntry) (reset, enrolmentRequired bool, err error) {
+func (s *UsersStore) AdminResetTfa(ctx context.Context, userID string, by *AdminAct, tempPasswordHash *string, audit AuditEntry) (reset, enrolmentRequired bool, err error) {
 	d := s.db.DB(ctx)
 	tx, err := d.Begin(ctx)
 	if err != nil {
@@ -456,6 +461,22 @@ func (s *UsersStore) AdminResetTfa(ctx context.Context, userID string, tempPassw
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	q := d.Queries.WithTx(tx)
+	if by != nil {
+		if err := q.LockAdminSet(ctx); err != nil {
+			return false, false, err
+		}
+	}
+	if err := q.LockCalendarFeedsForUser(ctx, userID); err != nil {
+		return false, false, err
+	}
+	if by != nil {
+		if err := by.lock(ctx, q, userID); err != nil {
+			return false, false, err
+		}
+	}
+	if err := q.LockUserForRevocation(ctx, userID); err != nil {
+		return false, false, err
+	}
 	enrolmentRequired, err = q.ResetUserTfa(ctx, userID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, false, nil
@@ -472,6 +493,15 @@ func (s *UsersStore) AdminResetTfa(ctx context.Context, userID string, tempPassw
 		return false, false, err
 	}
 	if err := q.RevokeAllSessionsForUser(ctx, userID); err != nil {
+		return false, false, err
+	}
+	if err := q.DeleteAccountLinkUser(ctx, userID); err != nil {
+		return false, false, err
+	}
+	if _, err := revokeUserMCPGrantsTx(ctx, q, MCPAuditEntry{UserID: userID, ActorID: audit.ActorUserID, Detail: "tfa_reset", IP: audit.IPAddress}); err != nil {
+		return false, false, err
+	}
+	if _, err := q.RevokeCalendarFeedsForUser(ctx, db.RevokeCalendarFeedsForUserParams{UserID: userID, ActorID: audit.ActorUserID, IpAddress: audit.IPAddress, Op: "tfa_reset"}); err != nil {
 		return false, false, err
 	}
 	if audit.Metadata == nil {
@@ -494,4 +524,103 @@ func (s *UsersStore) ConsumeTfaBackupCode(ctx context.Context, userID, oldCodes,
 	d := s.db.DB(ctx)
 	n, err := d.Queries.ConsumeTfaBackupCode(ctx, db.ConsumeTfaBackupCodeParams{ID: userID, OldCodes: oldCodes, NewCodes: &newCodes})
 	return n == 1, err
+}
+
+var (
+	// ErrProfileManagedByOidc means the user is linked to an OIDC provider, which owns their profile fields.
+	ErrProfileManagedByOidc = errors.New("profile is managed by the OIDC provider")
+	// ErrUserNotFound means no user has the given id.
+	ErrUserNotFound = errors.New("user not found")
+)
+
+// ProfileChanges holds the self-service profile columns to write; nil
+// Username or Email and unset name flags leave the stored value.
+type ProfileChanges struct {
+	Username     *string
+	Email        *string
+	SetFirstName bool
+	FirstName    *string
+	SetLastName  bool
+	LastName     *string
+}
+
+// UpdateProfile writes only the profile columns present in ch, leaving role and is_active untouched.
+func (s *UsersStore) UpdateProfile(ctx context.Context, userID string, ch ProfileChanges) error {
+	if ch.Email == nil {
+		return s.updateProfile(ctx, s.db.DB(ctx).Queries, userID, ch)
+	}
+	return s.inAdminTx(ctx, func(q *db.Queries) error {
+		b, err := q.GetUserByIDForUpdate(ctx, userID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrUserNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if err := s.updateProfile(ctx, q, userID, ch); err != nil {
+			return err
+		}
+		if b.IsActive && b.Role == "superadmin" && b.PortalSubject != nil && !PortalEmailsMatch(*ch.Email, b.Email) {
+			return superadminCanSignIn(ctx, q, s.signInPolicy, wayInChange{noPortal: userID})
+		}
+		return nil
+	})
+}
+
+func (s *UsersStore) updateProfile(ctx context.Context, q *db.Queries, userID string, ch ProfileChanges) error {
+	n, err := q.UpdateUserProfile(ctx, db.UpdateUserProfileParams{
+		Username:     ch.Username,
+		Email:        ch.Email,
+		SetFirstName: ch.SetFirstName,
+		FirstName:    ch.FirstName,
+		SetLastName:  ch.SetLastName,
+		LastName:     ch.LastName,
+		ID:           userID,
+	})
+	if err != nil {
+		if isUniqueViolation(err) {
+			return ErrUsernameOrEmailTaken
+		}
+		return err
+	}
+	if n == 0 {
+		_, err := q.GetUserByID(ctx, userID)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			return ErrUserNotFound
+		case err != nil:
+			return err
+		}
+		return ErrProfileManagedByOidc
+	}
+	return nil
+}
+
+// CreatedToken is an active, unexpired API or enrolment token that a user created.
+type CreatedToken struct {
+	ID              string     `json:"id"`
+	Name            string     `json:"name"`
+	IntegrationType string     `json:"integration_type"`
+	ExpiresAt       *time.Time `json:"expires_at"`
+}
+
+// ActiveTokensCreatedBy lists the active, unexpired tokens userID created.
+func (s *UsersStore) ActiveTokensCreatedBy(ctx context.Context, userID string) ([]CreatedToken, error) {
+	rows, err := s.db.DB(ctx).Queries.ListActiveTokensCreatedByUser(ctx, &userID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]CreatedToken, 0, len(rows))
+	for _, r := range rows {
+		t := CreatedToken{ID: r.ID, Name: r.TokenName}
+		var meta struct {
+			IntegrationType string `json:"integration_type"`
+		}
+		if len(r.Metadata) > 0 && json.Unmarshal(r.Metadata, &meta) == nil {
+			t.IntegrationType = meta.IntegrationType
+		}
+		t.ExpiresAt = listedExpiry(r.ExpiresAt)
+		out = append(out, t)
+	}
+	return out, nil
 }

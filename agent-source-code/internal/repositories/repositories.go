@@ -1,6 +1,7 @@
 package repositories
 
 import (
+	"patchmon-agent/ee/macpackages"
 	"patchmon-agent/internal/pkgmgr"
 	"patchmon-agent/internal/textsan"
 	"patchmon-agent/pkg/models"
@@ -18,6 +19,7 @@ type Manager struct {
 	freebsdManager *FreeBSDManager
 	zypperManager  *ZypperManager
 	winManager     *WindowsManager
+	brewManager    *macpackages.HomebrewManager
 }
 
 // New creates a new repository manager
@@ -31,6 +33,7 @@ func New(logger *logrus.Logger) *Manager {
 		freebsdManager: NewFreeBSDManager(logger),
 		zypperManager:  NewZypperManager(logger),
 		winManager:     NewWindowsManager(logger),
+		brewManager:    macpackages.NewHomebrewManager(logger),
 	}
 }
 
@@ -59,6 +62,8 @@ func (m *Manager) GetRepositories() ([]models.Repository, error) {
 		repos, err = m.freebsdManager.GetRepositories()
 	case "zypper":
 		repos, err = m.zypperManager.GetRepositories()
+	case "macos":
+		repos, err = m.brewManager.GetRepositories()
 	default:
 		m.logger.WithField("package_manager", packageManager).Warn("Unsupported package manager")
 		return []models.Repository{}, nil

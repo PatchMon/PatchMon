@@ -8,18 +8,29 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime/debug"
 	"strings"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agents"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/alerts"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/authfail"
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/jsonlimit"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/logref"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
-	"github.com/jackc/pgx/v5"
+	"github.com/hibiken/asynq"
 )
 
 // InstallHandler handles agent install, bootstrap, ping, update, and agent download endpoints.
@@ -30,6 +41,187 @@ type InstallHandler struct {
 	reports    *store.ReportStore
 	scriptBase []byte // base script (embedded or from AGENTS_DIR)
 	log        *slog.Logger
+	lic        *license.Service
+	reboots    *HostRebootsHandler
+	postPatch  postPatchReportResolver
+	audit      *store.AuditLogsStore
+	schedQueue PolicySchedulerQueue
+	vulnFlips  *VulnScanFlips
+	onCheckin  func(ctx context.Context, hostID, apiID string)
+	notify     *notifications.Emitter
+	db         database.DBProvider
+	hvLinks    *store.HypervisorsStore
+	hvMatcher  *HypervisorMatcher
+	scans      *ScanIntervals
+}
+
+// WithScanIntervals has the compliance scan interval sent again after a reinstall, which writes a new config.
+func (h *InstallHandler) WithScanIntervals(s *ScanIntervals) *InstallHandler {
+	h.scans = s
+	return h
+}
+
+// WithNotifier lets a refused report raise a host_report_rejected event.
+func (h *InstallHandler) WithNotifier(emit *notifications.Emitter, db database.DBProvider) *InstallHandler {
+	h.notify = emit
+	h.db = db
+	return h
+}
+
+// WithCheckinHook runs after each authenticated ping and each report; it must not block.
+func (h *InstallHandler) WithCheckinHook(fn func(ctx context.Context, hostID, apiID string)) *InstallHandler {
+	h.onCheckin = fn
+	return h
+}
+
+// WithVulnScanFlips starts a CVE scan when a host's policy.yaml stops forbidding it.
+func (h *InstallHandler) WithVulnScanFlips(f *VulnScanFlips) *InstallHandler {
+	h.vulnFlips = f
+	return h
+}
+
+// permissionsChanged queues the pending config a changed policy.yaml calls for (off for a new lock), and
+// asks the agent to scan when CVE scanning is no longer forbidden.
+func (h *InstallHandler) permissionsChanged(r *http.Request, hostID, apiID string, before, after []byte) {
+	if after == nil || !policy.LocksDiffer(before, after) {
+		return
+	}
+	turnedOn, err := policy.SyncPermissionChange(r.Context(), hostctx.DBFromContext(r.Context()), hostID, before)
+	if err != nil {
+		slog.Warn("could not queue the integration changes a policy.yaml change calls for", "host_id", hostID, "error", err)
+		return
+	}
+	if turnedOn && apiID != "" {
+		h.vulnFlips.Reconnected(r.Context(), apiID)
+	}
+}
+
+// PolicySchedulerQueue queues the policy scheduler's per-host check; *asynq.Client satisfies it.
+type PolicySchedulerQueue interface {
+	Enqueue(task *asynq.Task, opts ...asynq.Option) (*asynq.TaskInfo, error)
+}
+
+// WithPolicyScheduler checks a host's on-available trigger after each report it ingests.
+func (h *InstallHandler) WithPolicyScheduler(q PolicySchedulerQueue) *InstallHandler {
+	h.schedQueue = q
+	return h
+}
+
+// restateVulnerabilities queues the fix states of a scanned host's CVEs to follow its new package report.
+func (h *InstallHandler) restateVulnerabilities(r *http.Request, hostID string) {
+	if h.schedQueue == nil || h.db == nil || !queue.HasModuleTask(queue.TypeVulnRestate) {
+		return
+	}
+	scanned, err := h.db.DB(r.Context()).Queries.IsVulnHostScanned(r.Context(), hostID)
+	if err == nil && !scanned {
+		return
+	}
+	t, err := queue.NewVulnRestateTask(hostFromRequest(r), hostID)
+	if err == nil {
+		_, err = h.schedQueue.Enqueue(t)
+	}
+	if err != nil && !errors.Is(err, asynq.ErrDuplicateTask) {
+		slog.Warn("could not queue the CVE states after a package report", "host_id", hostID, "error", err)
+	}
+}
+
+const maxReportCollection = time.Hour
+
+func reportAge(receivedAt time.Time, payload *store.ReportPayload) time.Duration {
+	return time.Since(receivedAt) + reportCollectionTime(payload)
+}
+
+func reportCollectionTime(payload *store.ReportPayload) time.Duration {
+	secs := payload.ExecutionTime
+	switch {
+	case math.IsNaN(secs) || secs < 0 || secs > maxReportCollection.Seconds():
+		return maxReportCollection
+	case secs > 0:
+		return time.Duration(secs * float64(time.Second))
+	case payload.AgentExecutionMs == nil:
+		return 0
+	}
+	ms := *payload.AgentExecutionMs
+	if ms < 0 || int64(ms) > maxReportCollection.Milliseconds() {
+		return maxReportCollection
+	}
+	return time.Duration(ms) * time.Millisecond
+}
+
+type postPatchReportResolver interface {
+	ResolvePostPatchReport(ctx context.Context, contextHost string, host *models.Host, needsReboot bool, reportAge time.Duration)
+	KeepAwaitingPostPatchReport(ctx context.Context, host *models.Host)
+}
+
+// WithPostPatch lets a host's first report after a patch run supply that run's missing restart verdict.
+func (h *InstallHandler) WithPostPatch(p postPatchReportResolver) *InstallHandler {
+	h.postPatch = p
+	return h
+}
+
+// WithAudit records hosts withdrawing policy.yaml permissions in the audit log.
+func (h *InstallHandler) WithAudit(a *store.AuditLogsStore) *InstallHandler {
+	h.audit = a
+	return h
+}
+
+// WithReboots completes pending reboots when a check-in reports a new boot time.
+func (h *InstallHandler) WithReboots(r *HostRebootsHandler) *InstallHandler {
+	h.reboots = r
+	return h
+}
+
+func reportedPlatform(h *models.Host) string {
+	if store.IsMacOSHost(h.PackageManager, h.OSType) {
+		return "darwin"
+	}
+	return util.InferHostOS(nil, h.OSType)
+}
+
+// WithLicense enables seat tracking and licence limits on agent reports.
+func (h *InstallHandler) WithLicense(lic *license.Service) *InstallHandler {
+	h.lic = lic
+	return h
+}
+
+func (h *InstallHandler) admitReport(ctx context.Context, host *models.Host, payload *store.ReportPayload) error {
+	if h.lic == nil {
+		return nil
+	}
+	after := *host
+	if payload.OSType != "" {
+		after.OSType = payload.OSType
+	}
+	if payload.PackageManager != "" {
+		pm := payload.PackageManager
+		after.PackageManager = &pm
+	}
+	if payload.MachineID != "" {
+		mid := payload.MachineID
+		after.MachineID = &mid
+	}
+	if err := h.lic.AdmitHostChange(ctx, host, &after); err != nil {
+		if _, refused := license.AsRefusal(err); refused {
+			h.noteLicenseRefused(ctx, host, reportedPlatform(&after))
+		}
+		return err
+	}
+	if host.LicenseRefusedPlatform != nil {
+		if err := h.hosts.SetLicenseRefused(ctx, host.ID, ""); err != nil {
+			slog.Warn("update: could not clear licence refusal", "host_id", host.ID, "error", err)
+		}
+	}
+	h.lic.TouchSeat(ctx, &after)
+	return nil
+}
+
+func (h *InstallHandler) noteLicenseRefused(ctx context.Context, host *models.Host, platform string) {
+	if host.ReadOnlyAt != nil || (host.LicenseRefusedPlatform != nil && *host.LicenseRefusedPlatform == platform) {
+		return
+	}
+	if err := h.hosts.SetLicenseRefused(ctx, host.ID, platform); err != nil {
+		slog.Warn("could not mark host refused by licence", "host_id", host.ID, "error", err)
+	}
 }
 
 // NewInstallHandler creates a new install handler.
@@ -94,31 +286,48 @@ func normalizeLineEndings(b []byte) []byte {
 	return []byte(s)
 }
 
-// inferHostOS resolves the OS to serve for a host when the request does not
-// specify one, using what the host has already reported about itself.
 func inferHostOS(expectedPlatform *string, osType string) string {
-	if expectedPlatform != nil {
-		ep := strings.ToLower(*expectedPlatform)
-		if ep == "windows" {
-			return "windows"
-		}
-		if strings.Contains(ep, "freebsd") || strings.Contains(ep, "pfsense") {
-			return "freebsd"
-		}
-		return "linux"
-	}
-	if osType != "" {
-		reported := strings.ToLower(osType)
-		if strings.Contains(reported, "windows") {
-			return "windows"
-		}
-		if strings.Contains(reported, "freebsd") || strings.Contains(reported, "pfsense") {
-			return "freebsd"
-		}
-		return "linux"
-	}
-	return "linux"
+	return util.InferHostOS(expectedPlatform, osType)
 }
+
+const unixInstallHeader = `#!/bin/sh
+export PATCHMON_URL="%s"
+export PATCHMON_OS="%s"
+export BOOTSTRAP_TOKEN="%s"
+export CURL_FLAGS="%s"
+export SKIP_SSL_VERIFY="%s"
+export FORCE_INSTALL="%s"
+export PATCHMON_HOST_ID="%s"
+%s
+# Fetch actual credentials using bootstrap token (one-time use, expires in 5 minutes)
+fetch_credentials() {
+    CREDS=$(printf '{"token": "%%s"}' "${BOOTSTRAP_TOKEN}" | curl ${CURL_FLAGS} -X POST "${PATCHMON_URL}/api/v1/hosts/bootstrap/exchange" \
+        -H "Content-Type: application/json" \
+        -d @- 2>/dev/null)
+
+    if [ -z "$CREDS" ] || echo "$CREDS" | grep -q '"error"'; then
+        CORS_CODE=$(echo "$CREDS" | grep -oE '"code":"(cors|host)_mismatch"' | cut -d'"' -f4)
+        if [ -n "$CORS_CODE" ]; then
+            echo "ERROR: The PatchMon server rejected the URL this host used (${CORS_CODE}). The hostname in Settings > Server URL must be listed in CORS_ORIGIN."
+            echo "Server response: $CREDS"
+        else
+            echo "ERROR: Failed to fetch credentials. Bootstrap token may have expired."
+            [ -n "$CREDS" ] && echo "Server response: $CREDS"
+            echo "Please request a new installation script."
+        fi
+        exit 1
+    fi
+
+    export API_ID=$(echo "$CREDS" | grep -o '"apiId":"[^"]*"' | cut -d'"' -f4)
+    export API_KEY=$(echo "$CREDS" | grep -o '"apiKey":"[^"]*"' | cut -d'"' -f4)
+
+    if [ -z "$API_ID" ] || [ -z "$API_KEY" ]; then
+        echo "ERROR: Invalid credentials received from server."
+        exit 1
+    fi
+}
+fetch_credentials
+`
 
 // ServeInstall handles GET /api/v1/hosts/install.
 // Requires X-API-ID and X-API-KEY headers. Serves the install script with env vars and bootstrap token injected.
@@ -136,15 +345,8 @@ func (h *InstallHandler) ServeInstall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	host, err := h.hosts.GetByApiID(r.Context(), apiID)
-	if err != nil || host == nil {
-		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid API credentials"})
-		return
-	}
-
-	ok, err := util.VerifyAPIKey(apiKey, host.ApiKey)
-	if err != nil || !ok {
-		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid API credentials"})
+	host := AuthenticateAgentKey(r.Context(), w, h.hosts, apiID, apiKey)
+	if host == nil {
 		return
 	}
 
@@ -153,19 +355,22 @@ func (h *InstallHandler) ServeInstall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	h.scans.Reinstalled(r.Context(), host.ID)
+
 	settings, _ := h.settings.GetFirst(r.Context())
-	serverURL := "http://localhost:3001"
+	storedURL := ""
 	curlFlags := "-s"
 	skipSSLVerify := "false"
 	if settings != nil {
-		if settings.ServerURL != "" {
-			serverURL = settings.ServerURL
-		}
+		storedURL = settings.ServerURL
 		if settings.IgnoreSSLSelfSigned {
 			curlFlags = "-sk"
 			skipSSLVerify = "true"
 		}
 	}
+	serverURL := EffectiveServerURL(r, storedURL)
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Vary", "X-Forwarded-Host, X-Forwarded-Proto")
 
 	forceInstall := r.URL.Query().Get("force") == "true" || r.URL.Query().Get("force") == "1"
 	architecture := r.URL.Query().Get("arch")
@@ -175,8 +380,12 @@ func (h *InstallHandler) ServeInstall(w http.ResponseWriter, r *http.Request) {
 		architecture = ""
 	}
 	osParam := r.URL.Query().Get("os")
-	if osParam != "linux" && osParam != "freebsd" && osParam != "windows" {
+	if osParam != "linux" && osParam != "freebsd" && osParam != "windows" && osParam != "darwin" {
 		osParam = inferHostOS(host.ExpectedPlatform, host.OSType)
+	}
+	if osParam == "darwin" && !macOSAgentsEnabled(r.Context()) {
+		writeMacOSAgentsDisabled(r.Context(), w)
+		return
 	}
 	hostIDValue := ""
 	if util.ValidHostID(host.ID) {
@@ -185,14 +394,19 @@ func (h *InstallHandler) ServeInstall(w http.ResponseWriter, r *http.Request) {
 
 	// Windows: serve PowerShell script with env vars
 	if osParam == "windows" {
-		if h.bootstrap == nil {
-			JSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Bootstrap service unavailable"})
-			return
-		}
-		token, err := h.bootstrap.GenerateToken(r.Context(), host.ApiID, apiKey)
-		if err != nil {
-			JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to generate bootstrap token"})
-			return
+		// PowerShell writes the text of this script to a log that every user of the machine can read, so a caller that
+		// hands the script its credentials in the environment gets no token in it.
+		token := ""
+		if r.Header.Get("X-PatchMon-Credentials") != "env" {
+			if h.bootstrap == nil {
+				JSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Bootstrap service unavailable"})
+				return
+			}
+			var err error
+			if token, err = h.bootstrap.GenerateToken(r.Context(), host.ApiID, apiKey); err != nil {
+				JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to generate bootstrap token"})
+				return
+			}
 		}
 		script := loadWindowsInstallScript()
 		if len(script) == 0 {
@@ -225,49 +439,23 @@ func (h *InstallHandler) ServeInstall(w http.ResponseWriter, r *http.Request) {
 	if architecture != "" {
 		archExport = fmt.Sprintf("export ARCHITECTURE=\"%s\"\n", architecture)
 	}
+	if osParam == "darwin" {
+		enrollToken, err := h.bootstrap.GenerateToken(r.Context(), host.ApiID, apiKey)
+		if err != nil {
+			JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to generate bootstrap token"})
+			return
+		}
+		archExport += fmt.Sprintf("export ENROLL_TOKEN=\"%s\"\n", enrollToken)
+		if macToolsRequested(r) {
+			archExport += "export PATCHMON_MAC_TOOLS=\"1\"\n"
+		}
+	}
 	forceStr := "false"
 	if forceInstall {
 		forceStr = "true"
 	}
 
-	envBlock := fmt.Sprintf(`#!/bin/sh
-export PATCHMON_URL="%s"
-export PATCHMON_OS="%s"
-export BOOTSTRAP_TOKEN="%s"
-export CURL_FLAGS="%s"
-export SKIP_SSL_VERIFY="%s"
-export FORCE_INSTALL="%s"
-export PATCHMON_HOST_ID="%s"
-%s
-# Fetch actual credentials using bootstrap token (one-time use, expires in 5 minutes)
-fetch_credentials() {
-    CREDS=$(curl ${CURL_FLAGS} -X POST "${PATCHMON_URL}/api/v1/hosts/bootstrap/exchange" \
-        -H "Content-Type: application/json" \
-        -d "{\"token\": \"${BOOTSTRAP_TOKEN}\"}" 2>/dev/null)
-
-    if [ -z "$CREDS" ] || echo "$CREDS" | grep -q '"error"'; then
-        CORS_CODE=$(echo "$CREDS" | grep -oE '"code":"(cors|host)_mismatch"' | cut -d'"' -f4)
-        if [ -n "$CORS_CODE" ]; then
-            echo "ERROR: The PatchMon server rejected the URL this host used (${CORS_CODE}). The hostname in Settings > Server URL must be listed in CORS_ORIGIN."
-            echo "Server response: $CREDS"
-        else
-            echo "ERROR: Failed to fetch credentials. Bootstrap token may have expired."
-            [ -n "$CREDS" ] && echo "Server response: $CREDS"
-            echo "Please request a new installation script."
-        fi
-        exit 1
-    fi
-
-    export API_ID=$(echo "$CREDS" | grep -o '"apiId":"[^"]*"' | cut -d'"' -f4)
-    export API_KEY=$(echo "$CREDS" | grep -o '"apiKey":"[^"]*"' | cut -d'"' -f4)
-
-    if [ -z "$API_ID" ] || [ -z "$API_KEY" ]; then
-        echo "ERROR: Invalid credentials received from server."
-        exit 1
-    fi
-}
-fetch_credentials
-`, serverURL, osParam, token, curlFlags, skipSSLVerify, forceStr, hostIDValue, archExport)
+	envBlock := fmt.Sprintf(unixInstallHeader, serverURL, osParam, token, curlFlags, skipSSLVerify, forceStr, hostIDValue, archExport)
 
 	// Remove shebang from original script and prepend env block
 	script := h.scriptBase
@@ -382,23 +570,12 @@ func (h *InstallHandler) ServePing(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Single SELECT loads identity + hashes + integration toggles.
-	//
-	// Only a genuine "no such api_id" is a credentials problem. Mapping every
-	// error here to 401 told the entire fleet its credentials were invalid
-	// whenever the database was briefly unavailable, which sends operators
-	// hunting for a rotated API key instead of a DB outage.
 	checkin, err := h.hosts.GetCheckin(r.Context(), apiID)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid API credentials"})
-			return
-		}
-		slog.Error("ping: host check-in lookup failed", "api_id", apiID, "error", err)
-		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to look up host: database error"})
+	if authfail.Outage(err) {
+		authfail.WriteUnavailable(w, "ping: host check-in", err, logref.AgentKey, logref.Agent(apiID))
 		return
 	}
-	if checkin == nil {
+	if err != nil || checkin == nil {
 		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid API credentials"})
 		return
 	}
@@ -406,6 +583,10 @@ func (h *InstallHandler) ServePing(w http.ResponseWriter, r *http.Request) {
 	ok, err := util.VerifyAPIKey(apiKey, checkin.ApiKey)
 	if err != nil || !ok {
 		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid API credentials"})
+		return
+	}
+	if h.lic != nil && checkin.Seat.ReadOnlyAt != nil {
+		refuseAgent(r.Context(), w, apiID, apiKey, license.ReadOnlyRefusal())
 		return
 	}
 
@@ -418,7 +599,8 @@ func (h *InstallHandler) ServePing(w http.ResponseWriter, r *http.Request) {
 	var req models.PingRequest
 	hasBody := false
 	if r.ContentLength != 0 {
-		err := json.NewDecoder(r.Body).Decode(&req)
+		done, err := decodeAgentBody(r, pingShape, &req)
+		defer done()
 		switch {
 		case err == nil:
 			hasBody = true
@@ -435,6 +617,11 @@ func (h *InstallHandler) ServePing(w http.ResponseWriter, r *http.Request) {
 					pingStart)
 				return
 			}
+			if status, message := agentBodyRefusal(w, err); status != http.StatusBadRequest {
+				slog.Warn("ping: refused", "host_id", checkin.ID, "error", err)
+				h.rejectUpdate(w, r, checkin.ID, "ping", nil, status, message, pingStart)
+				return
+			}
 			JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid request body"})
 			return
 		}
@@ -443,12 +630,40 @@ func (h *InstallHandler) ServePing(w http.ResponseWriter, r *http.Request) {
 	// Volatile metrics ride on every ping body. Apply them via a dedicated
 	// COALESCE-guarded UPDATE so omitted fields don't clobber. Also bumps
 	// last_update + status so the legacy heartbeat side-effect is preserved.
+	if h.lic != nil {
+		if err := h.lic.AdmitHostChange(r.Context(), &checkin.Seat, &checkin.Seat); err != nil {
+			if ref, ok := license.AsRefusal(err); ok {
+				h.noteLicenseRefused(r.Context(), &checkin.Seat, reportedPlatform(&checkin.Seat))
+				refuseAgent(r.Context(), w, apiID, apiKey, ref)
+				return
+			}
+			slog.Error("ping: licence check failed", "host_id", checkin.ID, "error", err)
+			JSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Licence check failed"})
+			return
+		}
+		if rp := checkin.Seat.LicenseRefusedPlatform; rp != nil && *rp == reportedPlatform(&checkin.Seat) {
+			if err := h.hosts.SetLicenseRefused(r.Context(), checkin.ID, ""); err != nil {
+				slog.Warn("ping: could not clear licence refusal", "host_id", checkin.ID, "error", err)
+			}
+		}
+	}
 	if hasBody {
+		h.dropNodePermissions(r.Context(), checkin.ID, req.HostPermissions)
 		mp := buildMetricsParams(&req)
 		if err := h.hosts.UpdateMetrics(r.Context(), checkin.ID, mp); err != nil {
 			slog.Error("failed to update host metrics", "host_id", checkin.ID, "error", err)
 			JSON(w, http.StatusInternalServerError, map[string]string{"error": "Ping failed"})
 			return
+		}
+		h.noteWithdrawnPermissions(r, checkin.ID, checkin.FriendlyName, checkin.AgentPermissions, mp.AgentPermissions)
+		h.permissionsChanged(r, checkin.ID, r.Header.Get("X-API-ID"), checkin.AgentPermissions, mp.AgentPermissions)
+		if err := h.hosts.SetInstallWarning(r.Context(), checkin.ID, req.Metrics.InstallWarning); err != nil {
+			slog.Error("failed to update host install warning", "host_id", checkin.ID, "error", err)
+		}
+		if req.Metrics.BootTime != nil {
+			seat := checkin.Seat
+			seat.ID, seat.FriendlyName, seat.Hostname = checkin.ID, checkin.FriendlyName, checkin.Hostname
+			h.reboots.ObserveBoot(r.Context(), &seat, req.Metrics.BootTime)
 		}
 	} else {
 		// Legacy heartbeat: just bump last_update.
@@ -457,6 +672,10 @@ func (h *InstallHandler) ServePing(w http.ResponseWriter, r *http.Request) {
 			JSON(w, http.StatusInternalServerError, map[string]string{"error": "Ping failed"})
 			return
 		}
+	}
+
+	if h.onCheckin != nil {
+		h.onCheckin(r.Context(), checkin.ID, apiID)
 	}
 
 	// Hash compare. If the agent shipped no body (legacy) we skip this and
@@ -624,6 +843,7 @@ func buildMetricsParams(req *models.PingRequest) store.HostMetricsParams {
 	if id := claimedHostID(req.HostID); id != "" {
 		mp.ReportedHostID = &id
 	}
+	mp.AgentPermissions = req.HostPermissions.Normalised()
 	return mp
 }
 
@@ -675,15 +895,8 @@ func (h *InstallHandler) ServeUpdateInterval(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	host, err := h.hosts.GetByApiID(r.Context(), apiID)
-	if err != nil || host == nil {
-		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid API credentials"})
-		return
-	}
-
-	ok, err := util.VerifyAPIKey(apiKey, host.ApiKey)
-	if err != nil || !ok {
-		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid API credentials"})
+	host := AuthenticateAgentKey(r.Context(), w, h.hosts, apiID, apiKey)
+	if host == nil {
 		return
 	}
 
@@ -714,27 +927,55 @@ func (h *InstallHandler) ServeUpdateInterval(w http.ResponseWriter, r *http.Requ
 //
 // Recording the row is best-effort — the response is what matters.
 func (h *InstallHandler) rejectUpdate(w http.ResponseWriter, r *http.Request, hostID, reportType string, sectionsSent []string, status int, reason string, start time.Time) {
-	if h.reports != nil {
-		procSec := time.Since(start).Seconds()
-		var payloadKb *float64
-		if r.ContentLength > 0 {
-			v := float64(r.ContentLength) / 1024.0
-			payloadKb = &v
-		}
-		msg := reason
-		if err := h.reports.InsertActivityRow(r.Context(), store.AgentActivityInsert{
-			HostID:           hostID,
-			ReportType:       reportType,
-			SectionsSent:     sectionsSent,
-			PayloadSizeKb:    payloadKb,
-			ServerProcessing: &procSec,
-			Status:           "error",
-			ErrorMessage:     &msg,
-		}); err != nil {
-			slog.Warn("agent check-in: failed to record rejected-request activity row", "host_id", hostID, "error", err)
-		}
-	}
+	recordRejectedActivity(h.reports, r, hostID, reportType, sectionsSent, reason, start)
 	JSON(w, status, map[string]string{"error": reason})
+}
+
+const maxReportPackages = 10000
+
+// rejectOversizedReport answers 413 with a machine-readable code and flags the
+// host, so a host whose inventory cannot land does not look current.
+func (h *InstallHandler) rejectOversizedReport(w http.ResponseWriter, r *http.Request, host *models.Host, reportType string, sectionsSent []string, code, message string, start time.Time, extra map[string]any) {
+	ctx := context.WithoutCancel(r.Context())
+	entered, err := h.hosts.MarkReportRejected(ctx, host.ID, code, message, time.Now())
+	if err != nil {
+		slog.Warn("update: failed to flag the host's rejected report", "host_id", host.ID, "error", err)
+	} else if entered {
+		h.emitReportRejected(ctx, r, host, code, message)
+	}
+	recordRejectedActivity(h.reports, r.WithContext(ctx), host.ID, reportType, sectionsSent, message, start)
+	body := map[string]any{"error": message, "code": code}
+	for k, v := range extra {
+		body[k] = v
+	}
+	JSON(w, http.StatusRequestEntityTooLarge, body)
+}
+
+func (h *InstallHandler) emitReportRejected(ctx context.Context, r *http.Request, host *models.Host, code, message string) {
+	if h.notify == nil || h.db == nil {
+		return
+	}
+	d := h.db.DB(ctx)
+	if d == nil {
+		return
+	}
+	name := host.FriendlyName
+	if name == "" && host.Hostname != nil {
+		name = *host.Hostname
+	}
+	h.notify.EmitEvent(ctx, d, hostctx.TenantHostKey(r.Context()), notifications.Event{
+		Type:          "host_report_rejected",
+		Severity:      alerts.ResolveSeverity(ctx, d, "host_report_rejected", "warning"),
+		Title:         fmt.Sprintf("Host Report Rejected - %s", name),
+		Message:       fmt.Sprintf("The server refused the package report from host \"%s\", so its package data is out of date. %s", name, message),
+		ReferenceType: "host",
+		ReferenceID:   host.ID,
+		Metadata: map[string]interface{}{
+			"host_id":   host.ID,
+			"host_name": name,
+			"reason":    code,
+		},
+	})
 }
 
 // ServeUpdate handles POST /api/v1/hosts/update.
@@ -760,26 +1001,50 @@ func (h *InstallHandler) ServeUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	host, err := h.hosts.GetByApiID(r.Context(), apiID)
-	if err != nil || host == nil {
-		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid API credentials"})
-		return
-	}
-
-	ok, err := util.VerifyAPIKey(apiKey, host.ApiKey)
-	if err != nil || !ok {
-		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid API credentials"})
+	host := AuthenticateAgentKey(r.Context(), w, h.hosts, apiID, apiKey)
+	if host == nil {
 		return
 	}
 
 	var payload store.ReportPayload
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+	body := &countedBody{ReadCloser: r.Body}
+	r.Body = body
+	done, err := decodeAgentBody(r, reportShape, &payload)
+	defer done()
+	payload.SizeBytes = body.n
+	if err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
 			slog.Warn("update: body exceeded AGENT_UPDATE_BODY_LIMIT", "host_id", host.ID, "limit_bytes", tooLarge.Limit)
-			h.rejectUpdate(w, r, host.ID, "full", nil, http.StatusRequestEntityTooLarge,
+			h.rejectOversizedReport(w, r, host, "full", nil, store.ReportRejectedBodyTooLarge,
 				fmt.Sprintf("Report exceeds the %s AGENT_UPDATE_BODY_LIMIT. Raise it in Settings then Environment, and raise the body size limit on any reverse proxy in front of PatchMon.", formatBytesEnv(tooLarge.Limit)),
-				updateStart)
+				updateStart, map[string]any{"limit_bytes": tooLarge.Limit})
+			return
+		}
+		var tooMany *jsonlimit.LimitError
+		if errors.As(err, &tooMany) {
+			slog.Warn("update: too many entries", "host_id", host.ID, "list", tooMany.List, "limit", tooMany.Max)
+			code, message := store.ReportRejectedTooManyEntries, fmt.Sprintf("Report holds more than %d entries in %s, the most one report can hold.", tooMany.Max, tooMany.List)
+			extra := map[string]any{"list": tooMany.List, "max_entries": tooMany.Max}
+			if tooMany.List == "packages" {
+				code, message = store.ReportRejectedTooManyPackages, fmt.Sprintf("Report lists more than %d packages; one report can hold %d.", tooMany.Max, maxReportPackages)
+				extra = map[string]any{"max_packages": maxReportPackages}
+			}
+			h.rejectOversizedReport(w, r, host, "full", nil, code, message, updateStart, extra)
+			return
+		}
+		var longText *jsonlimit.TextError
+		if errors.As(err, &longText) {
+			slog.Warn("update: text too long", "host_id", host.ID, "text", longText.Text, "limit_bytes", longText.Max)
+			_, message := agentBodyRefusal(w, err)
+			h.rejectOversizedReport(w, r, host, "full", nil, store.ReportRejectedTextTooLong, message, updateStart,
+				map[string]any{"text": longText.Text, "limit_bytes": longText.Max})
+			return
+		}
+		if errors.Is(err, errServerBusy) {
+			status, message := agentBodyRefusal(w, err)
+			slog.Warn("update: no memory for the report in time", "host_id", host.ID)
+			h.rejectUpdate(w, r, host.ID, "full", nil, status, message, updateStart)
 			return
 		}
 		h.rejectUpdate(w, r, host.ID, "full", nil, http.StatusBadRequest, "Invalid request body", updateStart)
@@ -860,8 +1125,20 @@ func (h *InstallHandler) ServeUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if len(payload.Packages) > 10000 {
-		reject(http.StatusBadRequest, "Packages array exceeds maximum size")
+	if err := h.admitReport(r.Context(), host, &payload); err != nil {
+		if ref, ok := license.AsRefusal(err); ok {
+			refuseAgent(r.Context(), w, apiID, apiKey, ref)
+			return
+		}
+		slog.Error("update: licence check failed", "host_id", host.ID, "error", err)
+		reject(http.StatusServiceUnavailable, "Licence check failed")
+		return
+	}
+
+	if len(payload.Packages) > maxReportPackages {
+		h.rejectOversizedReport(w, r, host, reportType, payload.Sections, store.ReportRejectedTooManyPackages,
+			fmt.Sprintf("Report lists %d packages, more than the %d one report can hold.", len(payload.Packages), maxReportPackages),
+			updateStart, map[string]any{"max_packages": maxReportPackages})
 		return
 	}
 
@@ -892,13 +1169,17 @@ func (h *InstallHandler) ServeUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var interfaces []models.NetworkInterface
+	var interfacesErr error
+	if sections.Interfaces {
+		interfaces, interfacesErr = decodeNetworkInterfaces(payload.NetworkInterfaces)
+	}
 	if hash := payload.Hashes.InterfacesHash; sections.Interfaces && hash != "" {
-		ifaces, err := decodeNetworkInterfaces(payload.NetworkInterfaces)
-		if err != nil {
+		if interfacesErr != nil {
 			reject(http.StatusBadRequest, "invalid networkInterfaces")
 			return
 		}
-		got, err := CanonicalInterfacesHash(ifaces)
+		got, err := CanonicalInterfacesHash(interfaces)
 		if err != nil {
 			reject(http.StatusInternalServerError, "hash computation failed")
 			return
@@ -920,6 +1201,7 @@ func (h *InstallHandler) ServeUpdate(w http.ResponseWriter, r *http.Request) {
 	// (serialization) errors are automatically retried with backoff. Each
 	// retry reruns the whole transaction from scratch — see the comment near
 	// InsertUpdateHistory for why this is safe.
+	had := h.interfacesBefore(r.Context(), host.ID, &payload, sections)
 	var result *store.ProcessReportResult
 	err = database.WithRetry(r.Context(), "process_report", database.RetryConfig{}, func(ctx context.Context) error {
 		var procErr error
@@ -930,6 +1212,42 @@ func (h *InstallHandler) ServeUpdate(w http.ResponseWriter, r *http.Request) {
 		slog.Error("failed to process report", "host_id", host.ID, "error", err)
 		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to update host"})
 		return
+	}
+
+	h.matchHypervisorGuest(r.Context(), host, had, &payload, sections, interfaces)
+
+	h.dropNodePermissions(r.Context(), host.ID, payload.HostPermissions)
+	if perms := payload.HostPermissions.Normalised(); perms != nil {
+		if err := h.hosts.SetAgentPermissions(r.Context(), host.ID, perms); err != nil {
+			slog.Warn("failed to store agent permissions", "host_id", host.ID, "error", err)
+		} else {
+			h.noteWithdrawnPermissions(r, host.ID, host.FriendlyName, host.AgentPermissions, perms)
+			h.permissionsChanged(r, host.ID, host.ApiID, host.AgentPermissions, perms)
+			host.AgentPermissions = perms
+		}
+	}
+	h.reboots.ObserveBoot(r.Context(), host, payload.BootTime)
+	if h.postPatch != nil && host.AwaitingPostPatchReportRunID != nil {
+		if len(payload.Sections) > 0 {
+			h.postPatch.KeepAwaitingPostPatchReport(r.Context(), host)
+		} else {
+			h.postPatch.ResolvePostPatchReport(r.Context(), hostFromRequest(r), host, payload.NeedsReboot, reportAge(updateStart, &payload))
+		}
+	}
+	if h.onCheckin != nil {
+		h.onCheckin(r.Context(), host.ID, host.ApiID)
+	}
+
+	if h.schedQueue != nil {
+		if t, err := queue.NewPolicySchedulerHostTask(hostFromRequest(r), host.ID); err == nil {
+			if _, err := h.schedQueue.Enqueue(t); err != nil && !errors.Is(err, asynq.ErrDuplicateTask) && !errors.Is(err, asynq.ErrTaskIDConflict) {
+				slog.Warn("could not queue the policy check after a report", "host_id", host.ID, "error", err)
+			}
+		}
+	}
+
+	if sections.Packages {
+		h.restateVulnerabilities(r, host.ID)
 	}
 
 	fullReportHostnameHash := ""
@@ -974,15 +1292,8 @@ func (h *InstallHandler) ServeAgentVersion(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	host, err := h.hosts.GetByApiID(r.Context(), apiID)
-	if err != nil || host == nil {
-		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid API credentials"})
-		return
-	}
-
-	ok, err := util.VerifyAPIKey(apiKey, host.ApiKey)
-	if err != nil || !ok {
-		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid API credentials"})
+	host := AuthenticateAgentKey(r.Context(), w, h.hosts, apiID, apiKey)
+	if host == nil {
 		return
 	}
 
@@ -1005,9 +1316,13 @@ func (h *InstallHandler) ServeAgentVersion(w http.ResponseWriter, r *http.Reques
 		osParam = inferHostOS(host.ExpectedPlatform, host.OSType)
 	}
 
-	validOss := map[string]bool{"linux": true, "freebsd": true, "windows": true}
+	validOss := map[string]bool{"linux": true, "freebsd": true, "windows": true, "darwin": true}
 	if !validOss[osParam] {
-		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid os. Must be one of: linux, freebsd, windows"})
+		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid os. Must be one of: linux, freebsd, windows, darwin"})
+		return
+	}
+	if osParam == "darwin" && !macOSAgentsEnabled(r.Context()) {
+		writeMacOSAgentsDisabled(r.Context(), w)
 		return
 	}
 
@@ -1095,7 +1410,7 @@ func (h *InstallHandler) ServeAgentVersion(w http.ResponseWriter, r *http.Reques
 	}
 
 	downloadURL := fmt.Sprintf("/api/v1/hosts/agent/download?arch=%s&os=%s", architecture, osParam)
-	JSON(w, http.StatusOK, map[string]interface{}{
+	resp := map[string]interface{}{
 		"currentVersion":           agentVersion,
 		"latestVersion":            serverVersionNorm,
 		"hasUpdate":                hasUpdate,
@@ -1107,7 +1422,14 @@ func (h *InstallHandler) ServeAgentVersion(w http.ResponseWriter, r *http.Reques
 		"architecture":             architecture,
 		"agentType":                "go",
 		"hash":                     binaryInfo.Hash,
-	})
+	}
+	if sig := util.AgentSignature(binaryPath, binaryInfo.Hash); sig != "" {
+		resp["signature"] = sig
+	}
+	if bundle := util.ReadKeyBundle(filepath.Dir(binaryPath)); bundle != "" {
+		resp["keyBundle"] = bundle
+	}
+	JSON(w, http.StatusOK, resp)
 }
 
 // ServeAgentDownload handles GET /api/v1/hosts/agent/download.
@@ -1127,15 +1449,8 @@ func (h *InstallHandler) ServeAgentDownload(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	host, err := h.hosts.GetByApiID(r.Context(), apiID)
-	if err != nil || host == nil {
-		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid API credentials"})
-		return
-	}
-
-	ok, err := util.VerifyAPIKey(apiKey, host.ApiKey)
-	if err != nil || !ok {
-		JSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid API credentials"})
+	host := AuthenticateAgentKey(r.Context(), w, h.hosts, apiID, apiKey)
+	if host == nil {
 		return
 	}
 
@@ -1149,18 +1464,13 @@ func (h *InstallHandler) ServeAgentDownload(w http.ResponseWriter, r *http.Reque
 		osParam = inferHostOS(host.ExpectedPlatform, host.OSType)
 	}
 
-	validOss := map[string]bool{"linux": true, "freebsd": true, "windows": true}
+	validOss := map[string]bool{"linux": true, "freebsd": true, "windows": true, "darwin": true}
 	if !validOss[osParam] {
-		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid os. Must be one of: linux, freebsd, windows"})
+		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid os. Must be one of: linux, freebsd, windows, darwin"})
 		return
 	}
-
-	binaryName, supported := util.AgentBinaryName(osParam, architecture)
-	if !supported {
-		JSON(w, http.StatusBadRequest, map[string]string{
-			"error": fmt.Sprintf("Invalid architecture for %s. Must be one of: %s",
-				osParam, strings.Join(util.SupportedAgentArches(osParam), ", ")),
-		})
+	if osParam == "darwin" && !macOSAgentsEnabled(r.Context()) {
+		writeMacOSAgentsDisabled(r.Context(), w)
 		return
 	}
 
@@ -1171,6 +1481,24 @@ func (h *InstallHandler) ServeAgentDownload(w http.ResponseWriter, r *http.Reque
 	}
 	if binDir == "" {
 		binDir = "agents"
+	}
+
+	if format := r.URL.Query().Get("format"); format != "" {
+		if format != "pkg" || osParam != "darwin" {
+			JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid format. Only format=pkg with os=darwin is supported"})
+			return
+		}
+		serveMacOSPkg(w, r, binDir)
+		return
+	}
+
+	binaryName, supported := util.AgentBinaryName(osParam, architecture)
+	if !supported {
+		JSON(w, http.StatusBadRequest, map[string]string{
+			"error": fmt.Sprintf("Invalid architecture for %s. Must be one of: %s",
+				osParam, strings.Join(util.SupportedAgentArches(osParam), ", ")),
+		})
+		return
 	}
 	binaryPath, err := util.SafePathUnderBase(binDir, binaryName)
 	if err != nil {

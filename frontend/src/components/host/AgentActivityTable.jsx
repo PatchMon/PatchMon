@@ -1,9 +1,19 @@
+import { ExternalLink, RefreshCw, XCircle } from "lucide-react";
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { formatDate, formatRelativeTime } from "../../utils/api";
+import { formatPlannedTime } from "../../utils/plannedTime";
+import {
+	formatRebootDelay,
+	rebootSourceLabel,
+	rebootStatusMeta,
+} from "../../utils/rebootApi";
 import ActivityTypeBadge from "./ActivityTypeBadge";
 import SectionChips from "./SectionChips";
 
 const PLACEHOLDER = "-";
+
+const REBOOT_ENDED_WITHOUT_BOOT = new Set(["cancelled", "refused", "failed"]);
 
 const STATUS_STYLE = {
 	success:
@@ -26,12 +36,22 @@ const titleCase = (value) => {
 	return str.charAt(0).toUpperCase() + str.slice(1);
 };
 
-const StatusBadge = ({ status }) => {
+const StatusBadge = ({ item }) => {
+	const status = item?.status;
 	if (!status) {
 		return (
 			<span className="text-xs text-secondary-500 dark:text-secondary-300">
 				{PLACEHOLDER}
 			</span>
+		);
+	}
+	if (item.kind === "reboot") {
+		const meta = rebootStatusMeta(status);
+		const label = item.reboot?.cancel_requested
+			? "Cancel requested"
+			: meta.label;
+		return (
+			<span className={`${meta.badge} whitespace-nowrap w-fit`}>{label}</span>
 		);
 	}
 	const cls =
@@ -83,8 +103,6 @@ const truncate = (text, max = 80) => {
 	return `${str.slice(0, max)}…`;
 };
 
-// Output preview — for jobs we show a stringified snippet of the JSON output.
-// Click to expand the full payload underneath the row.
 const formatOutputPreview = (output) => {
 	if (output == null) return "";
 	if (typeof output === "string") return output;
@@ -111,9 +129,6 @@ const ExpandableText = ({ text, expanded, onToggle, tone = "neutral" }) => {
 			? "text-danger-600 dark:text-danger-400"
 			: "text-secondary-600 dark:text-secondary-200";
 	const str = text.toString();
-	// If the text fits within the truncate window there's nothing to expand —
-	// render as plain text rather than a button so we don't show a misleading
-	// "Click to expand" affordance for short messages like "Agent not connected".
 	if (str.length <= 80) {
 		return <span className={`text-xs ${toneClasses} break-words`}>{str}</span>;
 	}
@@ -121,14 +136,91 @@ const ExpandableText = ({ text, expanded, onToggle, tone = "neutral" }) => {
 		<button
 			type="button"
 			onClick={onToggle}
-			className={`text-left text-xs ${toneClasses} hover:underline focus:outline-none focus:ring-2 focus:ring-primary-500 rounded`}
-			title={expanded ? "Click to collapse" : "Click to expand"}
+			aria-expanded={expanded}
+			className={`min-h-[44px] md:min-h-0 text-left text-xs ${toneClasses} hover:underline focus:outline-none focus:ring-2 focus:ring-primary-500 rounded`}
 		>
 			{expanded ? (
 				<span className="break-words whitespace-pre-wrap">{str}</span>
 			) : (
 				<span className="break-words">{truncate(str, 80)}</span>
+			)}{" "}
+			<span className="whitespace-nowrap font-medium underline">
+				{expanded ? "Show less" : "Show all"}
+			</span>
+		</button>
+	);
+};
+
+const Meta = ({ label, children }) => (
+	<span className="text-xs text-secondary-600 dark:text-secondary-200">
+		<span className="text-secondary-500 dark:text-secondary-400">{label}</span>{" "}
+		{children}
+	</span>
+);
+
+const shortDate = (value) => (value ? formatDate(value) : null);
+
+export const RebootDetails = ({ item, expanded, onToggle }) => {
+	const r = item.reboot || {};
+	const before = shortDate(r.boot_time_before);
+	const after = shortDate(r.boot_time_after);
+	return (
+		<div className="flex flex-col gap-1 min-w-0">
+			<div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+				<Meta label="Source:">{rebootSourceLabel(r.source)}</Meta>
+				{r.requested_by && <Meta label="By:">{r.requested_by}</Meta>}
+				{r.delay_seconds > 0 && (
+					<Meta label="Delay:">{formatRebootDelay(r.delay_seconds)}</Meta>
+				)}
+				{r.scheduled_at && (
+					<Meta label="Scheduled:">{formatPlannedTime(r.scheduled_at)}</Meta>
+				)}
+				{r.patch_run_id && (
+					<Link
+						to={`/patching/runs/${encodeURIComponent(r.patch_run_id)}`}
+						className="inline-flex items-center gap-1 text-xs text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300 hover:underline"
+					>
+						Patch run
+						<ExternalLink className="h-3 w-3" />
+					</Link>
+				)}
+			</div>
+			{(before || after) &&
+				(after || !REBOOT_ENDED_WITHOUT_BOOT.has(item.status) ? (
+					<Meta label="Boot time:">
+						{before || "unknown"} {"→"} {after || "not back yet"}
+					</Meta>
+				) : (
+					<Meta label="Boot time:">{before}</Meta>
+				))}
+			{r.reason && (
+				<ExpandableText
+					text={r.reason}
+					expanded={expanded}
+					onToggle={onToggle}
+				/>
 			)}
+		</div>
+	);
+};
+
+const CancelRebootButton = ({ item, onCancel, pending }) => {
+	if (!onCancel || !item.reboot?.cancellable) return null;
+	const again = Boolean(item.reboot?.cancel_requested);
+	return (
+		<button
+			type="button"
+			onClick={() => onCancel(item)}
+			disabled={pending}
+			aria-label={again ? "Cancel this reboot again" : "Cancel this reboot"}
+			className="btn-outline inline-flex items-center gap-1 px-2 py-1 text-xs min-h-[44px] md:min-h-0 w-fit disabled:opacity-50 disabled:cursor-not-allowed"
+		>
+			{pending ? (
+				<RefreshCw className="h-3 w-3 animate-spin" />
+			) : (
+				<XCircle className="h-3 w-3" />
+			)}
+			{again ? "Cancel again" : "Cancel"}
 		</button>
 	);
 };
@@ -139,6 +231,15 @@ const DetailsCell = ({ item, expanded, onToggleOutput }) => {
 			<SectionChips
 				sectionsSent={item.sections_sent}
 				sectionsUnchanged={item.sections_unchanged}
+			/>
+		);
+	}
+	if (item.kind === "reboot") {
+		return (
+			<RebootDetails
+				item={item}
+				expanded={expanded}
+				onToggle={onToggleOutput}
 			/>
 		);
 	}
@@ -179,7 +280,7 @@ const ErrorCell = ({ message, expanded, onToggle }) => {
 	);
 };
 
-const AgentActivityTable = ({ items = [] }) => {
+const AgentActivityTable = ({ items = [], onCancelReboot, cancellingId }) => {
 	const [expanded, setExpanded] = useState({});
 
 	const toggle = (key) => {
@@ -192,12 +293,12 @@ const AgentActivityTable = ({ items = [] }) => {
 
 	return (
 		<>
-			{/* Mobile cards */}
-			<div className="md:hidden space-y-3">
+			<div className="md:hidden flex flex-col gap-3" data-glass-table>
 				{items.map((item) => {
 					const rowKey = `${item.kind}-${item.id}`;
 					const outputKey = `${rowKey}-output`;
 					const errorKey = `${rowKey}-error`;
+					const isReboot = item.kind === "reboot";
 					return (
 						<div key={rowKey} className="card p-4 space-y-3 min-h-[44px]">
 							<div className="flex items-center justify-between gap-2 flex-wrap">
@@ -206,7 +307,7 @@ const AgentActivityTable = ({ items = [] }) => {
 									type={item.type}
 									jobName={item.job_name}
 								/>
-								<StatusBadge status={item.status} />
+								<StatusBadge item={item} />
 							</div>
 							<div className="text-xs text-secondary-600 dark:text-secondary-200">
 								<span title={formatDate(item.occurred_at)}>
@@ -220,20 +321,22 @@ const AgentActivityTable = ({ items = [] }) => {
 									onToggleOutput={() => toggle(outputKey)}
 								/>
 							</div>
-							<div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-secondary-600 dark:text-secondary-200">
-								<div>
-									<span className="text-secondary-500 dark:text-secondary-400">
-										Size:
-									</span>{" "}
-									{formatKb(item.payload_size_kb)}
+							{!isReboot && (
+								<div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-secondary-600 dark:text-secondary-200">
+									<div>
+										<span className="text-secondary-500 dark:text-secondary-400">
+											Size:
+										</span>{" "}
+										{formatKb(item.payload_size_kb)}
+									</div>
+									<div title={buildDurationTooltip(item)}>
+										<span className="text-secondary-500 dark:text-secondary-400">
+											Duration:
+										</span>{" "}
+										{formatDurationMs(item.server_processing_ms)}
+									</div>
 								</div>
-								<div title={buildDurationTooltip(item)}>
-									<span className="text-secondary-500 dark:text-secondary-400">
-										Duration:
-									</span>{" "}
-									{formatDurationMs(item.server_processing_ms)}
-								</div>
-							</div>
+							)}
 							{item.error_message && (
 								<div className="pt-2 border-t border-secondary-200 dark:border-secondary-600">
 									<ErrorCell
@@ -243,35 +346,41 @@ const AgentActivityTable = ({ items = [] }) => {
 									/>
 								</div>
 							)}
+							{isReboot && (
+								<CancelRebootButton
+									item={item}
+									onCancel={onCancelReboot}
+									pending={cancellingId === item.id}
+								/>
+							)}
 						</div>
 					);
 				})}
 			</div>
 
-			{/* Desktop table */}
-			<div className="hidden md:block h-full overflow-auto">
+			<div className="hidden md:block h-full overflow-auto rounded-xl">
 				<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 					<thead className="bg-secondary-50 dark:bg-secondary-700 sticky top-0 z-10">
 						<tr>
-							<th className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider whitespace-nowrap">
+							<th className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap">
 								When
 							</th>
-							<th className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider whitespace-nowrap">
+							<th className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap">
 								Type
 							</th>
-							<th className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+							<th className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
 								Details
 							</th>
-							<th className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider whitespace-nowrap">
+							<th className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap">
 								Size
 							</th>
-							<th className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider whitespace-nowrap">
+							<th className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap">
 								Duration
 							</th>
-							<th className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider whitespace-nowrap">
+							<th className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap">
 								Status
 							</th>
-							<th className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider">
+							<th className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white">
 								Error
 							</th>
 						</tr>
@@ -281,6 +390,7 @@ const AgentActivityTable = ({ items = [] }) => {
 							const rowKey = `${item.kind}-${item.id}`;
 							const outputKey = `${rowKey}-output`;
 							const errorKey = `${rowKey}-error`;
+							const isReboot = item.kind === "reboot";
 							return (
 								<tr
 									key={rowKey}
@@ -306,16 +416,27 @@ const AgentActivityTable = ({ items = [] }) => {
 										/>
 									</td>
 									<td className="px-3 sm:px-4 py-2 whitespace-nowrap text-sm text-secondary-900 dark:text-white">
-										{formatKb(item.payload_size_kb)}
+										{isReboot ? PLACEHOLDER : formatKb(item.payload_size_kb)}
 									</td>
 									<td
 										className="px-3 sm:px-4 py-2 whitespace-nowrap text-sm text-secondary-900 dark:text-white"
-										title={buildDurationTooltip(item)}
+										title={isReboot ? undefined : buildDurationTooltip(item)}
 									>
-										{formatDurationMs(item.server_processing_ms)}
+										{isReboot
+											? PLACEHOLDER
+											: formatDurationMs(item.server_processing_ms)}
 									</td>
 									<td className="px-3 sm:px-4 py-2 whitespace-nowrap text-sm">
-										<StatusBadge status={item.status} />
+										<div className="flex flex-col gap-1">
+											<StatusBadge item={item} />
+											{isReboot && (
+												<CancelRebootButton
+													item={item}
+													onCancel={onCancelReboot}
+													pending={cancellingId === item.id}
+												/>
+											)}
+										</div>
 									</td>
 									<td className="px-3 sm:px-4 py-2 text-sm max-w-xs">
 										<ErrorCell

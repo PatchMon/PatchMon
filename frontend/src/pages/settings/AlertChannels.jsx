@@ -21,19 +21,41 @@ import {
 	Trash2,
 	X,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { SiDiscord, SiNtfy } from "react-icons/si";
 import { Link } from "react-router-dom";
+import LoadError from "../../components/LoadError";
+import PageHeader, {
+	HeaderActionButton,
+	HeaderIconButton,
+} from "../../components/layout/PageHeader";
 import ModalPortal from "../../components/ui/ModalPortal";
+import TableShell from "../../components/ui/TableShell";
+import Toggle from "../../components/ui/Toggle";
+import { useDialogFocus } from "../../components/ui/useDialogFocus";
 import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useToast } from "../../contexts/ToastContext";
+import ReportClientsNote from "../../ee/msp/manage/ReportClientsNote";
+import { EVENT_TYPE_OPTIONS, formatAlertType } from "../../utils/alertLabels";
+import {
+	failureRouteBody,
+	INTERNAL_ALERTS_ID,
+	unroutedFailureEvents,
+	unroutedFailuresMessage,
+} from "../../utils/alertRouting";
 import {
 	adminHostsAPI,
 	formatRelativeTime,
 	hostGroupsAPI,
 	notificationsAPI,
 } from "../../utils/api";
+import {
+	failedToLoad,
+	isUnknown,
+	loadErrorText,
+	loadState,
+} from "../../utils/loadErrors";
 import {
 	detectWebhookFormat,
 	WEBHOOK_FORMATS,
@@ -44,50 +66,7 @@ import {
 
 const EVENT_TYPES = [
 	{ value: "*", label: "All events" },
-	{ value: "host_down", label: "Host Agent Down" },
-	{ value: "host_recovered", label: "Host Agent Recovered" },
-	{ value: "host_enrolled", label: "Host enrolled" },
-	{ value: "host_deleted", label: "Host deleted" },
-	{ value: "server_update", label: "Server update" },
-	{ value: "agent_update", label: "Agent update" },
-	{ value: "patch_run_started", label: "Patch run started" },
-	{ value: "patch_run_completed", label: "Patch run completed" },
-	{ value: "patch_run_failed", label: "Patch run failed" },
-	{ value: "patch_run_approved", label: "Patch run approved" },
-	{ value: "patch_run_cancelled", label: "Patch run cancelled" },
-	{ value: "patch_reboot_required", label: "Reboot required" },
-	{ value: "compliance_scan_completed", label: "Compliance scan completed" },
-	{ value: "compliance_scan_failed", label: "Compliance scan failed" },
-	{ value: "container_stopped", label: "Container stopped" },
-	{ value: "container_started", label: "Container started" },
-	{
-		value: "container_image_update_available",
-		label: "Container image update available",
-	},
-	{ value: "ssh_session_started", label: "SSH session started" },
-	{ value: "rdp_session_started", label: "RDP session started" },
-	{
-		value: "host_security_updates_exceeded",
-		label: "Security updates threshold exceeded",
-	},
-	{
-		value: "host_pending_updates_exceeded",
-		label: "Pending updates threshold exceeded",
-	},
-	{ value: "user_login", label: "User login" },
-	{ value: "user_login_failed", label: "Failed login attempt" },
-	{ value: "account_locked", label: "Account locked" },
-	{
-		value: "sso_fallback_login",
-		label: "Password login during SSO outage",
-	},
-	{
-		value: "sso_fallback_refused",
-		label: "Password login refused during SSO outage",
-	},
-	{ value: "user_created", label: "User created" },
-	{ value: "user_role_changed", label: "User role changed" },
-	{ value: "user_tfa_disabled", label: "2FA disabled" },
+	...EVENT_TYPE_OPTIONS,
 ];
 
 const SEVERITIES = [
@@ -145,7 +124,6 @@ const FREQUENCY_OPTIONS = [
 const MONTH_DAY_PRESETS = [
 	{ value: "1", label: "1st" },
 	{ value: "15", label: "15th" },
-	{ value: "L", label: "Last day" },
 ];
 
 const DAY_LABELS = [
@@ -270,16 +248,19 @@ const INPUT =
 	"w-full px-3 py-2 bg-white dark:bg-secondary-900 border border-secondary-300 dark:border-secondary-600 rounded-md text-sm text-secondary-900 dark:text-white focus:ring-2 focus:ring-primary-500 focus:border-primary-500 placeholder-secondary-400";
 const SELECT = `${INPUT} appearance-none`;
 
-const statusBadge = (status) => {
-	const ok = status === "sent";
-	return (
-		<span
-			className={`px-2 py-0.5 text-xs font-medium rounded-md ${ok ? "bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200" : "bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200"}`}
-		>
-			{status}
-		</span>
-	);
+const STATUS_TONES = {
+	sent: "bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200",
+	held_back:
+		"bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200",
 };
+
+const statusBadge = (status) => (
+	<span
+		className={`px-2 py-0.5 text-xs font-medium rounded-md whitespace-nowrap ${STATUS_TONES[status] || "bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200"}`}
+	>
+		{status === "held_back" ? "held back" : status}
+	</span>
+);
 
 /* Shows which payload PatchMon will send to the webhook URL as it is typed. */
 const WebhookFormatHint = ({ url }) => {
@@ -337,6 +318,9 @@ const DestinationModal = ({
 	);
 	const [isTestingSMTP, setIsTestingSMTP] = useState(false);
 	const toast = useToast();
+
+	const panelRef = useRef(null);
+	useDialogFocus(panelRef, { isOpen, onClose });
 
 	if (!isOpen) return null;
 
@@ -685,11 +669,18 @@ const DestinationModal = ({
 			onClick={onClose}
 		>
 			<div
+				ref={panelRef}
+				role="dialog"
+				aria-modal="true"
+				aria-labelledby="alert-destination-modal-title"
 				className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-lg w-full mx-4 relative z-10"
 				onClick={(e) => e.stopPropagation()}
 			>
 				<div className="px-6 py-4 border-b border-secondary-200 dark:border-secondary-600 flex items-center justify-between">
-					<h3 className="text-lg font-semibold text-secondary-900 dark:text-white">
+					<h3
+						id="alert-destination-modal-title"
+						className="text-lg font-semibold text-secondary-900 dark:text-white"
+					>
 						{editingDest
 							? "Edit destination"
 							: step === 1
@@ -699,6 +690,7 @@ const DestinationModal = ({
 					<button
 						type="button"
 						onClick={onClose}
+						aria-label="Close"
 						className="text-secondary-400 hover:text-secondary-600 dark:hover:text-white"
 					>
 						<X className="h-5 w-5" />
@@ -751,18 +743,11 @@ const DestinationModal = ({
 									/>
 								</div>
 								<div className="flex items-end pb-1">
-									<label className="flex items-center gap-2 text-sm text-secondary-700 dark:text-white">
-										<div
-											className={`relative inline-flex h-5 w-9 items-center rounded-md transition-colors ${enabled ? "bg-primary-600 dark:bg-primary-500" : "bg-secondary-200 dark:bg-secondary-600"}`}
-											onClick={() => setEnabled(!enabled)}
-											onKeyDown={() => {}}
-										>
-											<span
-												className={`inline-block h-3 w-3 transform rounded-md bg-white transition-transform ${enabled ? "translate-x-5" : "translate-x-1"}`}
-											/>
-										</div>
-										Enabled
-									</label>
+									<Toggle
+										checked={enabled}
+										onChange={setEnabled}
+										label="Enabled"
+									/>
 								</div>
 							</div>
 							{renderFields()}
@@ -847,6 +832,11 @@ const DestinationModal = ({
 
 /* ───────────────── Route Modal ───────────────── */
 
+const restrictionNote = (editing, what) =>
+	editing
+		? `The hosts and groups of this ${what} stay as they are.`
+		: `A new ${what} would cover all hosts, so it cannot be saved now.`;
+
 const RouteModal = ({
 	isOpen,
 	onClose,
@@ -855,6 +845,8 @@ const RouteModal = ({
 	destinations,
 	hostGroups,
 	hosts,
+	listQueries,
+	destQuery,
 	isPending,
 }) => {
 	const parseArr = (v) => (Array.isArray(v) ? v : []);
@@ -870,6 +862,17 @@ const RouteModal = ({
 		enabled: editingRoute?.enabled !== false,
 	});
 	const toast = useToast();
+
+	const missingLists = ["the host groups", "the hosts"]
+		.filter(
+			(_, i) =>
+				listQueries[i].isError && loadState(listQueries[i]) !== "forbidden",
+		)
+		.join(" and ");
+	const unknownHosts = !editingRoute && isUnknown(...listQueries);
+
+	const panelRef = useRef(null);
+	useDialogFocus(panelRef, { isOpen, onClose });
 
 	if (!isOpen) return null;
 
@@ -919,7 +922,7 @@ const RouteModal = ({
 					? p.event_types.filter((x) => x !== value)
 					: [...p.event_types, value];
 			// If all individual events are selected, collapse back to wildcard
-			if (next.length >= allEventValues.length)
+			if (allEventValues.every((v) => next.includes(v)))
 				return { ...p, event_types: ["*"] };
 			return { ...p, event_types: next.length > 0 ? next : ["*"] };
 		});
@@ -933,16 +936,24 @@ const RouteModal = ({
 			onClick={onClose}
 		>
 			<div
+				ref={panelRef}
+				role="dialog"
+				aria-modal="true"
+				aria-labelledby="alert-route-modal-title"
 				className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-lg w-full mx-4 relative z-10 max-h-[90vh] overflow-y-auto"
 				onClick={(e) => e.stopPropagation()}
 			>
 				<div className="px-6 py-4 border-b border-secondary-200 dark:border-secondary-600 flex items-center justify-between sticky top-0 bg-white dark:bg-secondary-800 z-10">
-					<h3 className="text-lg font-semibold text-secondary-900 dark:text-white">
+					<h3
+						id="alert-route-modal-title"
+						className="text-lg font-semibold text-secondary-900 dark:text-white"
+					>
 						{editingRoute ? "Edit route" : "Add route"}
 					</h3>
 					<button
 						type="button"
 						onClick={onClose}
+						aria-label="Close"
 						className="text-secondary-400 hover:text-secondary-600 dark:hover:text-white"
 					>
 						<X className="h-5 w-5" />
@@ -965,6 +976,7 @@ const RouteModal = ({
 								</option>
 							))}
 						</select>
+						<LoadError query={destQuery} what="the destinations" compact />
 					</div>
 
 					<div>
@@ -1014,6 +1026,13 @@ const RouteModal = ({
 							))}
 						</select>
 					</div>
+
+					<LoadError
+						query={listQueries}
+						what={`${missingLists} to choose from`}
+						note={restrictionNote(editingRoute, "rule")}
+						compact
+					/>
 
 					{hostGroups.length > 0 && (
 						<div>
@@ -1067,14 +1086,11 @@ const RouteModal = ({
 						</div>
 					)}
 
-					<label className="flex items-center gap-2 text-sm text-secondary-700 dark:text-white">
-						<input
-							type="checkbox"
-							checked={form.enabled}
-							onChange={(e) => upd("enabled", e.target.checked)}
-						/>
-						Enabled
-					</label>
+					<Toggle
+						checked={form.enabled}
+						onChange={(value) => upd("enabled", value)}
+						label="Enabled"
+					/>
 				</div>
 				<div className="px-6 py-4 border-t border-secondary-200 dark:border-secondary-600 flex justify-end gap-2 sticky bottom-0 bg-white dark:bg-secondary-800">
 					<button type="button" className="btn-outline" onClick={onClose}>
@@ -1082,8 +1098,8 @@ const RouteModal = ({
 					</button>
 					<button
 						type="button"
-						className="btn-primary flex items-center gap-1"
-						disabled={isPending}
+						className="btn-primary flex items-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed"
+						disabled={isPending || unknownHosts}
 						onClick={handleSave}
 					>
 						{isPending ? (
@@ -1110,6 +1126,8 @@ const ReportModal = ({
 	editingReport,
 	destinations,
 	hostGroups,
+	groupsQuery,
+	destQuery,
 	isPending,
 }) => {
 	const defRow = editingReport?.definition || {};
@@ -1164,6 +1182,19 @@ const ReportModal = ({
 	});
 	const toast = useToast();
 
+	const definition = {
+		version: 1,
+		sections: form.sections,
+		host_group_ids: form.host_group_ids,
+		limits: { top_hosts: Math.round(Number(form.top_hosts)) || 20 },
+	};
+	const opened = useRef(JSON.stringify(definition));
+
+	const unknownHosts = !editingReport && isUnknown(groupsQuery);
+
+	const panelRef = useRef(null);
+	useDialogFocus(panelRef, { isOpen, onClose });
+
 	if (!isOpen) return null;
 
 	const upd = (key, value) => setForm((p) => ({ ...p, [key]: value }));
@@ -1200,12 +1231,9 @@ const ReportModal = ({
 			name: form.name.trim(),
 			cron_expr: cronExpr,
 			enabled: form.enabled,
-			definition: {
-				version: 1,
-				sections: form.sections,
-				host_group_ids: form.host_group_ids,
-				limits: { top_hosts: Number(form.top_hosts) || 20 },
-			},
+			...(editingReport && JSON.stringify(definition) === opened.current
+				? {}
+				: { definition }),
 			destination_ids: form.destination_ids,
 		});
 	};
@@ -1216,16 +1244,24 @@ const ReportModal = ({
 			onClick={onClose}
 		>
 			<div
+				ref={panelRef}
+				role="dialog"
+				aria-modal="true"
+				aria-labelledby="alert-report-modal-title"
 				className="bg-white dark:bg-secondary-800 rounded-lg shadow-xl max-w-lg w-full mx-4 relative z-10 max-h-[90vh] overflow-y-auto"
 				onClick={(e) => e.stopPropagation()}
 			>
 				<div className="px-6 py-4 border-b border-secondary-200 dark:border-secondary-600 flex items-center justify-between sticky top-0 bg-white dark:bg-secondary-800 z-10">
-					<h3 className="text-lg font-semibold text-secondary-900 dark:text-white">
+					<h3
+						id="alert-report-modal-title"
+						className="text-lg font-semibold text-secondary-900 dark:text-white"
+					>
 						{editingReport ? "Edit report" : "New scheduled report"}
 					</h3>
 					<button
 						type="button"
 						onClick={onClose}
+						aria-label="Close"
 						className="text-secondary-400 hover:text-secondary-600 dark:hover:text-white"
 					>
 						<X className="h-5 w-5" />
@@ -1361,7 +1397,13 @@ const ReportModal = ({
 						<label className="block text-sm font-medium text-secondary-700 dark:text-white mb-2">
 							Deliver to
 						</label>
-						{destinations.length === 0 ? (
+						<LoadError
+							query={destQuery}
+							what="the destinations"
+							note="The ones chosen before stay in this report."
+							compact
+						/>
+						{failedToLoad(destQuery) ? null : destinations.length === 0 ? (
 							<p className="text-xs text-secondary-500">
 								Add a destination first.
 							</p>
@@ -1384,6 +1426,13 @@ const ReportModal = ({
 							</div>
 						)}
 					</div>
+
+					<LoadError
+						query={groupsQuery}
+						what="the host groups to choose from"
+						note={restrictionNote(editingReport, "report")}
+						compact
+					/>
 
 					{hostGroups.length > 0 && (
 						<div>
@@ -1408,6 +1457,13 @@ const ReportModal = ({
 						</div>
 					)}
 
+					<ReportClientsNote
+						groupIds={form.host_group_ids}
+						hostGroups={hostGroups}
+						groupsLoaded={groupsQuery.isSuccess}
+						saved={defRow}
+					/>
+
 					<div className="grid grid-cols-2 gap-4">
 						<div>
 							<label className="block text-sm font-medium text-secondary-700 dark:text-white mb-1">
@@ -1417,19 +1473,17 @@ const ReportModal = ({
 								className={INPUT}
 								type="number"
 								min={1}
+								max={500}
 								value={form.top_hosts}
 								onChange={(e) => upd("top_hosts", e.target.value)}
 							/>
 						</div>
 						<div className="flex items-end pb-1">
-							<label className="flex items-center gap-2 text-sm text-secondary-700 dark:text-white">
-								<input
-									type="checkbox"
-									checked={form.enabled}
-									onChange={(e) => upd("enabled", e.target.checked)}
-								/>
-								Enabled
-							</label>
+							<Toggle
+								checked={form.enabled}
+								onChange={(value) => upd("enabled", value)}
+								label="Enabled"
+							/>
 						</div>
 					</div>
 				</div>
@@ -1439,8 +1493,8 @@ const ReportModal = ({
 					</button>
 					<button
 						type="button"
-						className="btn-primary flex items-center gap-1"
-						disabled={isPending}
+						className="btn-primary flex items-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed"
+						disabled={isPending || unknownHosts}
 						onClick={handleSave}
 					>
 						{isPending ? (
@@ -1482,17 +1536,22 @@ export const NotificationPanel = ({ panel }) => {
 	const logPageSize = 50;
 
 	// Queries
-	const { data: destinations = [], isLoading: destLoading } = useQuery({
+	const destQuery = useQuery({
 		queryKey: ["notifications", "destinations"],
 		queryFn: () => notificationsAPI.listDestinations().then((r) => r.data),
 		enabled: canManage,
 	});
-	const { data: routes = [], isLoading: routesLoading } = useQuery({
+	const { data: destinations = [], isLoading: destLoading } = destQuery;
+	const destFailed = failedToLoad(destQuery);
+	const routesQuery = useQuery({
 		queryKey: ["notifications", "routes"],
 		queryFn: () => notificationsAPI.listRoutes().then((r) => r.data),
 		enabled: canManage,
 	});
-	const { data: deliveryLog = [], isLoading: logLoading } = useQuery({
+	const { data: routes = [], isLoading: routesLoading } = routesQuery;
+	const routesFailed = failedToLoad(routesQuery);
+	const unroutedFailures = unroutedFailureEvents(routes);
+	const logQuery = useQuery({
 		queryKey: ["notifications", "delivery-log", logPage],
 		queryFn: () =>
 			notificationsAPI
@@ -1500,21 +1559,27 @@ export const NotificationPanel = ({ panel }) => {
 				.then((r) => r.data),
 		enabled: canLog,
 	});
-	const { data: scheduledReports = [], isLoading: reportsLoading } = useQuery({
+	const { data: deliveryLog = [], isLoading: logLoading } = logQuery;
+	const reportsQuery = useQuery({
 		queryKey: ["notifications", "scheduled-reports"],
 		queryFn: () => notificationsAPI.listScheduledReports().then((r) => r.data),
 		enabled: canManage,
 	});
-	const { data: hostGroups = [] } = useQuery({
+	const { data: scheduledReports = [], isLoading: reportsLoading } =
+		reportsQuery;
+	const groupsQuery = useQuery({
 		queryKey: ["host-groups"],
 		queryFn: () => hostGroupsAPI.list().then((r) => r.data ?? []),
 		enabled: canManage && canListHostGroups,
 	});
-	const { data: hostsData } = useQuery({
+	const { data: hostGroups = [] } = groupsQuery;
+	const hostsQuery = useQuery({
 		queryKey: ["hosts-list"],
 		queryFn: () => adminHostsAPI.list().then((r) => r.data),
-		enabled: canManage && canListHostGroups,
+		enabled: canManage && hasPermission("can_manage_hosts"),
 	});
+
+	const { data: hostsData } = hostsQuery;
 
 	const hostGroupOptions = useMemo(
 		() => (Array.isArray(hostGroups) ? hostGroups : []),
@@ -1582,6 +1647,22 @@ export const NotificationPanel = ({ panel }) => {
 		onError: (err) =>
 			toast.error(err.response?.data?.error || "Failed to create"),
 	});
+	const routeFailures = useMutation({
+		mutationFn: (events) =>
+			Promise.all(
+				events.map((e) =>
+					notificationsAPI.createRoute(failureRouteBody(e.value)),
+				),
+			),
+		onSuccess: () => {
+			invalidate();
+			toast.success("Failures now appear on the Alerts page");
+		},
+		onError: (err) => {
+			invalidate();
+			toast.error(err.response?.data?.error || "Failed to create");
+		},
+	});
 	const updateRoute = useMutation({
 		mutationFn: ({ id, body }) => notificationsAPI.updateRoute(id, body),
 		onSuccess: () => {
@@ -1601,6 +1682,15 @@ export const NotificationPanel = ({ panel }) => {
 		onError: (err) =>
 			toast.error(err.response?.data?.error || "Failed to delete"),
 	});
+
+	const askDeleteRoute = async (id, message) => {
+		const ok = await confirm({
+			title: "Delete route",
+			message,
+			confirmLabel: "Delete route",
+		});
+		if (ok) await deleteRoute.mutateAsync(id).catch(() => {});
+	};
 
 	const createReport = useMutation({
 		mutationFn: (body) => notificationsAPI.createScheduledReport(body),
@@ -1632,6 +1722,14 @@ export const NotificationPanel = ({ panel }) => {
 		onError: (err) =>
 			toast.error(err.response?.data?.error || "Failed to delete"),
 	});
+	const askDeleteReport = async ({ id, name }) => {
+		const ok = await confirm({
+			title: "Delete scheduled report",
+			message: `Delete the scheduled report "${name}"?`,
+			confirmLabel: "Delete report",
+		});
+		if (ok) await deleteReport.mutateAsync(id).catch(() => {});
+	};
 	const runReportNow = useMutation({
 		mutationFn: (id) => notificationsAPI.runScheduledReportNow(id),
 		onSuccess: () => {
@@ -1664,8 +1762,11 @@ export const NotificationPanel = ({ panel }) => {
 			try {
 				const resp = await notificationsAPI.getDestinationConfig(d.id);
 				loadedConfig = resp.data;
-			} catch {
-				/* fallback to empty */
+			} catch (err) {
+				toast.error(
+					`Could not load the settings of "${d.display_name}". ${loadErrorText(err)}`,
+				);
+				return;
 			}
 		}
 		setDestModal({
@@ -1699,7 +1800,7 @@ export const NotificationPanel = ({ panel }) => {
 	};
 
 	const TH =
-		"px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider";
+		"px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white";
 	const TD =
 		"px-4 py-2 text-sm text-secondary-900 dark:text-white whitespace-nowrap";
 	const TDW = "px-4 py-2 text-sm text-secondary-900 dark:text-white";
@@ -1712,56 +1813,70 @@ export const NotificationPanel = ({ panel }) => {
 	const showRoutes = showAll || panel === "routes";
 	const showReports = showAll || panel === "reports";
 	const showLog = showAll || panel === "log";
+	const hasHeaderActions = showAll
+		? canManage || canLog
+		: canManage && panel !== "log";
 
 	return (
 		<div className="space-y-6">
-			{/* Header - only shown on standalone page */}
-			{showAll && (
-				<div className="flex items-center justify-between">
-					<div>
-						<h1 className="text-2xl font-semibold text-secondary-900 dark:text-white">
-							Notifications
-						</h1>
-						<p className="text-sm text-secondary-600 dark:text-white mt-1">
-							Manage destinations, routing rules, scheduled reports, and
-							delivery history
-						</p>
-					</div>
-					{canLog && (
-						<button
-							type="button"
-							onClick={() =>
-								queryClient.invalidateQueries({
-									queryKey: ["notifications", "delivery-log"],
-								})
-							}
-							className="btn-outline flex items-center gap-2"
-						>
-							<RefreshCw className="h-4 w-4" /> Refresh log
-						</button>
-					)}
-				</div>
+			{hasHeaderActions && (
+				<PageHeader
+					actions={
+						<>
+							{showAll && canLog && (
+								<HeaderIconButton
+									icon={RefreshCw}
+									label="Refresh delivery log"
+									onClick={() =>
+										queryClient.invalidateQueries({
+											queryKey: ["notifications", "delivery-log"],
+										})
+									}
+								/>
+							)}
+							{showDest && canManage && (
+								<HeaderActionButton
+									icon={Plus}
+									label="Add destination"
+									onClick={() => setDestModal({ open: true, editing: null })}
+									primary
+								/>
+							)}
+							{showRoutes && canManage && (
+								<HeaderActionButton
+									icon={Plus}
+									label="Add event rule"
+									onClick={() => setRouteModal({ open: true, editing: null })}
+									disabled={destinations.length === 0}
+									primary
+								/>
+							)}
+							{showReports && canManage && (
+								<HeaderActionButton
+									icon={Plus}
+									label="New report"
+									onClick={() => setReportModal({ open: true, editing: null })}
+									disabled={destinations.length === 0}
+									primary
+								/>
+							)}
+						</>
+					}
+				/>
 			)}
 
 			{/* ── Destinations ── */}
 			{showDest && canManage && (
 				<div className="card p-4 md:p-6 space-y-4">
-					<div className="flex items-center justify-between">
-						<h2 className="text-lg font-semibold text-secondary-900 dark:text-white">
-							Destinations
-						</h2>
-						<button
-							type="button"
-							className="btn-primary flex items-center gap-2"
-							onClick={() => setDestModal({ open: true, editing: null })}
-						>
-							<Plus className="h-4 w-4" /> Add destination
-						</button>
-					</div>
+					<h2 className="text-lg font-semibold text-secondary-900 dark:text-white">
+						Destinations
+					</h2>
 
 					{destLoading && <Loader2 className="h-5 w-5 animate-spin mx-auto" />}
 
-					{!destLoading && destinations.length === 0 && (
+					<LoadError query={destQuery} what="the destinations" />
+
+					{!destLoading && !destFailed && destinations.length === 0 && (
 						<div className="rounded-md p-4 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 text-center">
 							<p className="text-sm text-blue-800 dark:text-blue-200">
 								No destinations yet. Add one to start receiving notifications.
@@ -1770,7 +1885,7 @@ export const NotificationPanel = ({ panel }) => {
 					)}
 
 					{destinations.length > 0 && (
-						<div className="overflow-x-auto">
+						<TableShell>
 							<table className="min-w-full table-fixed divide-y divide-secondary-200 dark:divide-secondary-600">
 								<thead className="bg-secondary-50 dark:bg-secondary-700">
 									<tr>
@@ -1802,25 +1917,18 @@ export const NotificationPanel = ({ panel }) => {
 												</td>
 												<td className={TD}>{d.display_name}</td>
 												<td className={TD}>
-													<button
-														type="button"
-														onClick={() =>
+													<Toggle
+														checked={Boolean(d.enabled)}
+														onChange={(value) =>
 															updateDest.mutate({
 																id: d.id,
-																body: { enabled: !d.enabled },
+																body: { enabled: value },
 															})
 														}
 														disabled={updateDest.isPending}
-														className={`relative inline-flex h-5 w-9 items-center rounded-md transition-colors focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 ${
-															d.enabled
-																? "bg-primary-600 dark:bg-primary-500"
-																: "bg-secondary-200 dark:bg-secondary-600"
-														} disabled:opacity-50`}
-													>
-														<span
-															className={`inline-block h-3 w-3 transform rounded-md bg-white transition-transform ${d.enabled ? "translate-x-5" : "translate-x-1"}`}
-														/>
-													</button>
+														size="sm"
+														ariaLabel={`Enable ${d.display_name}`}
+													/>
 												</td>
 												<td className={`${TD} flex items-center gap-2`}>
 													{!isBuiltIn && (
@@ -1864,7 +1972,7 @@ export const NotificationPanel = ({ panel }) => {
 									})}
 								</tbody>
 							</table>
-						</div>
+						</TableShell>
 					)}
 				</div>
 			)}
@@ -1872,34 +1980,64 @@ export const NotificationPanel = ({ panel }) => {
 			{/* ── Event Rules ── */}
 			{showRoutes && canManage && (
 				<div className="card p-4 md:p-6 space-y-4">
-					<div className="flex items-center justify-between">
-						<h2 className="text-lg font-semibold text-secondary-900 dark:text-white">
-							Event Rules
-						</h2>
-						<button
-							type="button"
-							className="btn-primary flex items-center gap-2"
-							onClick={() => setRouteModal({ open: true, editing: null })}
-							disabled={destinations.length === 0}
-						>
-							<Plus className="h-4 w-4" /> Add event rule
-						</button>
-					</div>
+					<h2 className="text-lg font-semibold text-secondary-900 dark:text-white">
+						Event Rules
+					</h2>
 
 					{routesLoading && (
 						<Loader2 className="h-5 w-5 animate-spin mx-auto" />
 					)}
 
-					{!routesLoading && routes.length === 0 && destinations.length > 0 && (
-						<div className="rounded-md p-4 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 text-center">
-							<p className="text-sm text-blue-800 dark:text-blue-200">
-								No event rules yet. Event rules map events to destinations.
-							</p>
-						</div>
-					)}
+					<LoadError
+						query={routesQuery}
+						what="the event rules"
+						onDelete={({ id, name }) =>
+							askDeleteRoute(
+								id,
+								name
+									? `Delete this event rule for the destination "${name}"?`
+									: "Delete this event rule?",
+							)
+						}
+					/>
+					<LoadError query={destQuery} what="the destinations" compact />
+
+					{!routesLoading &&
+						!routesFailed &&
+						destinations.some((d) => d.id === INTERNAL_ALERTS_ID) &&
+						unroutedFailures.length > 0 && (
+							<div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 rounded-md p-4 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800">
+								<p className="text-sm text-blue-800 dark:text-blue-200">
+									{unroutedFailuresMessage(unroutedFailures)}
+								</p>
+								<button
+									type="button"
+									className="btn-outline flex-shrink-0 min-h-[44px] md:min-h-0"
+									onClick={() => routeFailures.mutate(unroutedFailures)}
+									disabled={routeFailures.isPending}
+								>
+									{routeFailures.isPending ? (
+										<RefreshCw className="h-4 w-4 animate-spin" />
+									) : (
+										"Send to Internal Alerts"
+									)}
+								</button>
+							</div>
+						)}
+
+					{!routesLoading &&
+						!routesFailed &&
+						routes.length === 0 &&
+						destinations.length > 0 && (
+							<div className="rounded-md p-4 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 text-center">
+								<p className="text-sm text-blue-800 dark:text-blue-200">
+									No event rules yet. Event rules map events to destinations.
+								</p>
+							</div>
+						)}
 
 					{routes.length > 0 && (
-						<div className="overflow-x-auto">
+						<TableShell>
 							<table className="min-w-full table-fixed divide-y divide-secondary-200 dark:divide-secondary-600">
 								<thead className="bg-secondary-50 dark:bg-secondary-700">
 									<tr>
@@ -1925,9 +2063,7 @@ export const NotificationPanel = ({ panel }) => {
 												row.event_types.includes("*")
 													? "All events"
 													: Array.isArray(row.event_types)
-														? row.event_types
-																.map((e) => e.replace(/_/g, " "))
-																.join(", ")
+														? row.event_types.map(formatAlertType).join(", ")
 														: "All events"}
 											</td>
 											<td className={TD}>
@@ -1973,16 +2109,9 @@ export const NotificationPanel = ({ panel }) => {
 												<button
 													type="button"
 													className="text-red-600 hover:text-red-700 inline-flex items-center gap-1 text-xs"
-													onClick={async () => {
-														if (
-															await confirm({
-																title: "Delete route",
-																message: "Delete this event route?",
-																confirmLabel: "Delete route",
-															})
-														)
-															deleteRoute.mutate(row.id);
-													}}
+													onClick={() =>
+														askDeleteRoute(row.id, "Delete this event route?")
+													}
 												>
 													<Trash2 className="h-3.5 w-3.5" />
 												</button>
@@ -1991,7 +2120,7 @@ export const NotificationPanel = ({ panel }) => {
 									))}
 								</tbody>
 							</table>
-						</div>
+						</TableShell>
 					)}
 				</div>
 			)}
@@ -1999,34 +2128,33 @@ export const NotificationPanel = ({ panel }) => {
 			{/* ── Scheduled Reports ── */}
 			{showReports && canManage && (
 				<div className="card p-4 md:p-6 space-y-4">
-					<div className="flex items-center justify-between">
-						<h2 className="text-lg font-semibold text-secondary-900 dark:text-white">
-							Scheduled reports
-						</h2>
-						<button
-							type="button"
-							className="btn-primary flex items-center gap-2"
-							onClick={() => setReportModal({ open: true, editing: null })}
-							disabled={destinations.length === 0}
-						>
-							<Plus className="h-4 w-4" /> New report
-						</button>
-					</div>
+					<h2 className="text-lg font-semibold text-secondary-900 dark:text-white">
+						Scheduled reports
+					</h2>
 
 					{reportsLoading && (
 						<Loader2 className="h-5 w-5 animate-spin mx-auto" />
 					)}
 
-					{!reportsLoading && scheduledReports.length === 0 && (
-						<div className="rounded-md p-4 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 text-center">
-							<p className="text-sm text-blue-800 dark:text-blue-200">
-								No scheduled reports yet.
-							</p>
-						</div>
-					)}
+					<LoadError
+						query={reportsQuery}
+						what="the scheduled reports"
+						onDelete={askDeleteReport}
+					/>
+					<LoadError query={destQuery} what="the destinations" compact />
+
+					{!reportsLoading &&
+						!failedToLoad(reportsQuery) &&
+						scheduledReports.length === 0 && (
+							<div className="rounded-md p-4 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 text-center">
+								<p className="text-sm text-blue-800 dark:text-blue-200">
+									No scheduled reports yet.
+								</p>
+							</div>
+						)}
 
 					{scheduledReports.length > 0 && (
-						<div className="overflow-x-auto">
+						<TableShell>
 							<table className="min-w-full table-fixed divide-y divide-secondary-200 dark:divide-secondary-600">
 								<thead className="bg-secondary-50 dark:bg-secondary-700">
 									<tr>
@@ -2089,16 +2217,7 @@ export const NotificationPanel = ({ panel }) => {
 												<button
 													type="button"
 													className="text-red-600 hover:text-red-700 inline-flex items-center gap-1 text-xs"
-													onClick={async () => {
-														if (
-															await confirm({
-																title: "Delete scheduled report",
-																message: `Delete the scheduled report "${r.name}"?`,
-																confirmLabel: "Delete report",
-															})
-														)
-															deleteReport.mutate(r.id);
-													}}
+													onClick={() => askDeleteReport(r)}
 												>
 													<Trash2 className="h-3.5 w-3.5" />
 												</button>
@@ -2107,7 +2226,7 @@ export const NotificationPanel = ({ panel }) => {
 									))}
 								</tbody>
 							</table>
-						</div>
+						</TableShell>
 					)}
 				</div>
 			)}
@@ -2122,13 +2241,16 @@ export const NotificationPanel = ({ panel }) => {
 						{logLoading && <Loader2 className="h-5 w-5 animate-spin" />}
 					</div>
 
-					{!logLoading && deliveryLog.length === 0 ? (
+					<LoadError query={logQuery} what="the delivery log" />
+
+					{failedToLoad(logQuery) ? null : !logLoading &&
+						deliveryLog.length === 0 ? (
 						<p className="text-sm text-secondary-500">
 							No delivery entries yet.
 						</p>
 					) : (
 						<>
-							<div className="overflow-x-auto">
+							<TableShell>
 								<table className="min-w-full table-fixed divide-y divide-secondary-200 dark:divide-secondary-600">
 									<thead className="bg-secondary-50 dark:bg-secondary-700">
 										<tr>
@@ -2152,7 +2274,9 @@ export const NotificationPanel = ({ panel }) => {
 														: " -"}
 												</td>
 												<td className="px-4 py-2">{statusBadge(row.status)}</td>
-												<td className={TD}>{row.event_type}</td>
+												<td className={TD}>
+													{formatAlertType(row.event_type)}
+												</td>
 												<td className={TD}>
 													{destNameMap[row.destination_id] ||
 														row.destination_id}
@@ -2184,20 +2308,20 @@ export const NotificationPanel = ({ panel }) => {
 																{rt}:{rid}
 															</Link>
 														) : (
-															<span>
-																{rt}:{rid || " -"}
-															</span>
+															<span>{rt ? `${rt}:${rid || " -"}` : " -"}</span>
 														);
 													})()}
 												</td>
-												<td className="px-4 py-2 text-sm text-red-600 dark:text-red-400 max-w-xs break-words whitespace-normal">
+												<td
+													className={`px-4 py-2 text-sm max-w-xs break-words whitespace-normal ${row.status === "held_back" ? "text-secondary-700 dark:text-secondary-200" : "text-red-600 dark:text-red-400"}`}
+												>
 													{row.error_message || " -"}
 												</td>
 											</tr>
 										))}
 									</tbody>
 								</table>
-							</div>
+							</TableShell>
 							<div className="flex items-center justify-between pt-2">
 								<p className="text-xs text-secondary-500">
 									Page {logPage + 1}
@@ -2253,6 +2377,8 @@ export const NotificationPanel = ({ panel }) => {
 				destinations={destinations}
 				hostGroups={hostGroupOptions}
 				hosts={hostOptions}
+				listQueries={[groupsQuery, hostsQuery]}
+				destQuery={destQuery}
 				isPending={createRoute.isPending || updateRoute.isPending}
 			/>
 			<ReportModal
@@ -2262,6 +2388,8 @@ export const NotificationPanel = ({ panel }) => {
 				onSave={handleReportSave}
 				editingReport={reportModal.editing}
 				destinations={destinations}
+				groupsQuery={groupsQuery}
+				destQuery={destQuery}
 				hostGroups={hostGroupOptions}
 				isPending={createReport.isPending || updateReport.isPending}
 			/>

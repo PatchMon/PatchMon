@@ -23,5 +23,7 @@ func StoreAppPatchability(patchable bool, reason, patchSource string, agentVersi
 }
 
 func (p *Patchability) applyStoreAppGate(agentVersion *string) {
+	storeApp := p.NotPatchableReason == NotPatchableStoreApp
 	p.Patchable, p.NotPatchableReason = StoreAppPatchability(p.Patchable, p.NotPatchableReason, p.PatchSource, agentVersion)
+	p.PatchAllLeftOut = patchAllLeftOut(*p, storeApp)
 }

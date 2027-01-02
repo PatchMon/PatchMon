@@ -11,6 +11,38 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countDeprecatedHostsByPackageIDs = `-- name: CountDeprecatedHostsByPackageIDs :many
+SELECT package_id, COUNT(*)::int AS host_count
+FROM host_packages
+WHERE package_id = ANY($1::text[]) AND (deprecated OR disabled)
+GROUP BY package_id
+`
+
+type CountDeprecatedHostsByPackageIDsRow struct {
+	PackageID string `json:"package_id"`
+	HostCount int32  `json:"host_count"`
+}
+
+func (q *Queries) CountDeprecatedHostsByPackageIDs(ctx context.Context, packageIds []string) ([]CountDeprecatedHostsByPackageIDsRow, error) {
+	rows, err := q.db.Query(ctx, countDeprecatedHostsByPackageIDs, packageIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CountDeprecatedHostsByPackageIDsRow
+	for rows.Next() {
+		var i CountDeprecatedHostsByPackageIDsRow
+		if err := rows.Scan(&i.PackageID, &i.HostCount); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const countHostsForPackage = `-- name: CountHostsForPackage :one
 SELECT COUNT(*)::int FROM host_packages hp
 JOIN hosts h ON h.id = hp.host_id
@@ -32,6 +64,18 @@ func (q *Queries) CountHostsForPackage(ctx context.Context, arg CountHostsForPac
 	return column_1, err
 }
 
+const countNeedingUpdates = `-- name: CountNeedingUpdates :one
+SELECT COUNT(*) FROM host_packages WHERE needs_update = true
+`
+
+// How many rows ListNeedingUpdates reads.
+func (q *Queries) CountNeedingUpdates(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, countNeedingUpdates)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const deletePackagesByIDs = `-- name: DeletePackagesByIDs :exec
 DELETE FROM packages WHERE id = ANY($1::text[])
 `
@@ -42,7 +86,10 @@ func (q *Queries) DeletePackagesByIDs(ctx context.Context, dollar_1 []string) er
 }
 
 const getCategories = `-- name: GetCategories :many
-SELECT DISTINCT category FROM packages WHERE category IS NOT NULL AND category != '' ORDER BY category
+SELECT category FROM packages WHERE category IS NOT NULL AND category != ''
+UNION
+SELECT category FROM host_packages WHERE category IS NOT NULL AND category != ''
+ORDER BY category
 `
 
 func (q *Queries) GetCategories(ctx context.Context) ([]*string, error) {
@@ -112,7 +159,8 @@ const getHostPackagesWithHostsByPackageID = `-- name: GetHostPackagesWithHostsBy
 
 SELECT hp.id, hp.host_id, hp.package_id, hp.current_version, hp.available_version,
     hp.needs_update, hp.is_security_update, hp.last_checked,
-    hp.source_repository_id,
+    hp.source_repository_id, hp.installed_on_request,
+    hp.homepage, hp.deprecated, hp.disabled, hp.deprecation_reason, hp.auto_updates, hp.category AS host_category,
     r.name as source_repo_name, r.url as source_repo_url,
     h.friendly_name as host_friendly_name, h.hostname as host_hostname, h.ip as host_ip,
     h.os_type as host_os_type, h.os_version as host_os_version,
@@ -150,6 +198,13 @@ type GetHostPackagesWithHostsByPackageIDRow struct {
 	IsSecurityUpdate   bool             `json:"is_security_update"`
 	LastChecked        pgtype.Timestamp `json:"last_checked"`
 	SourceRepositoryID *string          `json:"source_repository_id"`
+	InstalledOnRequest *bool            `json:"installed_on_request"`
+	Homepage           *string          `json:"homepage"`
+	Deprecated         bool             `json:"deprecated"`
+	Disabled           bool             `json:"disabled"`
+	DeprecationReason  *string          `json:"deprecation_reason"`
+	AutoUpdates        bool             `json:"auto_updates"`
+	HostCategory       *string          `json:"host_category"`
 	SourceRepoName     *string          `json:"source_repo_name"`
 	SourceRepoUrl      *string          `json:"source_repo_url"`
 	HostFriendlyName   string           `json:"host_friendly_name"`
@@ -212,6 +267,13 @@ func (q *Queries) GetHostPackagesWithHostsByPackageID(ctx context.Context, packa
 			&i.IsSecurityUpdate,
 			&i.LastChecked,
 			&i.SourceRepositoryID,
+			&i.InstalledOnRequest,
+			&i.Homepage,
+			&i.Deprecated,
+			&i.Disabled,
+			&i.DeprecationReason,
+			&i.AutoUpdates,
+			&i.HostCategory,
 			&i.SourceRepoName,
 			&i.SourceRepoUrl,
 			&i.HostFriendlyName,
@@ -243,7 +305,8 @@ func (q *Queries) GetHostPackagesWithHostsByPackageID(ctx context.Context, packa
 const getHostRefsForPackageIDs = `-- name: GetHostRefsForPackageIDs :many
 WITH ranked_refs AS (
     SELECT hp.package_id, h.id as host_id, h.friendly_name, h.os_type, h.agent_version,
-        hp.current_version, hp.available_version, hp.needs_update, hp.is_security_update,
+        hp.current_version, hp.available_version, hp.needs_update, hp.is_security_update, hp.installed_on_request,
+        hp.homepage, hp.deprecated, hp.disabled, hp.deprecation_reason, hp.auto_updates, hp.category AS host_category,
         (CASE WHEN h.os_type ILIKE '%windows%'
             THEN hp.needs_update AND (hp.wua_guid IS NOT NULL OR hp.winget_id IS NOT NULL) AND NOT COALESCE(hp.winget_pinned, false) AND NOT COALESCE(hp.winget_store_app, false)
             ELSE hp.needs_update END)::boolean AS patchable,
@@ -269,7 +332,8 @@ WITH ranked_refs AS (
     WHERE hp.package_id = ANY($1::text[])
     AND ($2::text IS NULL OR hp.host_id = $2)
 )
-SELECT package_id, host_id, friendly_name, os_type, agent_version, current_version, available_version, needs_update, is_security_update,
+SELECT package_id, host_id, friendly_name, os_type, agent_version, current_version, available_version, needs_update, is_security_update, installed_on_request,
+    homepage, deprecated, disabled, deprecation_reason, auto_updates, host_category,
     patchable, not_patchable_reason, patch_source, wua_browse_only, wua_update_type, is_feature_upgrade, pending_restart
 FROM ranked_refs
 WHERE rn <= 10
@@ -291,6 +355,13 @@ type GetHostRefsForPackageIDsRow struct {
 	AvailableVersion   *string `json:"available_version"`
 	NeedsUpdate        bool    `json:"needs_update"`
 	IsSecurityUpdate   bool    `json:"is_security_update"`
+	InstalledOnRequest *bool   `json:"installed_on_request"`
+	Homepage           *string `json:"homepage"`
+	Deprecated         bool    `json:"deprecated"`
+	Disabled           bool    `json:"disabled"`
+	DeprecationReason  *string `json:"deprecation_reason"`
+	AutoUpdates        bool    `json:"auto_updates"`
+	HostCategory       *string `json:"host_category"`
 	Patchable          bool    `json:"patchable"`
 	NotPatchableReason string  `json:"not_patchable_reason"`
 	PatchSource        string  `json:"patch_source"`
@@ -319,6 +390,13 @@ func (q *Queries) GetHostRefsForPackageIDs(ctx context.Context, arg GetHostRefsF
 			&i.AvailableVersion,
 			&i.NeedsUpdate,
 			&i.IsSecurityUpdate,
+			&i.InstalledOnRequest,
+			&i.Homepage,
+			&i.Deprecated,
+			&i.Disabled,
+			&i.DeprecationReason,
+			&i.AutoUpdates,
+			&i.HostCategory,
 			&i.Patchable,
 			&i.NotPatchableReason,
 			&i.PatchSource,
@@ -443,7 +521,8 @@ func (q *Queries) GetSourceReposByPackageIDs(ctx context.Context, arg GetSourceR
 const listHostsForPackage = `-- name: ListHostsForPackage :many
 SELECT h.id, h.friendly_name, h.hostname, h.os_type, h.os_version, h.package_manager, h.last_update, h.needs_reboot, h.reboot_reason, h.agent_version,
     hp.current_version, hp.available_version, hp.needs_update, hp.is_security_update, hp.last_checked,
-    hp.source_repository_id, r.name as source_repo_name,
+    hp.source_repository_id, r.name as source_repo_name, hp.installed_on_request,
+    hp.homepage, hp.deprecated, hp.disabled, hp.deprecation_reason, hp.auto_updates, hp.category AS host_category,
     (CASE WHEN h.os_type ILIKE '%windows%'
         THEN hp.needs_update AND (hp.wua_guid IS NOT NULL OR hp.winget_id IS NOT NULL) AND NOT COALESCE(hp.winget_pinned, false) AND NOT COALESCE(hp.winget_store_app, false)
         ELSE hp.needs_update END)::boolean AS patchable,
@@ -496,6 +575,13 @@ type ListHostsForPackageRow struct {
 	LastChecked        pgtype.Timestamp `json:"last_checked"`
 	SourceRepositoryID *string          `json:"source_repository_id"`
 	SourceRepoName     *string          `json:"source_repo_name"`
+	InstalledOnRequest *bool            `json:"installed_on_request"`
+	Homepage           *string          `json:"homepage"`
+	Deprecated         bool             `json:"deprecated"`
+	Disabled           bool             `json:"disabled"`
+	DeprecationReason  *string          `json:"deprecation_reason"`
+	AutoUpdates        bool             `json:"auto_updates"`
+	HostCategory       *string          `json:"host_category"`
 	Patchable          bool             `json:"patchable"`
 	NotPatchableReason string           `json:"not_patchable_reason"`
 	PatchSource        string           `json:"patch_source"`
@@ -538,6 +624,13 @@ func (q *Queries) ListHostsForPackage(ctx context.Context, arg ListHostsForPacka
 			&i.LastChecked,
 			&i.SourceRepositoryID,
 			&i.SourceRepoName,
+			&i.InstalledOnRequest,
+			&i.Homepage,
+			&i.Deprecated,
+			&i.Disabled,
+			&i.DeprecationReason,
+			&i.AutoUpdates,
+			&i.HostCategory,
 			&i.Patchable,
 			&i.NotPatchableReason,
 			&i.PatchSource,
@@ -557,7 +650,7 @@ func (q *Queries) ListHostsForPackage(ctx context.Context, arg ListHostsForPacka
 }
 
 const listNeedingUpdates = `-- name: ListNeedingUpdates :many
-SELECT p.id as pkg_id, p.name as pkg_name, p.description, p.category, p.latest_version,
+SELECT p.id as pkg_id, p.name as pkg_name, p.category, p.latest_version,
     hp.current_version, hp.available_version, hp.is_security_update,
     h.id as host_id, h.friendly_name, h.os_type
 FROM packages p
@@ -569,7 +662,6 @@ ORDER BY p.name
 type ListNeedingUpdatesRow struct {
 	PkgID            string  `json:"pkg_id"`
 	PkgName          string  `json:"pkg_name"`
-	Description      *string `json:"description"`
 	Category         *string `json:"category"`
 	LatestVersion    *string `json:"latest_version"`
 	CurrentVersion   string  `json:"current_version"`
@@ -592,7 +684,6 @@ func (q *Queries) ListNeedingUpdates(ctx context.Context) ([]ListNeedingUpdatesR
 		if err := rows.Scan(
 			&i.PkgID,
 			&i.PkgName,
-			&i.Description,
 			&i.Category,
 			&i.LatestVersion,
 			&i.CurrentVersion,
@@ -613,37 +704,23 @@ func (q *Queries) ListNeedingUpdates(ctx context.Context) ([]ListNeedingUpdatesR
 }
 
 const listOrphanedPackages = `-- name: ListOrphanedPackages :many
-SELECT id, name, description, category, latest_version FROM packages p
+SELECT id FROM packages p
 WHERE NOT EXISTS (SELECT 1 FROM host_packages hp WHERE hp.package_id = p.id)
 `
 
-type ListOrphanedPackagesRow struct {
-	ID            string  `json:"id"`
-	Name          string  `json:"name"`
-	Description   *string `json:"description"`
-	Category      *string `json:"category"`
-	LatestVersion *string `json:"latest_version"`
-}
-
-func (q *Queries) ListOrphanedPackages(ctx context.Context) ([]ListOrphanedPackagesRow, error) {
+func (q *Queries) ListOrphanedPackages(ctx context.Context) ([]string, error) {
 	rows, err := q.db.Query(ctx, listOrphanedPackages)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListOrphanedPackagesRow
+	var items []string
 	for rows.Next() {
-		var i ListOrphanedPackagesRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.Name,
-			&i.Description,
-			&i.Category,
-			&i.LatestVersion,
-		); err != nil {
+		var id string
+		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
-		items = append(items, i)
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -670,6 +747,57 @@ func (q *Queries) ListPackageIDsByNames(ctx context.Context, names []string) ([]
 	for rows.Next() {
 		var i ListPackageIDsByNamesRow
 		if err := rows.Scan(&i.ID, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const topSecurityPackages = `-- name: TopSecurityPackages :many
+SELECT p.id, p.name, p.category, p.latest_version, COUNT(*)::int AS affected_hosts
+FROM packages p
+JOIN host_packages hp ON hp.package_id = p.id AND hp.needs_update = true
+WHERE $1::text[] IS NULL OR hp.host_id = ANY($1::text[])
+GROUP BY p.id, p.name, p.category, p.latest_version
+HAVING bool_or(hp.is_security_update)
+ORDER BY affected_hosts DESC, p.name
+LIMIT $2::int
+`
+
+type TopSecurityPackagesParams struct {
+	HostIds  []string `json:"host_ids"`
+	RowLimit int32    `json:"row_limit"`
+}
+
+type TopSecurityPackagesRow struct {
+	ID            string  `json:"id"`
+	Name          string  `json:"name"`
+	Category      *string `json:"category"`
+	LatestVersion *string `json:"latest_version"`
+	AffectedHosts int32   `json:"affected_hosts"`
+}
+
+// The packages with security updates that are pending on the most hosts, of all hosts or of host_ids.
+func (q *Queries) TopSecurityPackages(ctx context.Context, arg TopSecurityPackagesParams) ([]TopSecurityPackagesRow, error) {
+	rows, err := q.db.Query(ctx, topSecurityPackages, arg.HostIds, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TopSecurityPackagesRow
+	for rows.Next() {
+		var i TopSecurityPackagesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Category,
+			&i.LatestVersion,
+			&i.AffectedHosts,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

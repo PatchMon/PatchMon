@@ -1,0 +1,7 @@
+{
+	"error": "server_ambiguous",
+	"error_description": "More than one record has this licence.",
+	"reason": null,
+	"fields": null,
+	"retry_after": null
+}

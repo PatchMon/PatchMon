@@ -1,22 +1,31 @@
 import {
+	BadgeCheck,
 	BellRing,
 	Bot,
 	Boxes,
+	CalendarDays,
+	CalendarPlus,
 	Container,
+	CreditCard,
 	Crown,
 	Download,
 	Eye,
 	FileBarChart,
 	LayoutDashboard,
+	LifeBuoy,
 	MailCheck,
+	Network,
 	Package,
 	PackageSearch,
 	PencilRuler,
+	RotateCcw,
+	ScrollText,
 	Send,
 	Server,
 	Settings,
 	ShieldCheck,
 	Terminal,
+	UserCheck,
 	UserCog,
 	Users,
 	Wrench,
@@ -34,7 +43,7 @@ export const PERMISSION_GROUPS = [
 		id: "monitoring",
 		name: "Monitoring & Visibility",
 		description:
-			"Read-only access to dashboards, hosts, packages, reports, and logs",
+			"Read-only access to dashboards, hosts, packages, reports, and logs, and the Support page",
 		riskLevel: RISK_LEVELS.LOW,
 		icon: Eye,
 		permissions: [
@@ -63,17 +72,32 @@ export const PERMISSION_GROUPS = [
 				icon: FileBarChart,
 			},
 			{
+				key: "can_view_calendar",
+				label: "View Calendar",
+				description:
+					"Open the calendar. Each type of event still needs its own view permission",
+				icon: CalendarDays,
+			},
+			{
 				key: "can_view_notification_logs",
 				label: "View Notification Logs",
 				description: "View notification delivery history and status",
 				icon: MailCheck,
+			},
+			{
+				key: "can_use_support",
+				label: "Use Support",
+				description: "Open the Support page and raise support requests",
+				icon: LifeBuoy,
+				defaultOn: true,
 			},
 		],
 	},
 	{
 		id: "infrastructure",
 		name: "Host & Infrastructure",
-		description: "Create, modify, and delete hosts, packages, and containers",
+		description:
+			"Create, modify, and delete hosts, packages, and containers, and copy calendar events to outside calendar apps",
 		riskLevel: RISK_LEVELS.MEDIUM,
 		icon: PencilRuler,
 		permissions: [
@@ -96,6 +120,13 @@ export const PERMISSION_GROUPS = [
 				description: "Delete Docker containers, images, volumes, and networks",
 				icon: Container,
 			},
+			{
+				key: "can_subscribe_calendar",
+				label: "Subscribe to Calendar",
+				description:
+					"Create calendar subscriptions that copy events to an outside calendar app. Needs View Calendar",
+				icon: CalendarPlus,
+			},
 		],
 	},
 	{
@@ -109,8 +140,30 @@ export const PERMISSION_GROUPS = [
 			{
 				key: "can_manage_patching",
 				label: "Manage Patching",
-				description: "Trigger patches, approve runs, manage patch policies",
+				description:
+					"Trigger patches, approve runs, set automatic patching in host policies",
 				icon: Wrench,
+			},
+			{
+				key: "can_manage_policies",
+				label: "Manage Policies",
+				description:
+					"Create, edit, reorder and assign host policies, and set per-host overrides",
+				icon: ScrollText,
+			},
+			{
+				key: "can_manage_approval_rules",
+				label: "Manage Approval Rules",
+				description:
+					"Turn off four-eyes approval (a second approver) on hosts that have it",
+				icon: UserCheck,
+			},
+			{
+				key: "can_reboot_hosts",
+				label: "Reboot Hosts",
+				description:
+					"Reboot hosts on demand and choose to reboot after patching",
+				icon: RotateCcw,
 			},
 			{
 				key: "can_manage_compliance",
@@ -134,7 +187,7 @@ export const PERMISSION_GROUPS = [
 			{
 				key: "can_use_remote_access",
 				label: "Remote Access",
-				description: "SSH and RDP terminal access to managed hosts",
+				description: "SSH terminal access to managed hosts",
 				icon: Terminal,
 			},
 		],
@@ -143,7 +196,7 @@ export const PERMISSION_GROUPS = [
 		id: "administration",
 		name: "Administration",
 		description:
-			"Organization-level control: users, settings, notifications, data export",
+			"Organisation-level control: users, settings, licence, billing, notifications, fleet, data export",
 		riskLevel: RISK_LEVELS.HIGH,
 		icon: Crown,
 		permissions: [
@@ -179,6 +232,33 @@ export const PERMISSION_GROUPS = [
 				icon: Send,
 			},
 			{
+				key: "can_manage_license",
+				label: "Manage licence",
+				description: "Activate, upload, refresh and remove the licence",
+				icon: BadgeCheck,
+			},
+			{
+				key: "can_manage_billing",
+				label: "Manage billing",
+				description:
+					"Open Settings > Billing. On PatchMon Cloud, also see the billing summary and payment details",
+				icon: CreditCard,
+			},
+			{
+				key: "can_view_fleet",
+				label: "View Fleet",
+				description:
+					"Open the Fleet page: every client's name, address, status and counts",
+				icon: Network,
+			},
+			{
+				key: "can_manage_fleet",
+				label: "Manage Fleet",
+				description:
+					"Add clients to the fleet, confirm the servers that join, and remove them",
+				icon: Network,
+			},
+			{
 				key: "can_export_data",
 				label: "Export Data",
 				description: "Download and export data and reports",
@@ -188,10 +268,22 @@ export const PERMISSION_GROUPS = [
 	},
 ];
 
-export const countPermissions = (roleObj) => {
+const DEFAULT_ON_PERMISSIONS = Object.fromEntries(
+	PERMISSION_GROUPS.flatMap((g) => g.permissions)
+		.filter((p) => p.defaultOn)
+		.map((p) => [p.key, true]),
+);
+
+export const withPermissionDefaults = (roleObj) => {
+	const role = { ...roleObj };
+	for (const key of Object.keys(DEFAULT_ON_PERMISSIONS)) role[key] ??= true;
+	return role;
+};
+
+export const countPermissions = (roleObj, groups = PERMISSION_GROUPS) => {
 	let enabled = 0;
 	let total = 0;
-	for (const group of PERMISSION_GROUPS) {
+	for (const group of groups) {
 		for (const perm of group.permissions) {
 			total++;
 			if (roleObj[perm.key]) enabled++;
@@ -240,7 +332,7 @@ const buildPreset = (predicate) => {
 	const data = {};
 	for (const g of PERMISSION_GROUPS) {
 		for (const p of g.permissions) {
-			data[p.key] = predicate(g);
+			data[p.key] = predicate(g, p);
 		}
 	}
 	return data;
@@ -248,7 +340,15 @@ const buildPreset = (predicate) => {
 
 export const ROLE_PRESETS = {
 	readonly: buildPreset((g) => g.id === "monitoring"),
-	operator: buildPreset((g) => g.id !== "administration"),
+	operator: buildPreset(
+		(g, p) =>
+			g.id !== "administration" && p.key !== "can_manage_approval_rules",
+	),
 	admin: buildPreset(() => true),
 	clear: buildPreset(() => false),
+};
+
+export const NEW_ROLE_PERMISSIONS = {
+	...ROLE_PRESETS.clear,
+	...DEFAULT_ON_PERMISSIONS,
 };

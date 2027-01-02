@@ -6,18 +6,25 @@ import {
 	Code,
 	Download,
 	ExternalLink,
+	RefreshCw,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { formatDate, settingsAPI, versionAPI } from "../../utils/api";
+import { failedToLoad } from "../../utils/loadErrors";
+import LoadError from "../LoadError";
+import PageHeader, { HeaderActionButton } from "../layout/PageHeader";
+import Toggle from "../ui/Toggle";
 
 const VersionUpdateTab = () => {
 	const queryClient = useQueryClient();
 
 	// Fetch current settings
-	const { data: settings, isLoading: settingsLoading } = useQuery({
+	const settingsQuery = useQuery({
 		queryKey: ["settings"],
 		queryFn: () => settingsAPI.get().then((res) => res.data),
 	});
+	const { data: settings, isLoading: settingsLoading } = settingsQuery;
+	const settingsFailed = failedToLoad(settingsQuery);
 
 	// Update settings mutation
 	const updateSettingsMutation = useMutation({
@@ -102,13 +109,18 @@ const VersionUpdateTab = () => {
 
 	return (
 		<div className="space-y-6">
-			<div className="flex items-center mb-6">
-				<Code className="h-6 w-6 text-primary-600 mr-3" />
-				<h2 className="text-xl font-semibold text-secondary-900 dark:text-white">
-					Server Version Information
-				</h2>
-			</div>
-
+			<PageHeader
+				actions={
+					<HeaderActionButton
+						icon={RefreshCw}
+						label={versionInfo.checking ? "Checking..." : "Check for Updates"}
+						onClick={checkForUpdates}
+						disabled={versionInfo.checking}
+						spinning={versionInfo.checking}
+						primary
+					/>
+				}
+			/>
 			<div className="bg-secondary-50 dark:bg-secondary-700 rounded-lg p-6">
 				<h3 className="text-lg font-medium text-secondary-900 dark:text-white mb-4">
 					Version Information
@@ -124,48 +136,21 @@ const VersionUpdateTab = () => {
 
 				{/* Toggle for showing GitHub version on login */}
 				<div className="bg-white dark:bg-secondary-800 rounded-lg p-4 border border-secondary-200 dark:border-secondary-600 mb-6">
-					<div className="flex items-center justify-between">
-						<div className="flex-1">
-							<label
-								htmlFor="show-github-version-toggle"
-								className="text-sm font-medium text-secondary-900 dark:text-white cursor-pointer"
-							>
-								Show GitHub Version / Release Notes on Login Screen
-							</label>
-							<p className="text-xs text-secondary-500 dark:text-white mt-1">
-								When enabled, the login screen will display the latest GitHub
-								release version and release notes information. When disabled,
-								the installed server version is not shown to signed-out
-								visitors.
-							</p>
-						</div>
-						<button
-							type="button"
-							id="show-github-version-toggle"
-							onClick={() => {
-								const newValue = !settings?.show_github_version_on_login;
-								updateSettingsMutation.mutate({
-									showGithubVersionOnLogin: newValue,
-								});
-							}}
-							disabled={settingsLoading || updateSettingsMutation.isPending}
-							className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-md border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 ${
-								settings?.show_github_version_on_login !== false
-									? "bg-primary-600"
-									: "bg-secondary-300 dark:bg-secondary-600"
-							} ${settingsLoading || updateSettingsMutation.isPending ? "opacity-50 cursor-not-allowed" : ""}`}
-							role="switch"
-							aria-checked={settings?.show_github_version_on_login !== false}
-						>
-							<span
-								className={`pointer-events-none inline-block h-5 w-5 transform rounded-md bg-white shadow ring-0 transition duration-200 ease-in-out ${
-									settings?.show_github_version_on_login !== false
-										? "translate-x-5"
-										: "translate-x-0"
-								}`}
-							/>
-						</button>
-					</div>
+					<Toggle
+						id="show-github-version-toggle"
+						checked={
+							!settingsFailed &&
+							settings?.show_github_version_on_login !== false
+						}
+						onChange={(value) =>
+							updateSettingsMutation.mutate({ showGithubVersionOnLogin: value })
+						}
+						disabled={settingsLoading || settingsFailed}
+						loading={updateSettingsMutation.isPending}
+						label="Show GitHub Version / Release Notes on Login Screen"
+						description="When enabled, the login screen will display the latest GitHub release version and release notes information. When disabled, the installed server version is not shown to signed-out visitors."
+					/>
+					<LoadError query={settingsQuery} what="this setting" compact />
 				</div>
 
 				<div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -282,18 +267,6 @@ const VersionUpdateTab = () => {
 						</p>
 					</div>
 				)}
-
-				<div className="flex items-center justify-start mt-6">
-					<button
-						type="button"
-						onClick={checkForUpdates}
-						disabled={versionInfo.checking}
-						className="btn-primary flex items-center gap-2"
-					>
-						<Download className="h-4 w-4" />
-						{versionInfo.checking ? "Checking..." : "Check for Updates"}
-					</button>
-				</div>
 
 				{versionInfo.error && (
 					<div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-700 rounded-lg p-4 mt-4">

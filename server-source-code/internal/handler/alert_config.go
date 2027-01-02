@@ -2,12 +2,15 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/jsonlimit"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
 )
 
 // AlertConfigHandler handles alert config routes.
@@ -54,6 +57,17 @@ func (h *AlertConfigHandler) GetByType(w http.ResponseWriter, r *http.Request) {
 	alertConfigSuccessData(w, alertConfigToMap(&cfg.AlertConfig, cfg.AutoAssignUser))
 }
 
+// HostDownEnabled handles GET /alerts/config/host_down/enabled: whether that alert type is on, and nothing else of it.
+func (h *AlertConfigHandler) HostDownEnabled(w http.ResponseWriter, r *http.Request) {
+	cfg, err := h.alertConfig.GetByType(r.Context(), "host_down")
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		slog.Error("alert config: host_down not read", "error", err)
+		Error(w, http.StatusInternalServerError, "Failed to load the alert setting")
+		return
+	}
+	JSON(w, http.StatusOK, map[string]bool{"enabled": err == nil && cfg.IsEnabled})
+}
+
 // Update handles PUT /alerts/config/:alertType.
 func (h *AlertConfigHandler) Update(w http.ResponseWriter, r *http.Request) {
 	alertType := chi.URLParam(r, "alertType")
@@ -69,6 +83,10 @@ func (h *AlertConfigHandler) Update(w http.ResponseWriter, r *http.Request) {
 	var req map[string]interface{}
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
+		return
+	}
+	if err := jsonlimit.CheckMap(req, alertConfigLimits); err != nil {
+		Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
@@ -99,6 +117,12 @@ func (h *AlertConfigHandler) BulkUpdate(w http.ResponseWriter, r *http.Request) 
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
 		return
+	}
+	for _, c := range req.Configs {
+		if err := jsonlimit.CheckMap(c, alertConfigLimits); err != nil {
+			Error(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 	var failed []string
 	for _, c := range req.Configs {
@@ -236,6 +260,11 @@ func applyNullableString(dst **string, req map[string]interface{}, key string) {
 			*dst = &s
 		}
 	}
+}
+
+var alertConfigLimits = map[string]int{
+	"alert_type": 255, "default_severity": 50, "auto_assign_user_id": 255, "auto_assign_rule": 255, "category": 255,
+	"auto_assign_conditions": 16 << 10, "metadata": 16 << 10,
 }
 
 func applyAlertConfigUpdate(cfg *models.AlertConfig, req map[string]interface{}) {

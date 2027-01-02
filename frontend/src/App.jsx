@@ -1,11 +1,14 @@
 import { lazy, Suspense } from "react";
-import { Outlet, Route, Routes } from "react-router-dom";
+import { Navigate, Outlet, Route, Routes, useLocation } from "react-router-dom";
 import AccountSetupRequired from "./components/AccountSetupRequired";
+import SettingsTabRedirect from "./components/compliance/SettingsTabRedirect";
+import DashboardTabs from "./components/dashboard/DashboardTabs";
+import OverviewRedirect from "./components/dashboard/OverviewRedirect";
+import { DASHBOARD_PERMISSIONS } from "./components/dashboard/useDashboardTabs";
 import ErrorBoundary from "./components/ErrorBoundary";
 import FirstTimeWizard from "./components/FirstTimeWizard";
 import Layout from "./components/Layout";
 import LogoProvider from "./components/LogoProvider";
-import ModuleGate from "./components/ModuleGate";
 import PageTransition from "./components/PageTransition";
 import ProtectedRoute from "./components/ProtectedRoute";
 import SettingsLayout from "./components/SettingsLayout";
@@ -14,64 +17,90 @@ import { isAuthPhase } from "./constants/authPhases";
 import { AuthProvider, useAuth } from "./contexts/AuthContext";
 import { ColorThemeProvider } from "./contexts/ColorThemeContext";
 import { ConfirmProvider } from "./contexts/ConfirmContext";
-import { SettingsProvider } from "./contexts/SettingsContext";
+import { SettingsProvider, useSettings } from "./contexts/SettingsContext";
 import { ThemeProvider } from "./contexts/ThemeContext";
 import { ToastProvider } from "./contexts/ToastContext";
 import { UpdateNotificationProvider } from "./contexts/UpdateNotificationContext";
+import ClientAccessUnavailable from "./ee/msp/client/ClientAccessUnavailable";
+import { FLEET_PAGE_PERMISSIONS } from "./ee/msp/fleet/fleetAccess";
+import { useClientAccess } from "./ee/msp/useClientAccess";
+import { useClientMode } from "./ee/msp/useClientMode";
+import MainOnly from "./ee/msp/workspaces/MainOnly";
+import MovedWorkspaces from "./ee/msp/workspaces/MovedWorkspaces";
 import { useSessionHeartbeat } from "./hooks/useSessionHeartbeat";
 import Automation from "./pages/Automation";
 import Compliance from "./pages/Compliance";
+import ConnectSso from "./pages/ConnectSso";
 // Eager load main nav pages for instant navigation (no loading flash)
-import Dashboard from "./pages/Dashboard";
 import Docker from "./pages/Docker";
 import Hosts from "./pages/Hosts";
 import Login from "./pages/Login";
 import Packages from "./pages/Packages";
 import Patching from "./pages/Patching";
+import PortalSignIn from "./pages/PortalSignIn";
 import Reporting from "./pages/Reporting";
 import Repositories from "./pages/Repositories";
 import SettingsUsers from "./pages/settings/SettingsUsers";
+import {
+	isPortalSignInPath,
+	PORTAL_SIGNIN_PATH,
+} from "./utils/portalAssertion";
+import { pageLoaders } from "./utils/routePrefetch";
+import {
+	BILLING_PAGE_PERMISSIONS,
+	licencePagePermissions,
+	SUPPORT_PAGE_PERMISSIONS,
+} from "./utils/serverPageAccess";
 
 // Lazy load detail/settings pages (less frequently navigated)
-const HostDetail = lazy(() => import("./pages/HostDetail"));
-const PackageDetail = lazy(() => import("./pages/PackageDetail"));
-const PatchingRunDetail = lazy(() => import("./pages/patching/RunDetail"));
-const Profile = lazy(() => import("./pages/Profile"));
-const RepositoryDetail = lazy(() => import("./pages/RepositoryDetail"));
-const ComplianceHostDetail = lazy(
-	() => import("./pages/compliance/HostDetail"),
-);
-const ComplianceRuleDetail = lazy(
-	() => import("./pages/compliance/RuleDetail"),
-);
-const DockerContainerDetail = lazy(
-	() => import("./pages/docker/ContainerDetail"),
-);
-const DockerImageDetail = lazy(() => import("./pages/docker/ImageDetail"));
-const DockerHostDetail = lazy(() => import("./pages/docker/HostDetail"));
-const DockerVolumeDetail = lazy(() => import("./pages/docker/VolumeDetail"));
-const DockerNetworkDetail = lazy(() => import("./pages/docker/NetworkDetail"));
-const SettingsHomeRedirect = lazy(
-	() => import("./pages/settings/SettingsHomeRedirect"),
-);
-const Integrations = lazy(() => import("./pages/settings/Integrations"));
-const SettingsAgentConfig = lazy(
-	() => import("./pages/settings/SettingsAgentConfig"),
-);
-const SettingsHostGroups = lazy(
-	() => import("./pages/settings/SettingsHostGroups"),
-);
-const SettingsServerConfig = lazy(
-	() => import("./pages/settings/SettingsServerConfig"),
-);
-const SettingsMetrics = lazy(() => import("./pages/settings/SettingsMetrics"));
-const EnvironmentSettings = lazy(
-	() => import("./pages/settings/EnvironmentSettings"),
-);
-const AiSettings = lazy(() => import("./pages/settings/AiSettings"));
-const DiscordSettings = lazy(() => import("./pages/settings/DiscordSettings"));
-const OidcSettings = lazy(() => import("./pages/settings/OidcSettings"));
-const Billing = lazy(() => import("./pages/Billing"));
+const HostDetail = lazy(pageLoaders.HostDetail);
+const PackageDetail = lazy(pageLoaders.PackageDetail);
+const PatchingRunDetail = lazy(pageLoaders.PatchingRunDetail);
+const Licences = lazy(pageLoaders.Licences);
+const Profile = lazy(pageLoaders.Profile);
+const RepositoryDetail = lazy(pageLoaders.RepositoryDetail);
+const ComplianceHostDetail = lazy(pageLoaders.ComplianceHostDetail);
+const ComplianceRuleDetail = lazy(pageLoaders.ComplianceRuleDetail);
+const DockerContainerDetail = lazy(pageLoaders.DockerContainerDetail);
+const DockerImageDetail = lazy(pageLoaders.DockerImageDetail);
+const DockerHostDetail = lazy(pageLoaders.DockerHostDetail);
+const DockerVolumeDetail = lazy(pageLoaders.DockerVolumeDetail);
+const DockerNetworkDetail = lazy(pageLoaders.DockerNetworkDetail);
+const SettingsHomeRedirect = lazy(pageLoaders.SettingsHomeRedirect);
+const Integrations = lazy(pageLoaders.Integrations);
+const SettingsAgentConfig = lazy(pageLoaders.SettingsAgentConfig);
+const SettingsHostGroups = lazy(pageLoaders.SettingsHostGroups);
+const SettingsServerConfig = lazy(pageLoaders.SettingsServerConfig);
+const SettingsMetrics = lazy(pageLoaders.SettingsMetrics);
+const EnvironmentSettings = lazy(pageLoaders.EnvironmentSettings);
+const AiSettings = lazy(pageLoaders.AiSettings);
+const McpSettings = lazy(pageLoaders.McpSettings);
+const DiscordSettings = lazy(pageLoaders.DiscordSettings);
+const OidcSettings = lazy(pageLoaders.OidcSettings);
+const SettingsLicence = lazy(pageLoaders.SettingsLicence);
+const SettingsBilling = lazy(pageLoaders.SettingsBilling);
+const SettingsSupport = lazy(pageLoaders.SettingsSupport);
+const Vulnerabilities = lazy(pageLoaders.Vulnerabilities);
+const Policies = lazy(pageLoaders.Policies);
+const PolicyEditor = lazy(pageLoaders.PolicyEditor);
+const Calendar = lazy(pageLoaders.Calendar);
+const SettingsCalendar = lazy(pageLoaders.SettingsCalendar);
+const Fleet = lazy(pageLoaders.Fleet);
+const MspWorkspaces = lazy(pageLoaders.MspWorkspaces);
+const MspClientRoutes = lazy(pageLoaders.MspClientRoutes);
+
+const SIGN_IN_PATH = /^\/login(\/|$)/;
+
+const LicenceRoute = ({ children }) => {
+	const { settings } = useSettings();
+	return (
+		<ProtectedRoute
+			requireAnyPermissions={licencePagePermissions(settings?.admin_mode)}
+		>
+			{children}
+		</ProtectedRoute>
+	);
+};
 
 // Full-screen loading fallback (for initial app load / auth check)
 const LoadingFallback = () => (
@@ -85,12 +114,12 @@ const LoadingFallback = () => (
 
 // Minimal in-content loading fallback (keeps sidebar visible during page transitions)
 const PageLoadingFallback = () => (
-	<div className="flex items-center justify-center py-24 min-h-[60vh]">
+	<div className="page-fallback-delayed flex items-center justify-center py-24 min-h-[60vh]">
 		<div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary-600" />
 	</div>
 );
 
-function AppRoutes() {
+export function AppRoutes() {
 	const {
 		needsFirstTimeSetup,
 		setupCheckError,
@@ -99,10 +128,24 @@ function AppRoutes() {
 		firstTimeWizardActive,
 	} = useAuth();
 	const isAuth = isAuthenticated(); // Call the function to get boolean value
+	const { pathname } = useLocation();
+	// Pages draw their dates again once the organisation's time zone is known.
+	useSettings();
+	const clientMode = useClientMode();
+	const clientAccess = useClientAccess();
 
 	// Mounted above the route tree so every authenticated screen beats, including
 	// the ones under SettingsLayout rather than Layout.
-	useSessionHeartbeat(isAuth);
+	useSessionHeartbeat(isAuth && !clientAccess.refused);
+
+	if (clientAccess.refused) {
+		return (
+			<ClientAccessUnavailable
+				waiting={clientAccess.waiting}
+				onSignedOut={clientAccess.clear}
+			/>
+		);
+	}
 
 	// Show loading while checking setup or initialising
 	if (
@@ -131,14 +174,28 @@ function AppRoutes() {
 	}
 
 	// Show first-time setup when no admin users exist, or when wizard is in progress (e.g. MFA setup)
-	if ((needsFirstTimeSetup && !isAuth) || firstTimeWizardActive) {
+	// A hand-off from the client portal must reach its page even before setup is done.
+	if (
+		(needsFirstTimeSetup && !isAuth && !isPortalSignInPath(pathname)) ||
+		firstTimeWizardActive
+	) {
 		return <FirstTimeWizard />;
+	}
+
+	if (clientMode && isAuth && !SIGN_IN_PATH.test(pathname)) {
+		return (
+			<Suspense fallback={<LoadingFallback />}>
+				<MspClientRoutes />
+			</Suspense>
+		);
 	}
 
 	return (
 		<Suspense fallback={<LoadingFallback />}>
 			<Routes>
 				<Route path="/login" element={<Login />} />
+				<Route path="/login/connect-sso" element={<ConnectSso />} />
+				<Route path={PORTAL_SIGNIN_PATH} element={<PortalSignIn />} />
 				<Route
 					element={
 						<ProtectedRoute>
@@ -155,8 +212,39 @@ function AppRoutes() {
 					<Route
 						path="/"
 						element={
-							<ProtectedRoute requirePermission="can_view_dashboard">
-								<Dashboard />
+							<ProtectedRoute requireAnyPermissions={DASHBOARD_PERMISSIONS}>
+								<DashboardTabs />
+							</ProtectedRoute>
+						}
+					/>
+					<Route path="/licences" element={<Licences />} />
+					<Route
+						path="/fleet"
+						element={
+							<ProtectedRoute requireAnyPermissions={FLEET_PAGE_PERMISSIONS}>
+								<MainOnly>
+									<Fleet />
+								</MainOnly>
+							</ProtectedRoute>
+						}
+					/>
+					<Route
+						path="/fleet/workspaces/*"
+						element={
+							<ProtectedRoute requirePermission="can_view_users">
+								<ProtectedRoute requirePermission="can_view_hosts">
+									<MainOnly>
+										<MspWorkspaces />
+									</MainOnly>
+								</ProtectedRoute>
+							</ProtectedRoute>
+						}
+					/>
+					<Route
+						path="/calendar"
+						element={
+							<ProtectedRoute requirePermission="can_view_calendar">
+								<Calendar />
 							</ProtectedRoute>
 						}
 					/>
@@ -188,7 +276,9 @@ function AppRoutes() {
 						path="/reporting"
 						element={
 							<ProtectedRoute requirePermission="can_view_reports">
-								<Reporting />
+								<OverviewRedirect tab="alerts">
+									<Reporting />
+								</OverviewRedirect>
 							</ProtectedRoute>
 						}
 					/>
@@ -212,7 +302,9 @@ function AppRoutes() {
 						path="/automation"
 						element={
 							<ProtectedRoute requirePermission="can_view_dashboard">
-								<Automation />
+								<MainOnly>
+									<Automation />
+								</MainOnly>
 							</ProtectedRoute>
 						}
 					/>
@@ -220,9 +312,9 @@ function AppRoutes() {
 						path="/patching"
 						element={
 							<ProtectedRoute requirePermission="can_view_hosts">
-								<ModuleGate module="patching">
+								<OverviewRedirect tab="patching">
 									<Patching />
-								</ModuleGate>
+								</OverviewRedirect>
 							</ProtectedRoute>
 						}
 					/>
@@ -230,9 +322,7 @@ function AppRoutes() {
 						path="/patching/runs/:id"
 						element={
 							<ProtectedRoute requirePermission="can_view_hosts">
-								<ModuleGate module="patching">
-									<PatchingRunDetail />
-								</ModuleGate>
+								<PatchingRunDetail />
 							</ProtectedRoute>
 						}
 					/>
@@ -240,9 +330,11 @@ function AppRoutes() {
 						path="/compliance"
 						element={
 							<ProtectedRoute requirePermission="can_view_reports">
-								<ModuleGate module="compliance">
-									<Compliance />
-								</ModuleGate>
+								<OverviewRedirect tab="compliance">
+									<SettingsTabRedirect>
+										<Compliance />
+									</SettingsTabRedirect>
+								</OverviewRedirect>
 							</ProtectedRoute>
 						}
 					/>
@@ -250,9 +342,7 @@ function AppRoutes() {
 						path="/compliance/hosts/:id"
 						element={
 							<ProtectedRoute requirePermission="can_view_reports">
-								<ModuleGate module="compliance">
-									<ComplianceHostDetail />
-								</ModuleGate>
+								<ComplianceHostDetail />
 							</ProtectedRoute>
 						}
 					/>
@@ -260,9 +350,33 @@ function AppRoutes() {
 						path="/compliance/rules/:id"
 						element={
 							<ProtectedRoute requirePermission="can_view_reports">
-								<ModuleGate module="compliance">
-									<ComplianceRuleDetail />
-								</ModuleGate>
+								<ComplianceRuleDetail />
+							</ProtectedRoute>
+						}
+					/>
+					<Route
+						path="/policies"
+						element={
+							<ProtectedRoute requirePermission="can_view_hosts">
+								<Policies />
+							</ProtectedRoute>
+						}
+					/>
+					<Route
+						path="/policies/:id"
+						element={
+							<ProtectedRoute requirePermission="can_view_hosts">
+								<PolicyEditor />
+							</ProtectedRoute>
+						}
+					/>
+					<Route
+						path="/vulnerabilities"
+						element={
+							<ProtectedRoute requirePermission="can_view_hosts">
+								<OverviewRedirect tab="vulnerabilities">
+									<Vulnerabilities />
+								</OverviewRedirect>
 							</ProtectedRoute>
 						}
 					/>
@@ -270,9 +384,7 @@ function AppRoutes() {
 						path="/docker"
 						element={
 							<ProtectedRoute requirePermission="can_view_hosts">
-								<ModuleGate module="docker">
-									<Docker />
-								</ModuleGate>
+								<Docker />
 							</ProtectedRoute>
 						}
 					/>
@@ -280,9 +392,7 @@ function AppRoutes() {
 						path="/docker/containers/:id"
 						element={
 							<ProtectedRoute requirePermission="can_view_hosts">
-								<ModuleGate module="docker">
-									<DockerContainerDetail />
-								</ModuleGate>
+								<DockerContainerDetail />
 							</ProtectedRoute>
 						}
 					/>
@@ -290,9 +400,7 @@ function AppRoutes() {
 						path="/docker/images/:id"
 						element={
 							<ProtectedRoute requirePermission="can_view_hosts">
-								<ModuleGate module="docker">
-									<DockerImageDetail />
-								</ModuleGate>
+								<DockerImageDetail />
 							</ProtectedRoute>
 						}
 					/>
@@ -300,9 +408,7 @@ function AppRoutes() {
 						path="/docker/hosts/:id"
 						element={
 							<ProtectedRoute requirePermission="can_view_hosts">
-								<ModuleGate module="docker">
-									<DockerHostDetail />
-								</ModuleGate>
+								<DockerHostDetail />
 							</ProtectedRoute>
 						}
 					/>
@@ -310,9 +416,7 @@ function AppRoutes() {
 						path="/docker/volumes/:id"
 						element={
 							<ProtectedRoute requirePermission="can_view_hosts">
-								<ModuleGate module="docker">
-									<DockerVolumeDetail />
-								</ModuleGate>
+								<DockerVolumeDetail />
 							</ProtectedRoute>
 						}
 					/>
@@ -320,9 +424,7 @@ function AppRoutes() {
 						path="/docker/networks/:id"
 						element={
 							<ProtectedRoute requirePermission="can_view_hosts">
-								<ModuleGate module="docker">
-									<DockerNetworkDetail />
-								</ModuleGate>
+								<DockerNetworkDetail />
 							</ProtectedRoute>
 						}
 					/>
@@ -336,11 +438,7 @@ function AppRoutes() {
 					/>
 					<Route
 						path="/billing"
-						element={
-							<ProtectedRoute requirePermission="can_manage_billing">
-								<Billing />
-							</ProtectedRoute>
-						}
+						element={<Navigate to="/settings/billing" replace />}
 					/>
 					<Route
 						path="/permissions"
@@ -354,14 +452,7 @@ function AppRoutes() {
 					<Route
 						path="/settings"
 						element={
-							<ProtectedRoute
-								requireAnyPermissions={[
-									"can_view_users",
-									"can_manage_notifications",
-									"can_view_notification_logs",
-									"can_manage_settings",
-								]}
-							>
+							<ProtectedRoute>
 								<SettingsLayout>
 									<Suspense fallback={<PageLoadingFallback />}>
 										<Outlet />
@@ -386,13 +477,13 @@ function AppRoutes() {
 								</ProtectedRoute>
 							}
 						/>
+						<Route path="clients" element={<Navigate to="/fleet" replace />} />
+						<Route path="clients/workspaces/*" element={<MovedWorkspaces />} />
 						<Route
 							path="roles"
 							element={
 								<ProtectedRoute requirePermission="can_manage_settings">
-									<ModuleGate module="rbac_custom">
-										<SettingsUsers />
-									</ModuleGate>
+									<SettingsUsers />
 								</ProtectedRoute>
 							}
 						/>
@@ -407,7 +498,7 @@ function AppRoutes() {
 						<Route
 							path="host-groups"
 							element={
-								<ProtectedRoute requirePermission="can_manage_settings">
+								<ProtectedRoute requirePermission="can_manage_hosts">
 									<SettingsHostGroups />
 								</ProtectedRoute>
 							}
@@ -453,6 +544,19 @@ function AppRoutes() {
 							}
 						/>
 						<Route
+							path="calendar"
+							element={
+								<ProtectedRoute
+									requireAnyPermissions={[
+										"can_manage_settings",
+										"can_manage_users",
+									]}
+								>
+									<SettingsCalendar />
+								</ProtectedRoute>
+							}
+						/>
+						<Route
 							path="server-url"
 							element={
 								<ProtectedRoute requirePermission="can_manage_settings">
@@ -480,9 +584,7 @@ function AppRoutes() {
 							path="branding"
 							element={
 								<ProtectedRoute requirePermission="can_manage_settings">
-									<ModuleGate module="custom_branding">
-										<SettingsServerConfig />
-									</ModuleGate>
+									<SettingsServerConfig />
 								</ProtectedRoute>
 							}
 						/>
@@ -498,7 +600,9 @@ function AppRoutes() {
 							path="metrics"
 							element={
 								<ProtectedRoute requirePermission="can_manage_settings">
-									<SettingsMetrics />
+									<MainOnly>
+										<SettingsMetrics />
+									</MainOnly>
 								</ProtectedRoute>
 							}
 						/>
@@ -506,9 +610,47 @@ function AppRoutes() {
 							path="ai-terminal"
 							element={
 								<ProtectedRoute requirePermission="can_manage_settings">
-									<ModuleGate module="ai">
-										<AiSettings />
-									</ModuleGate>
+									<AiSettings />
+								</ProtectedRoute>
+							}
+						/>
+						<Route
+							path="mcp"
+							element={
+								<ProtectedRoute requirePermission="can_manage_settings">
+									<McpSettings />
+								</ProtectedRoute>
+							}
+						/>
+						<Route
+							path="licence"
+							element={
+								<LicenceRoute>
+									<SettingsLicence />
+								</LicenceRoute>
+							}
+						/>
+						<Route
+							path="billing"
+							element={
+								<ProtectedRoute
+									requireAnyPermissions={BILLING_PAGE_PERMISSIONS}
+								>
+									<MainOnly>
+										<SettingsBilling />
+									</MainOnly>
+								</ProtectedRoute>
+							}
+						/>
+						<Route
+							path="support"
+							element={
+								<ProtectedRoute
+									requireAnyPermissions={SUPPORT_PAGE_PERMISSIONS}
+								>
+									<MainOnly>
+										<SettingsSupport />
+									</MainOnly>
 								</ProtectedRoute>
 							}
 						/>
@@ -529,14 +671,7 @@ function AppRoutes() {
 							}
 						/>
 					</Route>
-					<Route
-						path="/options"
-						element={
-							<ProtectedRoute requirePermission="can_manage_hosts">
-								<SettingsHostGroups />
-							</ProtectedRoute>
-						}
-					/>
+					<Route path="/options" element={<OptionsRedirect />} />
 					<Route
 						path="/packages/:packageId"
 						element={
@@ -550,6 +685,11 @@ function AppRoutes() {
 		</Suspense>
 	);
 }
+
+const OptionsRedirect = () => {
+	const { search } = useLocation();
+	return <Navigate to={`/settings/host-groups${search}`} replace />;
+};
 
 function App() {
 	return (

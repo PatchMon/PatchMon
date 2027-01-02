@@ -1,0 +1,127 @@
+package handler
+
+import (
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+)
+
+const auditEventDiscordLinked = "user_discord_linked"
+
+func linkRefused(w http.ResponseWriter, status int, code, message string) {
+	JSON(w, status, map[string]string{"error": message, "code": code})
+}
+
+// mayLink lets a user add Discord, a lasting way in, only after a recent sign-in, with their password if they have one and their code if 2FA is on.
+// It answers the request itself when they may not.
+func (h *DiscordHandler) mayLink(w http.ResponseWriter, r *http.Request, userID string) bool {
+	ctx := r.Context()
+	sessionID, _ := ctx.Value(middleware.SessionIDKey).(string)
+	iat, _ := ctx.Value(middleware.TokenIssuedAtKey).(int64)
+	err := store.ErrSessionEnded
+	if sessionID != "" {
+		err = h.auth.sessions.SessionReauthState(ctx, sessionID, userID, time.Unix(iat, 0))
+	}
+	switch {
+	case errors.Is(err, store.ErrSessionEnded):
+		linkRefused(w, http.StatusUnauthorized, "session_ended", "Your session has ended. Sign in again.")
+		return false
+	case errors.Is(err, store.ErrReauthRequired):
+		linkRefused(w, http.StatusForbidden, "reauth_required", "Sign in again to link Discord")
+		return false
+	case err != nil:
+		h.linkUnavailable(w, err)
+		return false
+	}
+	user, err := h.users.GetByID(ctx, userID)
+	if err != nil {
+		h.linkUnavailable(w, err)
+		return false
+	}
+	if user.DiscordID != nil && *user.DiscordID != "" {
+		linkRefused(w, http.StatusConflict, "discord_linked", "Unlink the current Discord account first")
+		return false
+	}
+	var req struct {
+		CurrentPassword string `json:"currentPassword"`
+		Token           string `json:"token"`
+	}
+	if r.ContentLength != 0 {
+		if err := decodeJSON(r, &req); err != nil {
+			Error(w, http.StatusBadRequest, "Invalid request body")
+			return false
+		}
+	}
+	if user.PasswordHash != nil && !h.linkPasswordFits(w, r, user, strings.TrimSpace(req.CurrentPassword)) {
+		return false
+	}
+	return !user.TfaEnabled || h.linkCodeFits(w, r, user, strings.TrimSpace(req.Token))
+}
+
+func (h *DiscordHandler) linkUnavailable(w http.ResponseWriter, err error) {
+	if h.log != nil {
+		h.log.Error("discord link check failed", "error", err)
+	}
+	linkRefused(w, http.StatusServiceUnavailable, "temporarily_unavailable", "Discord cannot be linked at the moment. Try again shortly.")
+}
+
+func (h *DiscordHandler) linkCodeFits(w http.ResponseWriter, r *http.Request, user *models.User, code string) bool {
+	ctx, a := r.Context(), h.auth
+	if code == "" {
+		linkRefused(w, http.StatusBadRequest, "tfa_required", "Enter the code from your authenticator app")
+		return false
+	}
+	check, err := checkTfaCode(ctx, a.users, a.tfaReplay, a.tfaLockout, user, code)
+	if err != nil {
+		h.linkUnavailable(w, err)
+		return false
+	}
+	if check.ok {
+		return true
+	}
+	if !check.refused {
+		a.logLoginFailure(r, "discord_link_invalid_tfa_code", user.Username, user.ID)
+	}
+	if check.refused || check.locked {
+		linkRefused(w, http.StatusTooManyRequests, "rate_limited", "Too many failed TFA attempts. Please try again later.")
+		return false
+	}
+	linkRefused(w, http.StatusBadRequest, "invalid_tfa_code", "Invalid verification code")
+	return false
+}
+
+func (h *DiscordHandler) linkPasswordFits(w http.ResponseWriter, r *http.Request, user *models.User, password string) bool {
+	if password == "" {
+		linkRefused(w, http.StatusBadRequest, "password_required", "Enter your current password")
+		return false
+	}
+	right, answered := h.auth.checkOwnPassword(w, r, user, password)
+	if !right && !answered {
+		linkRefused(w, http.StatusBadRequest, "invalid_password", "Current password is incorrect")
+	}
+	return right
+}
+
+// linkResult is where the browser goes after Discord.
+func (h *DiscordHandler) linkResult(err error) string {
+	const failed = "/settings/profile?discord_linked=false"
+	switch {
+	case err == nil:
+		return "/settings/profile?discord_linked=true"
+	case errors.Is(err, store.ErrDiscordTaken):
+		return failed + "&error=already_linked"
+	case errors.Is(err, store.ErrDiscordLinked):
+		return failed + "&error=unlink_first"
+	case errors.Is(err, store.ErrSessionEnded):
+		return failed + "&error=session_ended"
+	}
+	if h.log != nil {
+		h.log.Error("discord link failed", "error", err)
+	}
+	return failed
+}

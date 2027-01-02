@@ -2,9 +2,15 @@ import { useState } from "react";
 import { Bar } from "react-chartjs-2";
 import { useNavigate } from "react-router-dom";
 import { useTheme } from "../../../contexts/ThemeContext";
+import {
+	PLATFORM_PROFILE_TYPES,
+	PROFILE_TYPE_LABELS,
+	PROFILE_TYPES,
+} from "../../../utils/complianceProfiles";
+import FitChart from "../../charts/FitChart";
+import Toggle from "../../ui/Toggle";
 import { getBarOptions } from "./chartOptions";
 
-const ROW_LABELS = ["OpenSCAP", "Docker Bench"];
 const PASSED_COLOR = "#10B981";
 const FAILED_COLOR = "#EF4444";
 const WARNINGS_COLOR = "#F59E0B";
@@ -20,24 +26,30 @@ function getSegmentValues(stats) {
 }
 
 const OpenSCAPDistributionDoughnut = ({ data }) => {
-	const { isDark } = useTheme();
+	const { isDark, isGlass } = useTheme();
 	const navigate = useNavigate();
 	const [show_skipped, set_show_skipped] = useState(false);
 
 	const profile_stats = data?.profile_type_stats || [];
-	const openscap = profile_stats.find((p) => p.type === "openscap");
-	const docker_bench = profile_stats.find((p) => p.type === "docker-bench");
+	const rows = PROFILE_TYPES.map((type) => {
+		const stats = profile_stats.find((p) => p.type === type);
+		return {
+			type,
+			label: PROFILE_TYPE_LABELS[type],
+			total: stats?.total_rules ?? 0,
+			values: getSegmentValues(stats),
+		};
+	}).filter(
+		(row) => !PLATFORM_PROFILE_TYPES.includes(row.type) || row.total > 0,
+	);
 
-	const osc = getSegmentValues(openscap);
-	const db = getSegmentValues(docker_bench);
-
-	const has_data =
-		(openscap?.total_rules ?? 0) > 0 || (docker_bench?.total_rules ?? 0) > 0;
+	const has_data = rows.some((row) => row.total > 0);
+	const series = (key) => rows.map((row) => row.values[key]);
 
 	const datasets = [
 		{
 			label: "Passed",
-			data: [osc.passed, db.passed],
+			data: series("passed"),
 			backgroundColor: PASSED_COLOR,
 			borderWidth: 0,
 			borderRadius: 4,
@@ -45,7 +57,7 @@ const OpenSCAPDistributionDoughnut = ({ data }) => {
 		},
 		{
 			label: "Failed",
-			data: [osc.failed, db.failed],
+			data: series("failed"),
 			backgroundColor: FAILED_COLOR,
 			borderWidth: 0,
 			borderRadius: 4,
@@ -53,7 +65,7 @@ const OpenSCAPDistributionDoughnut = ({ data }) => {
 		},
 		{
 			label: "Warnings",
-			data: [osc.warnings, db.warnings],
+			data: series("warnings"),
 			backgroundColor: WARNINGS_COLOR,
 			borderWidth: 0,
 			borderRadius: 4,
@@ -63,7 +75,7 @@ const OpenSCAPDistributionDoughnut = ({ data }) => {
 			? [
 					{
 						label: "Skipped",
-						data: [osc.skipped, db.skipped],
+						data: series("skipped"),
 						backgroundColor: SKIPPED_COLOR,
 						borderWidth: 0,
 						borderRadius: 4,
@@ -74,20 +86,19 @@ const OpenSCAPDistributionDoughnut = ({ data }) => {
 	];
 
 	const chart_data = {
-		labels: ROW_LABELS,
+		labels: rows.map((row) => row.label),
 		datasets,
 	};
 
-	const base_options = getBarOptions(isDark, "y");
+	const base_options = getBarOptions(isDark, "y", isGlass);
 	const options = {
 		...base_options,
 		plugins: { ...base_options.plugins },
 		scales: { ...base_options.scales },
 		onClick: (_event, elements) => {
-			if (elements.length > 0) {
-				const profile_type =
-					elements[0].index === 0 ? "openscap" : "docker-bench";
-				navigate(`/compliance?tab=hosts&profile_type=${profile_type}`);
+			const row = elements.length > 0 ? rows[elements[0].index] : null;
+			if (row) {
+				navigate(`/compliance?tab=hosts&profile_type=${row.type}`);
 			}
 		},
 		onHover: (event, elements) => {
@@ -102,21 +113,21 @@ const OpenSCAPDistributionDoughnut = ({ data }) => {
 				<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
 					Benchmark Distribution
 				</h3>
-				<label className="flex items-center gap-2 cursor-pointer">
-					<input
-						type="checkbox"
-						checked={show_skipped}
-						onChange={(e) => set_show_skipped(e.target.checked)}
-						className="rounded border-secondary-300 dark:border-secondary-600 text-primary-600 focus:ring-primary-500"
-					/>
-					<span className="text-sm text-secondary-600 dark:text-white">
-						Show skipped
-					</span>
-				</label>
+				<Toggle
+					checked={show_skipped}
+					onChange={set_show_skipped}
+					label="Show skipped"
+					size="sm"
+				/>
 			</div>
 			<div className="h-48 sm:h-56 w-full flex-1 min-h-0">
 				{has_data ? (
-					<Bar data={chart_data} options={options} />
+					<FitChart
+						chart={Bar}
+						data={chart_data}
+						options={options}
+						className="w-full h-full"
+					/>
 				) : (
 					<div className="flex items-center justify-center h-full text-secondary-500 dark:text-white text-sm">
 						No benchmark data yet

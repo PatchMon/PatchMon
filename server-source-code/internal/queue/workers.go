@@ -48,17 +48,86 @@ func resolveDBFromPayload(ctx context.Context, payload []byte, defaultDB *databa
 // resolveDBForHost returns the database for a job's context. A named host must
 // never fall back to defaultDB, or its writes land in another context's database.
 func resolveDBForHost(ctx context.Context, host string, defaultDB *database.DB, poolCache *hostctx.PoolCache) (context.Context, *database.DB, error) {
+	if ws := poolCache.Workspaces(); ws != nil {
+		return ws.JobDB(ctx, host, defaultDB)
+	}
 	if poolCache == nil || strings.TrimSpace(host) == "" {
 		return ctx, defaultDB, nil
 	}
-	resolved, err := poolCache.GetOrCreate(ctx, host)
+	entry := poolCache.Entry(host)
+	resolved, err := poolCache.ForEntry(ctx, entry)
 	if err != nil {
 		return ctx, nil, fmt.Errorf("resolve database for %q: %w", host, err)
 	}
 	if resolved == nil {
 		return ctx, nil, fmt.Errorf("no database registered for %q: %w", host, asynq.SkipRetry)
 	}
-	return hostctx.WithEntry(ctx, &hostctx.Entry{Host: host}), resolved, nil
+	return hostctx.WithEntry(ctx, entry.JobEntry(host)), resolved, nil
+}
+
+// movedContext reports whether a job queued by the context with registry ID queuedBy is running in
+// another one. Jobs queued before the ID was recorded have none and are accepted.
+func movedContext(ctx context.Context, queuedBy string) bool {
+	return queuedBy != "" && hostctx.ContextID(ctx) != queuedBy
+}
+
+// leasePools keeps the pools a task uses open until it ends.
+func leasePools(next asynq.Handler) asynq.Handler {
+	return asynq.HandlerFunc(func(ctx context.Context, t *asynq.Task) error {
+		ctx, release := hostctx.LeasePools(ctx)
+		defer release()
+		return next.ProcessTask(ctx, t)
+	})
+}
+
+// Handlers read the payload host directly, so a custom domain in it is rewritten before they run.
+func canonicalPayloadHost(poolCache *hostctx.PoolCache) asynq.MiddlewareFunc {
+	if ws := poolCache.Workspaces(); ws != nil {
+		return ws.JobMiddleware
+	}
+	return func(next asynq.Handler) asynq.Handler {
+		return asynq.HandlerFunc(func(ctx context.Context, t *asynq.Task) error {
+			return next.ProcessTask(ctx, withCanonicalPayloadHost(t, poolCache))
+		})
+	}
+}
+
+func withCanonicalPayloadHost(t *asynq.Task, poolCache *hostctx.PoolCache) *asynq.Task {
+	if poolCache == nil || len(t.Payload()) == 0 {
+		return t
+	}
+	var p struct {
+		Host string `json:"host"`
+	}
+	if json.Unmarshal(t.Payload(), &p) != nil || p.Host == "" {
+		return t
+	}
+	canonical := poolCache.CanonicalHost(p.Host)
+	if canonical == p.Host {
+		return t
+	}
+	return WithPayloadHost(t, canonical)
+}
+
+// WithPayloadHost is t with name as the host in its payload, if it has one.
+func WithPayloadHost(t *asynq.Task, name string) *asynq.Task {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(t.Payload(), &fields) != nil {
+		return t
+	}
+	if _, ok := fields["host"]; !ok {
+		return t
+	}
+	host, err := json.Marshal(name)
+	if err != nil {
+		return t
+	}
+	fields["host"] = host
+	payload, err := json.Marshal(fields)
+	if err != nil {
+		return t
+	}
+	return asynq.NewTask(t.Type(), payload)
 }
 
 // workerTenantKey prefixes a Redis key with the context domain for multi-context isolation.
@@ -83,16 +152,25 @@ func tenantHostFromPayload(payload []byte) string {
 // When there is no poolCache (single-context), only defaultDB is processed.
 // The tenantHost passed to fn is the domain (Entry.Host), matching TenantKey's prefix.
 func forEachDB(ctx context.Context, defaultDB *database.DB, poolCache *hostctx.PoolCache, fn func(context.Context, *database.DB, string)) {
-	fn(ctx, defaultDB, "")
 	if poolCache == nil {
+		fn(ctx, defaultDB, "")
 		return
 	}
-	for _, host := range poolCache.ListHosts() {
-		hctx, d, _ := resolveDBForHost(ctx, host, nil, poolCache)
-		if d == nil {
-			continue
-		}
-		fn(hctx, d, host)
+	name, _ := asynq.GetQueueName(ctx)
+	upgrading := 0
+	for _, host := range append([]string{""}, poolCache.ListHosts()...) {
+		guarded(name, host, slog.Default(), func() {
+			hctx, d, err := resolveDBForHost(ctx, host, defaultDB, poolCache)
+			if errors.Is(err, hostctx.ErrUpgrading) {
+				upgrading++
+			}
+			if d != nil || host == "" {
+				fn(hctx, d, host)
+			}
+		})
+	}
+	if upgrading > 0 {
+		slog.Info("a background job left out contexts that are being upgraded; its next round includes them", "contexts", upgrading)
 	}
 }
 
@@ -141,39 +219,16 @@ func (h *HostStatusMonitorHandler) ProcessTask(ctx context.Context, t *asynq.Tas
 		return nil
 	}
 
-	// Multi-host: process defaultDB first, then all registry hosts in parallel
 	var totalCreated atomic.Int64
-	if n, err := alerts.ProcessHostStatusMonitor(ctx, h.defaultDB, "", h.registry, h.emit, h.log); err == nil {
+	processed := sweepContexts(ctx, TypeHostStatusMonitor, h.defaultDB, h.poolCache, h.log, func(ctx context.Context, d *database.DB, host string) {
+		n, err := alerts.ProcessHostStatusMonitor(ctx, d, host, h.registry, h.emit, h.log)
+		if err != nil {
+			h.log.Warn("host status monitor: a context's check failed", "context", host, "error", err)
+			return
+		}
 		totalCreated.Add(int64(n))
-	}
-
-	hosts := h.poolCache.ListHosts()
-	if len(hosts) == 0 {
-		h.log.Info("host status monitor completed", "alerts_created", totalCreated.Load(), "hosts_processed", 1)
-		return nil
-	}
-
-	sem := make(chan struct{}, hostStatusMonitorConcurrency)
-	var wg sync.WaitGroup
-	for _, host := range hosts {
-		host := host
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			hctx, db, _ := resolveDBForHost(ctx, host, nil, h.poolCache)
-			if db == nil {
-				return
-			}
-			if n, err := alerts.ProcessHostStatusMonitor(hctx, db, host, h.registry, h.emit, h.log); err == nil {
-				totalCreated.Add(int64(n))
-			}
-		}()
-	}
-	wg.Wait()
-
-	h.log.Info("host status monitor completed", "alerts_created", totalCreated.Load(), "hosts_processed", len(hosts)+1)
+	})
+	h.log.Info("host status monitor completed", "alerts_created", totalCreated.Load(), "hosts_processed", processed)
 	return nil
 }
 
@@ -239,13 +294,15 @@ func (h *UpdateThresholdMonitorHandler) ProcessTask(ctx context.Context, t *asyn
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			hctx, db, _ := resolveDBForHost(ctx, host, nil, h.poolCache)
-			if db == nil {
-				return
-			}
-			if n, err := alerts.ProcessUpdateThresholdMonitor(hctx, db, host, h.emit, h.log); err == nil {
-				totalCreated.Add(int64(n))
-			}
+			guarded(TypeUpdateThresholdMonitor, host, h.log, func() {
+				hctx, db, _ := resolveDBForHost(ctx, host, nil, h.poolCache)
+				if db == nil {
+					return
+				}
+				if n, err := alerts.ProcessUpdateThresholdMonitor(hctx, db, host, h.emit, h.log); err == nil {
+					totalCreated.Add(int64(n))
+				}
+			})
 		}()
 	}
 	wg.Wait()
@@ -281,15 +338,20 @@ func (h *SessionCleanupHandler) ProcessTask(ctx context.Context, t *asynq.Task) 
 		if err != nil {
 			return err
 		}
-		return d.Queries.DeleteExpiredSessions(ctx)
+		return cleanUpSessions(ctx, d)
 	}
 	forEachDB(ctx, h.defaultDB, h.poolCache, func(ctx context.Context, d *database.DB, host string) {
-		if err := d.Queries.DeleteExpiredSessions(ctx); err != nil {
+		if err := cleanUpSessions(ctx, d); err != nil {
 			h.log.Warn("session cleanup failed", "host", host, "error", err)
 		}
 	})
 	h.log.Info("session cleanup completed")
 	return nil
+}
+
+// cleanUpSessions also hashes refresh tokens that a server of an older release stored after migration 000125.
+func cleanUpSessions(ctx context.Context, d *database.DB) error {
+	return errors.Join(d.Queries.DeleteExpiredSessions(ctx), d.Queries.HashStoredRefreshTokens(ctx))
 }
 
 // OrphanedRepoCleanupHandler handles orphaned-repo-cleanup jobs.
@@ -374,11 +436,7 @@ func (h *OrphanedPkgCleanupHandler) cleanupDB(ctx context.Context, d *database.D
 	if len(orphaned) == 0 {
 		return nil
 	}
-	ids := make([]string, len(orphaned))
-	for i, pkg := range orphaned {
-		ids[i] = pkg.ID
-	}
-	return d.Queries.DeletePackagesByIDs(ctx, ids)
+	return d.Queries.DeletePackagesByIDs(ctx, orphaned)
 }
 
 // DockerInvCleanupHandler handles docker-inventory-cleanup jobs.
@@ -561,17 +619,27 @@ func (h *ComplianceScanCleanupHandler) ProcessTask(ctx context.Context, t *asynq
 }
 
 func (h *ComplianceScanCleanupHandler) cleanupDB(ctx context.Context, d *database.DB) error {
-	pgThreshold := pgtime.From(time.Now().Add(-3 * time.Hour))
-	msg := "Scan terminated automatically after running for more than 3 hours"
-	return d.Queries.UpdateStalledComplianceScans(ctx, db.UpdateStalledComplianceScansParams{
+	pgThreshold := pgtime.From(time.Now().Add(-store.StaleScanAfter))
+	msg := store.ScanTimedOutMessage
+	scansErr := d.Queries.UpdateStalledComplianceScans(ctx, db.UpdateStalledComplianceScansParams{
 		StartedAt:    pgThreshold,
 		ErrorMessage: &msg,
 	})
+	notReported := InstallNotReported
+	_, installsErr := d.Queries.FailUnansweredJobHistory(ctx, db.FailUnansweredJobHistoryParams{
+		JobName:      TypeInstallComplianceTools,
+		ErrorMessage: &notReported,
+		AfterSeconds: InstallReportWindow.Seconds(),
+	})
+	return errors.Join(scansErr, installsErr)
 }
 
 const undispatchedPatchRunExpiry = 24 * time.Hour
 
-var undispatchedPatchRunExpiredMsg = "Marked as timed_out: the run was not dispatched to the agent within 24 hours of becoming due"
+// undispatchedBatchRunExpiry ends a batch run however busy its siblings are.
+const undispatchedBatchRunExpiry = 72 * time.Hour
+
+var undispatchedPatchRunExpiredMsg = "Marked as timed_out: the run was not dispatched to the agent in time (24 hours after becoming due, or 72 hours for a run waiting in a batch)"
 
 // PatchRunCleanupHandler handles patch-run-cleanup jobs.
 type PatchRunCleanupHandler struct {
@@ -581,6 +649,13 @@ type PatchRunCleanupHandler struct {
 	// getStallTimeoutMin is invoked once per sweep so DB-edited values take
 	// effect on the next cron tick without a restart.
 	getStallTimeoutMin func() int
+	emit               *notifications.Emitter
+}
+
+// WithEmitter sends host_reboot_failed for reboots the sweep times out.
+func (h *PatchRunCleanupHandler) WithEmitter(emit *notifications.Emitter) *PatchRunCleanupHandler {
+	h.emit = emit
+	return h
 }
 
 // NewPatchRunCleanupHandler creates a patch run cleanup handler.
@@ -607,7 +682,7 @@ func (h *PatchRunCleanupHandler) ProcessTask(ctx context.Context, t *asynq.Task)
 		}
 		return nil
 	}
-	forEachDB(ctx, h.defaultDB, h.poolCache, func(ctx context.Context, d *database.DB, host string) {
+	sweepContexts(ctx, TypePatchRunCleanup, h.defaultDB, h.poolCache, h.log, func(ctx context.Context, d *database.DB, host string) {
 		if err := h.cleanupDB(ctx, d, stallMin, host); err != nil {
 			h.log.Warn("patch run cleanup failed", "context", host, "error", err)
 		}
@@ -646,8 +721,9 @@ func (h *PatchRunCleanupHandler) cleanupDB(ctx context.Context, d *database.DB, 
 		h.logTimedOut(contextHost, "stalled", r.ID, r.HostID, r.HostName, stallMin)
 	}
 	undispatched, err := d.Queries.MarkUndispatchedPatchRunsTimedOut(ctx, db.MarkUndispatchedPatchRunsTimedOutParams{
-		DueBefore:    pgtime.From(time.Now().Add(-undispatchedPatchRunExpiry)),
-		ErrorMessage: &undispatchedPatchRunExpiredMsg,
+		DueBefore:      pgtime.From(time.Now().Add(-undispatchedPatchRunExpiry)),
+		BatchDueBefore: pgtime.From(time.Now().Add(-undispatchedBatchRunExpiry)),
+		ErrorMessage:   &undispatchedPatchRunExpiredMsg,
 	})
 	if err != nil {
 		return err
@@ -655,7 +731,89 @@ func (h *PatchRunCleanupHandler) cleanupDB(ctx context.Context, d *database.DB, 
 	for _, r := range undispatched {
 		h.logTimedOut(contextHost, "never_dispatched", r.ID, r.HostID, r.HostName, stallMin)
 	}
-	return nil
+	closedMsg := store.WindowClosedMessage
+	closed, err := d.Queries.CloseWindowForPatchRuns(ctx, &closedMsg)
+	if err != nil {
+		return err
+	}
+	for _, r := range closed {
+		h.logTimedOut(contextHost, "window_closed", r.ID, r.HostID, r.HostName, stallMin)
+		EmitPatchRunWindowClosed(ctx, h.emit, d, contextHost, r.ID, r.HostID, r.HostName, r.PolicyName)
+	}
+	expired, err := d.Queries.ExpirePatchRunPendingReboots(ctx)
+	if err != nil {
+		attrs := []any{"error", err}
+		if contextHost != "" {
+			attrs = append(attrs, "context", contextHost)
+		}
+		h.log.Warn("patch run cleanup: failed to expire pending reboot verdicts", attrs...)
+	}
+	for _, r := range expired {
+		attrs := []any{"patch_run_id", r.ID, "host_id", r.HostID}
+		if contextHost != "" {
+			attrs = append(attrs, "context", contextHost)
+		}
+		h.log.Warn("patch run cleanup: no post-patch report within 10 minutes, recorded reboot_required=false", attrs...)
+	}
+	if n, err := store.BackfillFailureCauses(ctx, d.Queries, failureCauseBackfillRows, failureCauseBackfillBytes); err != nil {
+		h.log.Warn("patch run cleanup: failed to store failure causes", "context", contextHost, "error", err)
+	} else if n > 0 {
+		h.log.Info("patch run cleanup: stored failure causes for earlier failed runs", "context", contextHost, "runs", n)
+	}
+	if n, err := d.Queries.ExpirePatchRunAgentEnds(ctx); err != nil {
+		h.log.Warn("patch run cleanup: failed to stop waiting for agents to report the end of a run", "context", contextHost, "error", err)
+	} else if n > 0 {
+		h.log.Info("patch run cleanup: stopped waiting for agents to report the end of a run", "context", contextHost, "runs", n)
+	}
+	return h.cleanupReboots(ctx, d, contextHost)
+}
+
+const (
+	failureCauseBackfillRows  = 500
+	failureCauseBackfillBytes = 64 << 20
+)
+
+// EmitRolloutHalted sends rollout_halted when a policy rollout stops between rings.
+func EmitRolloutHalted(ctx context.Context, emit *notifications.Emitter, d *database.DB, contextHost, rolloutID, policyName, reason string) {
+	if emit == nil || d == nil {
+		return
+	}
+	emit.EmitEvent(ctx, d, contextHost, notifications.Event{
+		Type:          "rollout_halted",
+		Severity:      alerts.ResolveSeverity(ctx, d, "rollout_halted", "error"),
+		Title:         "Rollout Halted - " + policyName,
+		Message:       fmt.Sprintf("The rollout of policy %s stopped: %s", policyName, reason),
+		ReferenceType: "rollout",
+		ReferenceID:   rolloutID,
+		Metadata:      map[string]interface{}{"rollout_id": rolloutID, "policy_name": policyName, "reason": reason},
+	})
+}
+
+// EmitPatchRunWindowClosed sends patch_run_failed for a run timed out because its maintenance window closed.
+func EmitPatchRunWindowClosed(ctx context.Context, emit *notifications.Emitter, d *database.DB, contextHost, runID, hostID, hostName, policyName string) {
+	EmitPatchRunFailed(ctx, emit, d, contextHost, runID, hostID, hostName, policyName, "timed_out", store.WindowClosedMessage)
+}
+
+// EmitPatchRunFailed sends patch_run_failed for a run the server ended before it reached the agent.
+func EmitPatchRunFailed(ctx context.Context, emit *notifications.Emitter, d *database.DB, contextHost, runID, hostID, hostName, policyName, stage, reason string) {
+	if emit == nil || d == nil {
+		return
+	}
+	msg := fmt.Sprintf("Patch run failed on host %s.\nError: %s", hostName, reason)
+	meta := map[string]interface{}{"host_id": hostID, "host_name": hostName, "stage": stage, "error_message": reason}
+	if policyName != "" {
+		msg += "\nPolicy: " + policyName
+		meta["policy_name"] = policyName
+	}
+	emit.EmitEvent(ctx, d, contextHost, notifications.Event{
+		Type:          "patch_run_failed",
+		Severity:      alerts.ResolveSeverity(ctx, d, "patch_run_failed", "error"),
+		Title:         "Patch Run Failed - " + hostName,
+		Message:       msg,
+		ReferenceType: "patch_run",
+		ReferenceID:   runID,
+		Metadata:      meta,
+	})
 }
 
 func (h *PatchRunCleanupHandler) logTimedOut(contextHost, reason, runID, hostID, hostName string, stallMin int) {
@@ -983,9 +1141,7 @@ func (h *MetricsSendHandler) sendMetrics(ctx context.Context, d *database.DB, te
 		return fmt.Errorf("metrics API returned status %d", resp.StatusCode)
 	}
 
-	now := time.Now()
-	s.MetricsLastSent = &now
-	_ = settingsStore.Update(ctx, s)
+	_ = settingsStore.RecordMetricsSent(ctx, s.ID, time.Now())
 
 	h.log.Info("metrics sent", "host", tenantHost, "host_count", hostCount)
 	return nil

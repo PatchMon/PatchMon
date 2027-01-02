@@ -7,15 +7,45 @@ import {
 	Mail,
 	User,
 } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { LoginCommunityLinks } from "../components/CommunityLinks";
 import DiscordIcon from "../components/DiscordIcon";
+import AmbientBackground from "../components/glass/AmbientBackground";
+import { useMotionAllowed } from "../components/glass/useMotionAllowed";
+import Toggle from "../components/ui/Toggle";
 import { useAuth } from "../contexts/AuthContext";
+import { useForcedDark, useTheme } from "../contexts/ThemeContext";
 import { authAPI, getGlobalTimezone, isCorsError } from "../utils/api";
+import {
+	clearDiscordLinkStarted,
+	DISCORD_NOT_FINISHED_PATH,
+	DISCORD_SIGNED_OUT_TEXT,
+	discordLinkStarted,
+} from "../utils/discordLink";
+import { emailError } from "../utils/email";
+import { LOGIN_EXIT_MS, markShellEntrance } from "../utils/loginTransition";
 import { resolveLogoPath } from "../utils/logoPaths";
+import {
+	claimPortalAutoStart,
+	PORTAL_BUTTON_TEXT,
+	PORTAL_CONFIG_URL,
+	PORTAL_LOGIN_URL,
+	wantsPortalAutoStart,
+} from "../utils/portalAssertion";
+import {
+	formatReleaseDate,
+	isIsoDate,
+	nameRepeatsVersion,
+	releaseExcerpt,
+} from "../utils/releaseExcerpt";
+import { leaveForReturnTo, safeReturnTo } from "../utils/returnTo";
+import { prefetchRoute } from "../utils/routePrefetch";
+import { usernameAtError } from "../utils/username";
 import { compareVersions, isUpdateAvailable } from "../utils/version";
+
+const withVersionPrefix = (version) => `v${String(version).replace(/^v/i, "")}`;
 
 const Login = () => {
 	const usernameId = useId();
@@ -25,7 +55,19 @@ const Login = () => {
 	const passwordId = useId();
 	const tokenId = useId();
 	const rememberMeId = useId();
-	const { login, setAuthState } = useAuth();
+	const { login, setAuthState, isAuthenticated } = useAuth();
+	const signedIn = isAuthenticated?.() === true;
+	const { isGlass } = useTheme();
+	useForcedDark();
+	const motionAllowed = useMotionAllowed();
+	const [leaving, setLeaving] = useState(false);
+	const exitTimer = useRef(null);
+
+	useEffect(() => () => window.clearTimeout(exitTimer.current), []);
+	const location = useLocation();
+	const portalTfa = location.state?.portalTfa;
+	const [searchParams, setSearchParams] = useSearchParams();
+	const discordTfa = searchParams.get("tfa") === "discord";
 	const [isSignupMode, setIsSignupMode] = useState(false);
 	const [formData, setFormData] = useState({
 		username: "",
@@ -41,10 +83,12 @@ const Login = () => {
 	const [showPassword, setShowPassword] = useState(false);
 	const [isLoading, setIsLoading] = useState(false);
 	const [error, setError] = useState("");
-	const [requiresTfa, setRequiresTfa] = useState(false);
-	// Single-use proof that the password step already succeeded.
-	const [tfaTicket, setTfaTicket] = useState("");
-	const [tfaUsername, setTfaUsername] = useState("");
+	const [requiresTfa, setRequiresTfa] = useState(
+		discordTfa || Boolean(portalTfa?.tfaTicket),
+	);
+	// Single-use proof that the password step already succeeded. Empty after Discord: the server keeps that one in a cookie.
+	const [tfaTicket, setTfaTicket] = useState(portalTfa?.tfaTicket || "");
+	const [tfaUsername, setTfaUsername] = useState(portalTfa?.username || "");
 	const [signupEnabled, setSignupEnabled] = useState(false);
 	// null = not yet loaded; don't fetch GitHub until we know the setting
 	const [showGithubVersionOnLogin, setShowGithubVersionOnLogin] =
@@ -62,9 +106,37 @@ const Login = () => {
 		enabled: false,
 		buttonText: "Login with Discord",
 	});
+	const [portalEnabled, setPortalEnabled] = useState(false);
+	const [portalSetupFlag, setPortalSetupFlag] = useState(false);
+	const [portalConfigLoaded, setPortalConfigLoaded] = useState(false);
 	const [oidcProcessed, setOidcProcessed] = useState(false); // Track if OIDC callback was processed
 
 	const navigate = useNavigate();
+	const returnTo = safeReturnTo(searchParams.get("return_to"));
+
+	useEffect(() => {
+		if (portalTfa) {
+			navigate(`${location.pathname}${location.search}`, {
+				replace: true,
+				state: null,
+			});
+		}
+	}, [portalTfa, location.pathname, location.search, navigate]);
+
+	const leaveTfa = () => {
+		setRequiresTfa(false);
+		setTfaTicket("");
+		setTfaData({ token: "", remember_me: false });
+		if (discordTfa) {
+			setSearchParams(
+				(params) => {
+					params.delete("tfa");
+					return params;
+				},
+				{ replace: true },
+			);
+		}
+	};
 
 	// Logo/favicon settings from login-settings (public, no auth needed)
 	const [settings, setSettings] = useState(null);
@@ -148,6 +220,47 @@ const Login = () => {
 		fetchOidcConfig();
 	}, []);
 
+	useEffect(() => {
+		let cancelled = false;
+		fetch(PORTAL_CONFIG_URL)
+			.then((response) => (response.ok ? response.json() : null))
+			.then((config) => {
+				if (cancelled) return;
+				setPortalEnabled(config?.enabled === true);
+				setPortalSetupFlag(config?.setupViaPortal === true);
+			})
+			.catch(() => {})
+			.finally(() => {
+				if (!cancelled) setPortalConfigLoaded(true);
+			});
+		return () => {
+			cancelled = true;
+		};
+	}, []);
+
+	useEffect(() => {
+		if (!portalConfigLoaded) return;
+		const params = new URLSearchParams(window.location.search);
+		if (!params.has("portal")) return;
+		const auto = wantsPortalAutoStart(window.location.search);
+		params.delete("portal");
+		const rest = params.toString();
+		window.history.replaceState(
+			window.history.state,
+			"",
+			`${window.location.pathname}${rest ? `?${rest}` : ""}`,
+		);
+		if (
+			auto &&
+			portalEnabled &&
+			!params.has("error") &&
+			claimPortalAutoStart()
+		) {
+			sessionStorage.removeItem("explicit_logout");
+			window.location.href = PORTAL_LOGIN_URL;
+		}
+	}, [portalConfigLoaded, portalEnabled]);
+
 	// NOTE: We intentionally do NOT auto-redirect to the IdP when disableLocalAuth
 	// is true. Auto-bouncing the user off the login page the moment it mounts is
 	// surprising UX: they can't see where they're about to be redirected, error
@@ -170,6 +283,22 @@ const Login = () => {
 		const oidcError = urlParams.get("error");
 		const discordSuccess = urlParams.get("discord");
 
+		if (discordTfa) clearDiscordLinkStarted();
+		if (discordLinkStarted()) {
+			if (oidcError || !signedIn) clearDiscordLinkStarted();
+			if (!signedIn) {
+				setError(DISCORD_SIGNED_OUT_TEXT);
+				window.history.replaceState({}, document.title, "/login");
+				setOidcProcessed(true);
+				return;
+			}
+			if (oidcError) {
+				setOidcProcessed(true);
+				navigate(DISCORD_NOT_FINISHED_PATH, { replace: true });
+				return;
+			}
+		}
+
 		if (oidcError) {
 			setError(decodeURIComponent(oidcError));
 			window.history.replaceState({}, document.title, "/login");
@@ -185,7 +314,7 @@ const Login = () => {
 			// on the next render and complete the flow.
 			navigate("/", { replace: true });
 		}
-	}, [oidcProcessed, navigate]);
+	}, [oidcProcessed, navigate, signedIn, discordTfa]);
 
 	// Fetch latest release and social media stats
 	useEffect(() => {
@@ -204,17 +333,25 @@ const Login = () => {
 				const cacheTime = localStorage.getItem("githubReleaseCacheTime");
 				const now = Date.now();
 
-				// Load cached data immediately
+				let cacheUsable = false;
 				if (cachedRelease && isMounted) {
 					try {
-						setLatestRelease(JSON.parse(cachedRelease));
+						const parsed = JSON.parse(cachedRelease);
+						if (isIsoDate(parsed?.publishedAt)) {
+							setLatestRelease(parsed);
+							cacheUsable = true;
+						} else {
+							localStorage.removeItem("githubLatestRelease");
+						}
 					} catch (_e) {
 						localStorage.removeItem("githubLatestRelease");
 					}
 				}
 				// Use cache if less than 1 hour old
 				const shouldFetchFresh =
-					!cacheTime || now - parseInt(cacheTime, 10) >= 3600000;
+					!cacheUsable ||
+					!cacheTime ||
+					now - parseInt(cacheTime, 10) >= 3600000;
 
 				// Fetch latest release from GitHub API (for release notes, published date, etc.)
 				if (shouldFetchFresh) {
@@ -234,16 +371,8 @@ const Login = () => {
 							const releaseInfo = {
 								version: data.tag_name,
 								name: data.name,
-								publishedAt: new Date(data.published_at).toLocaleDateString(
-									"en-US",
-									{
-										year: "numeric",
-										month: "long",
-										day: "numeric",
-										timeZone: getGlobalTimezone() || undefined,
-									},
-								),
-								body: data.body?.split("\n").slice(0, 3).join("\n") || "", // First 3 lines
+								publishedAt: data.published_at,
+								body: releaseExcerpt(data.body),
 							};
 
 							setLatestRelease(releaseInfo);
@@ -286,8 +415,29 @@ const Login = () => {
 		};
 	}, [showGithubVersionOnLogin]); // Run once on mount
 
+	const finishLogin = () => {
+		const options = discordTfa ? [{ replace: true }] : [];
+		if (returnTo) {
+			setLeaving(true);
+			leaveForReturnTo(returnTo, ...options);
+			return;
+		}
+		prefetchRoute("/");
+		markShellEntrance();
+		if (!motionAllowed) {
+			navigate("/", ...options);
+			return;
+		}
+		setLeaving(true);
+		exitTimer.current = window.setTimeout(
+			() => navigate("/", ...options),
+			LOGIN_EXIT_MS,
+		);
+	};
+
 	const handleSubmit = async (e) => {
 		e.preventDefault();
+		if (leaving) return;
 		setIsLoading(true);
 		setError("");
 
@@ -301,7 +451,7 @@ const Login = () => {
 				setTfaTicket(result.tfaTicket || "");
 				setError("");
 			} else if (result.success) {
-				navigate("/");
+				finishLogin();
 			} else {
 				setError(result.error || "Login failed");
 			}
@@ -328,6 +478,17 @@ const Login = () => {
 
 	const handleSignupSubmit = async (e) => {
 		e.preventDefault();
+		if (leaving) return;
+		const atError = usernameAtError(formData.username);
+		if (atError) {
+			setError(atError);
+			return;
+		}
+		const mailError = emailError(formData.email);
+		if (mailError) {
+			setError(mailError);
+			return;
+		}
 		setIsLoading(true);
 		setError("");
 
@@ -344,7 +505,7 @@ const Login = () => {
 				setAuthState(response.data.token, response.data.user);
 
 				// Redirect to dashboard
-				navigate("/");
+				finishLogin();
 			} else {
 				setError("Signup failed - invalid response");
 			}
@@ -376,6 +537,7 @@ const Login = () => {
 
 	const handleTfaSubmit = async (e) => {
 		e.preventDefault();
+		if (leaving) return;
 		setIsLoading(true);
 		setError("");
 
@@ -392,7 +554,7 @@ const Login = () => {
 				setAuthState(response.data.token, response.data.user);
 
 				// Redirect to dashboard
-				navigate("/");
+				finishLogin();
 			} else {
 				setError("TFA verification failed - invalid response");
 			}
@@ -421,10 +583,11 @@ const Login = () => {
 			// retry here can only fail. Only reset when the server answered: a
 			// network failure means the ticket is still good.
 			if (err.response) {
-				setRequiresTfa(false);
-				setTfaTicket("");
-				setTfaData({ token: "", remember_me: false });
-				setError("Your sign-in attempt expired. Please sign in again.");
+				leaveTfa();
+				const said = [403, 429].includes(err.response.status)
+					? err.response.data?.error || err.response.data?.message
+					: null;
+				setError(said || "Your sign-in attempt expired. Please sign in again.");
 			}
 		} finally {
 			setIsLoading(false);
@@ -457,10 +620,18 @@ const Login = () => {
 	};
 
 	const handleBackToLogin = () => {
-		setRequiresTfa(false);
-		setTfaData({ token: "", remember_me: false });
+		leaveTfa();
 		setError("");
 	};
+
+	const portalSetup =
+		portalSetupFlag || settings?.portal?.canBypassWelcome === true;
+	const localAuthShown =
+		oidcConfigLoaded &&
+		portalConfigLoaded &&
+		!oidcConfig.disableLocalAuth &&
+		!portalSetup;
+	const oidcShown = oidcConfig.enabled && !portalSetup;
 
 	const toggleMode = () => {
 		// Only allow signup mode if signup is enabled
@@ -478,21 +649,35 @@ const Login = () => {
 		setError("");
 	};
 
+	const showBothVersions = isUpdateAvailable(
+		currentVersion,
+		latestRelease?.version,
+	);
+
 	return (
-		<div className="min-h-screen relative flex bg-secondary-900 overflow-hidden">
-			{/* Static triangle mesh background */}
-			<div
-				aria-hidden="true"
-				className="patchmon-mesh-bg absolute inset-0 w-full h-full"
-			/>
-			<div
-				aria-hidden="true"
-				className="absolute inset-0 bg-gradient-to-br from-black/30 to-black/50 pointer-events-none"
-			/>
+		<div
+			className="min-h-screen relative flex bg-secondary-900 overflow-hidden"
+			data-login-leaving={leaving || undefined}
+		>
+			{isGlass ? (
+				<AmbientBackground />
+			) : (
+				<>
+					{/* Static triangle mesh background */}
+					<div
+						aria-hidden="true"
+						className="patchmon-mesh-bg absolute inset-0 w-full h-full"
+					/>
+					<div
+						aria-hidden="true"
+						className="absolute inset-0 bg-gradient-to-br from-black/30 to-black/50 pointer-events-none"
+					/>
+				</>
+			)}
 
 			{/* Left side - Info Panel (hidden on mobile or when GitHub version is disabled) */}
 			{showGithubVersionOnLogin && (
-				<div className="hidden lg:flex lg:w-1/2 xl:w-3/5 relative z-10">
+				<div className="login-exit hidden lg:flex lg:w-1/2 xl:w-3/5 relative z-10">
 					<div className="flex flex-col justify-between text-white p-12 h-full w-full">
 						<div className="flex-1 flex flex-col justify-center items-start max-w-xl mx-auto">
 							<div className="space-y-6">
@@ -559,16 +744,43 @@ const Login = () => {
 													);
 												})()}
 											</div>
-											<span className="text-2xl font-bold text-white">
-												{latestRelease.version}
-											</span>
+											{!showBothVersions && (
+												<span className="text-2xl font-bold text-white">
+													{latestRelease.version}
+												</span>
+											)}
 										</div>
 
-										{latestRelease.name && (
-											<h3 className="text-lg font-semibold text-white">
-												{latestRelease.name}
-											</h3>
+										{showBothVersions && (
+											<dl className="grid grid-cols-2 gap-4">
+												<div>
+													<dt className="text-sm text-gray-300">
+														Installed version
+													</dt>
+													<dd className="text-2xl font-bold text-white break-words">
+														{withVersionPrefix(currentVersion)}
+													</dd>
+												</div>
+												<div>
+													<dt className="text-sm text-gray-300">
+														Latest version
+													</dt>
+													<dd className="text-2xl font-bold text-white break-words">
+														{withVersionPrefix(latestRelease.version)}
+													</dd>
+												</div>
+											</dl>
 										)}
+
+										{latestRelease.name &&
+											!nameRepeatsVersion(
+												latestRelease.version,
+												latestRelease.name,
+											) && (
+												<h3 className="text-lg font-semibold text-white">
+													{latestRelease.name}
+												</h3>
+											)}
 
 										<div className="flex items-center gap-2 text-sm text-gray-300">
 											<svg
@@ -586,7 +798,13 @@ const Login = () => {
 													d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"
 												/>
 											</svg>
-											<span>Released {latestRelease.publishedAt}</span>
+											<span>
+												Released{" "}
+												{formatReleaseDate(
+													latestRelease.publishedAt,
+													getGlobalTimezone(),
+												)}
+											</span>
 										</div>
 
 										{latestRelease.body && (
@@ -646,7 +864,13 @@ const Login = () => {
 			<div
 				className={`${showGithubVersionOnLogin ? "flex-1" : "w-full"} flex items-center justify-center py-12 px-4 sm:px-6 lg:px-8 relative z-10`}
 			>
-				<div className="max-w-md w-full space-y-8 bg-white dark:bg-secondary-900 rounded-2xl shadow-2xl p-8 lg:p-10">
+				<div
+					className={`login-exit max-w-md w-full space-y-8 rounded-2xl shadow-2xl p-8 lg:p-10 ${
+						isGlass
+							? "bg-white/85 dark:bg-secondary-900/65 backdrop-blur-xl backdrop-saturate-150 ring-1 ring-white/50 dark:ring-white/10 motion-pop"
+							: "bg-white dark:bg-secondary-900"
+					}`}
+				>
 					<div>
 						<div className="mx-auto h-16 w-16 flex items-center justify-center">
 							<img
@@ -684,8 +908,16 @@ const Login = () => {
 									</p>
 								</div>
 							)}
+							{portalSetup && (
+								<div className="p-3 rounded-md bg-primary-50 dark:bg-primary-900/20 border border-primary-200 dark:border-primary-800">
+									<p className="text-sm text-primary-800 dark:text-primary-200">
+										This PatchMon instance is new. The person who signed up for
+										it sets it up by signing in with their PatchMon account.
+									</p>
+								</div>
+							)}
 							{/* Only show form fields if local auth is not disabled */}
-							{oidcConfigLoaded && !oidcConfig.disableLocalAuth && (
+							{localAuthShown && (
 								<div className="space-y-4">
 									<div>
 										<label
@@ -704,7 +936,7 @@ const Login = () => {
 												autoFocus
 												value={formData.username}
 												onChange={handleInputChange}
-												className="appearance-none rounded-md relative block w-full pl-10 pr-3 py-2 border border-secondary-300 placeholder-secondary-500 text-secondary-900 focus:outline-none focus:ring-primary-500 focus:border-primary-500 focus:z-10 sm:text-sm"
+												className="appearance-none rounded-md relative block w-full pl-10 pr-3 py-2 border border-secondary-300 dark:border-secondary-600 bg-white dark:bg-secondary-800 placeholder-secondary-500 dark:placeholder-secondary-400 text-secondary-900 dark:text-white focus:outline-none focus:ring-primary-500 focus:border-primary-500 focus:z-10 sm:text-sm"
 												placeholder={
 													isSignupMode
 														? "Enter your username"
@@ -738,7 +970,7 @@ const Login = () => {
 															required
 															value={formData.firstName}
 															onChange={handleInputChange}
-															className="appearance-none rounded-md relative block w-full pl-10 pr-3 py-2 border border-secondary-300 placeholder-secondary-500 text-secondary-900 focus:outline-none focus:ring-primary-500 focus:border-primary-500 focus:z-10 sm:text-sm"
+															className="appearance-none rounded-md relative block w-full pl-10 pr-3 py-2 border border-secondary-300 dark:border-secondary-600 bg-white dark:bg-secondary-800 placeholder-secondary-500 dark:placeholder-secondary-400 text-secondary-900 dark:text-white focus:outline-none focus:ring-primary-500 focus:border-primary-500 focus:z-10 sm:text-sm"
 															placeholder="Enter your first name"
 														/>
 													</div>
@@ -761,7 +993,7 @@ const Login = () => {
 															required
 															value={formData.lastName}
 															onChange={handleInputChange}
-															className="appearance-none rounded-md relative block w-full pl-10 pr-3 py-2 border border-secondary-300 placeholder-secondary-500 text-secondary-900 focus:outline-none focus:ring-primary-500 focus:border-primary-500 focus:z-10 sm:text-sm"
+															className="appearance-none rounded-md relative block w-full pl-10 pr-3 py-2 border border-secondary-300 dark:border-secondary-600 bg-white dark:bg-secondary-800 placeholder-secondary-500 dark:placeholder-secondary-400 text-secondary-900 dark:text-white focus:outline-none focus:ring-primary-500 focus:border-primary-500 focus:z-10 sm:text-sm"
 															placeholder="Enter your last name"
 														/>
 													</div>
@@ -782,7 +1014,7 @@ const Login = () => {
 														required
 														value={formData.email}
 														onChange={handleInputChange}
-														className="appearance-none rounded-md relative block w-full pl-10 pr-3 py-2 border border-secondary-300 placeholder-secondary-500 text-secondary-900 focus:outline-none focus:ring-primary-500 focus:border-primary-500 focus:z-10 sm:text-sm"
+														className="appearance-none rounded-md relative block w-full pl-10 pr-3 py-2 border border-secondary-300 dark:border-secondary-600 bg-white dark:bg-secondary-800 placeholder-secondary-500 dark:placeholder-secondary-400 text-secondary-900 dark:text-white focus:outline-none focus:ring-primary-500 focus:border-primary-500 focus:z-10 sm:text-sm"
 														placeholder="Enter your email"
 													/>
 													<div className="absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none z-20 flex items-center">
@@ -808,7 +1040,7 @@ const Login = () => {
 												required
 												value={formData.password}
 												onChange={handleInputChange}
-												className="appearance-none rounded-md relative block w-full pl-10 pr-10 py-2 border border-secondary-300 placeholder-secondary-500 text-secondary-900 focus:outline-none focus:ring-primary-500 focus:border-primary-500 focus:z-10 sm:text-sm"
+												className="appearance-none rounded-md relative block w-full pl-10 pr-10 py-2 border border-secondary-300 dark:border-secondary-600 bg-white dark:bg-secondary-800 placeholder-secondary-500 dark:placeholder-secondary-400 text-secondary-900 dark:text-white focus:outline-none focus:ring-primary-500 focus:border-primary-500 focus:z-10 sm:text-sm"
 												placeholder="Enter your password"
 											/>
 											<div className="absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none z-20 flex items-center">
@@ -844,12 +1076,12 @@ const Login = () => {
 							)}
 
 							{/* Only show local auth form if not disabled by OIDC config */}
-							{oidcConfigLoaded && !oidcConfig.disableLocalAuth && (
+							{localAuthShown && (
 								<div>
 									<button
 										type="submit"
-										disabled={isLoading}
-										className="group relative w-full flex justify-center py-2 px-4 border border-transparent text-sm font-medium rounded-md text-white bg-primary-600 hover:bg-primary-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary-500 disabled:opacity-50 disabled:cursor-not-allowed"
+										disabled={isLoading || leaving}
+										className="btn-primary w-full disabled:opacity-50 disabled:cursor-not-allowed"
 									>
 										{isLoading ? (
 											<div className="flex items-center">
@@ -866,40 +1098,67 @@ const Login = () => {
 							)}
 
 							{/* SSO Login Button */}
-							{oidcConfig.enabled && (
-								<div className={oidcConfig.disableLocalAuth ? "" : "mt-4"}>
-									{!oidcConfig.disableLocalAuth && (
-										<div className="relative">
-											<div className="absolute inset-0 flex items-center">
-												<div className="w-full border-t border-secondary-300 dark:border-secondary-600"></div>
+							{(oidcShown || portalEnabled) && (
+								<div className={localAuthShown ? "mt-4" : ""}>
+									{localAuthShown &&
+										(isGlass ? (
+											<div className="flex items-center gap-3 text-sm text-secondary-500 dark:text-secondary-300">
+												<div className="flex-1 border-t border-secondary-300 dark:border-white/15" />
+												or
+												<div className="flex-1 border-t border-secondary-300 dark:border-white/15" />
 											</div>
-											<div className="relative flex justify-center text-sm">
-												<span className="px-2 bg-white dark:bg-secondary-900 text-secondary-500">
-													or
-												</span>
+										) : (
+											<div className="relative">
+												<div className="absolute inset-0 flex items-center">
+													<div className="w-full border-t border-secondary-300 dark:border-secondary-600"></div>
+												</div>
+												<div className="relative flex justify-center text-sm">
+													<span className="px-2 bg-white dark:bg-secondary-900 text-secondary-500">
+														or
+													</span>
+												</div>
 											</div>
-										</div>
+										))}
+
+									{portalEnabled && (
+										<button
+											onClick={() => {
+												sessionStorage.removeItem("explicit_logout");
+												window.location.href = PORTAL_LOGIN_URL;
+											}}
+											className={`btn-outline w-full gap-2 ${localAuthShown ? "mt-4" : ""}`}
+											type="button"
+										>
+											<img
+												src="/assets/logo_square_default.svg"
+												alt=""
+												className="h-5 w-5"
+											/>
+											{PORTAL_BUTTON_TEXT}
+										</button>
 									)}
 
-									<button
-										onClick={() => {
-											sessionStorage.removeItem("explicit_logout");
-											window.location.href = "/api/v1/auth/oidc/login";
-										}}
-										className={`${oidcConfig.disableLocalAuth ? "" : "mt-4"} w-full flex justify-center py-2 px-4 border border-secondary-300 dark:border-secondary-600 rounded-md shadow-sm text-sm font-medium text-secondary-700 dark:text-secondary-200 bg-white dark:bg-secondary-800 hover:bg-secondary-50 dark:hover:bg-secondary-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary-500`}
-										type="button"
-									>
-										{oidcConfig.buttonText || "Login with SSO"}
-									</button>
+									{oidcShown && (
+										<button
+											onClick={() => {
+												sessionStorage.removeItem("explicit_logout");
+												window.location.href = `/api/v1/auth/oidc/login${returnTo ? `?return_to=${encodeURIComponent(returnTo)}` : ""}`;
+											}}
+											className={`btn-outline w-full ${localAuthShown || portalEnabled ? "mt-4" : ""}`}
+											type="button"
+										>
+											{oidcConfig.buttonText || "Login with SSO"}
+										</button>
+									)}
 								</div>
 							)}
 
-							{discordConfig.enabled && (
+							{discordConfig.enabled && !portalSetup && (
 								<div className="mt-4">
 									<button
 										onClick={() => {
 											sessionStorage.removeItem("explicit_logout");
-											window.location.href = "/api/v1/auth/discord/login";
+											window.location.href = `/api/v1/auth/discord/login${returnTo ? `?return_to=${encodeURIComponent(returnTo)}` : ""}`;
 										}}
 										className="w-full flex items-center justify-center gap-2 py-2 px-4 rounded-md shadow-sm text-sm font-medium text-white hover:opacity-90 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-[#5865F2]"
 										style={{ backgroundColor: "#5865F2" }}
@@ -911,9 +1170,8 @@ const Login = () => {
 								</div>
 							)}
 
-							{oidcConfigLoaded &&
+							{localAuthShown &&
 								signupEnabled &&
-								!oidcConfig.disableLocalAuth &&
 								!oidcConfig.passwordFallback && (
 									<div className="text-center">
 										<p className="text-sm text-secondary-700 dark:text-white">
@@ -972,7 +1230,7 @@ const Login = () => {
 										required
 										value={tfaData.token}
 										onChange={handleTfaInputChange}
-										className="appearance-none rounded-md relative block w-full px-3 py-2 border border-secondary-300 placeholder-secondary-500 text-secondary-900 focus:outline-none focus:ring-primary-500 focus:border-primary-500 focus:z-10 sm:text-sm text-center text-lg font-mono tracking-widest uppercase"
+										className="appearance-none rounded-md relative block w-full px-3 py-2 border border-secondary-300 dark:border-secondary-600 bg-white dark:bg-secondary-800 placeholder-secondary-500 dark:placeholder-secondary-400 text-secondary-900 dark:text-white focus:outline-none focus:ring-primary-500 focus:border-primary-500 focus:z-10 sm:text-sm text-center text-lg font-mono tracking-widest uppercase"
 										placeholder="Enter code"
 										maxLength="6"
 										pattern="[A-Z0-9]{6}"
@@ -983,22 +1241,15 @@ const Login = () => {
 								</p>
 							</div>
 
-							<div className="flex items-center">
-								<input
-									id={rememberMeId}
-									name="remember_me"
-									type="checkbox"
-									checked={tfaData.remember_me}
-									onChange={handleTfaInputChange}
-									className="h-4 w-4 text-primary-600 focus:ring-primary-500 border-secondary-300 rounded"
-								/>
-								<label
-									htmlFor={rememberMeId}
-									className="ml-2 block text-sm text-secondary-900 dark:text-secondary-200"
-								>
-									Remember me on this computer (skip TFA for 30 days)
-								</label>
-							</div>
+							<Toggle
+								id={rememberMeId}
+								checked={tfaData.remember_me}
+								onChange={(value) =>
+									setTfaData((prev) => ({ ...prev, remember_me: value }))
+								}
+								label="Remember me on this computer"
+								description="Skip two-factor authentication on this computer for 30 days"
+							/>
 
 							{error && (
 								<div className="bg-danger-50 border border-danger-200 rounded-md p-3">
@@ -1014,8 +1265,8 @@ const Login = () => {
 							<div className="space-y-3">
 								<button
 									type="submit"
-									disabled={isLoading || tfaData.token.length !== 6}
-									className="group relative w-full flex justify-center py-2 px-4 border border-transparent text-sm font-medium rounded-md text-white bg-primary-600 hover:bg-primary-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary-500 disabled:opacity-50 disabled:cursor-not-allowed"
+									disabled={isLoading || leaving || tfaData.token.length !== 6}
+									className="btn-primary w-full disabled:opacity-50 disabled:cursor-not-allowed"
 								>
 									{isLoading ? (
 										<div className="flex items-center">
@@ -1030,7 +1281,7 @@ const Login = () => {
 								<button
 									type="button"
 									onClick={handleBackToLogin}
-									className="group relative w-full flex justify-center py-2 px-4 border border-secondary-300 dark:border-secondary-600 text-sm font-medium rounded-md text-secondary-700 dark:text-secondary-200 bg-white dark:bg-secondary-800 hover:bg-secondary-50 dark:hover:bg-secondary-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary-500 items-center gap-2"
+									className="btn-outline w-full gap-2"
 								>
 									<ArrowLeft
 										size={16}

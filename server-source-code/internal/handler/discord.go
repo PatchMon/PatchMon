@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/auth/discord"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -65,16 +67,18 @@ func (h *DiscordHandler) loadDiscordConfig(ctx context.Context) (*discord.Config
 	if s.DiscordClientID == nil || *s.DiscordClientID == "" || s.DiscordClientSecret == nil || *s.DiscordClientSecret == "" {
 		return nil, nil
 	}
-	secret, err := h.enc.Decrypt(*s.DiscordClientSecret)
-	if err != nil || secret == "" {
+	secret := util.DecryptStored(h.enc, *s.DiscordClientSecret)
+	if secret == "" {
 		if h.log != nil {
-			h.log.Warn("discord client secret cannot be decrypted", "error", err)
+			h.log.Warn("discord client secret cannot be decrypted", "context", hostctx.TenantHostKey(ctx))
 		}
 		return nil, nil
 	}
 	redirectURI := ""
 	if s.DiscordRedirectURI != nil && *s.DiscordRedirectURI != "" {
 		redirectURI = *s.DiscordRedirectURI
+	} else if inWorkspace(ctx) {
+		redirectURI = workspaceOrigin(ctx) + "/api/v1/auth/discord/callback"
 	} else {
 		redirectURI = strings.TrimSuffix(h.resolved.CORSOrigin, "/") + "/api/v1/auth/discord/callback"
 	}
@@ -131,6 +135,10 @@ func (h *DiscordHandler) Login(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, "Discord is not fully configured. Please set Client ID and Client Secret in Settings > Discord Auth.")
 		return
 	}
+	if to := ssoStartRedirect(r, cfg.RedirectURI); to != "" {
+		http.Redirect(w, r, to, http.StatusFound)
+		return
+	}
 	state, err := discord.GenerateState()
 	if err != nil {
 		if h.log != nil {
@@ -160,6 +168,7 @@ func (h *DiscordHandler) Login(w http.ResponseWriter, r *http.Request) {
 		State:        state,
 		Mode:         "login",
 		CreatedAt:    time.Now().UnixMilli(),
+		ReturnTo:     safeReturnTo(r.URL.Query().Get("return_to")),
 	}
 	ttl := 10 * time.Minute
 	if err := h.discordStore.Store(r.Context(), state, sessionData, ttl); err != nil {
@@ -169,17 +178,21 @@ func (h *DiscordHandler) Login(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "Failed to initiate Discord login")
 		return
 	}
-	secure := h.cfg.Env == "production" && (r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https")
+	h.setStateCookie(w, r, state)
+	http.Redirect(w, r, authURL, http.StatusFound)
+}
+
+// setStateCookie binds the flow to this browser: the callback refuses a state without it.
+func (h *DiscordHandler) setStateCookie(w http.ResponseWriter, r *http.Request, state string) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     "discord_state",
 		Value:    state,
 		Path:     "/",
 		MaxAge:   600,
 		HttpOnly: true,
-		Secure:   secure,
+		Secure:   h.cfg.Env == "production" && isSecureRequest(r),
 		SameSite: http.SameSiteLaxMode,
 	})
-	http.Redirect(w, r, authURL, http.StatusFound)
 }
 
 // Callback handles GET /api/v1/auth/discord/callback.
@@ -263,19 +276,8 @@ func (h *DiscordHandler) Callback(w http.ResponseWriter, r *http.Request) {
 			redirectTo("/settings/profile?discord_linked=false")
 			return
 		}
-		existing, _ := h.users.GetByDiscordID(r.Context(), discordUser.ID)
-		if existing != nil && existing.ID != userID {
-			redirectTo("/settings/profile?discord_linked=false&error=already_linked")
-			return
-		}
-		if err := h.users.UpdateDiscordLink(r.Context(), userID, discordUser.ID, discordUser.Username, avatarPtr); err != nil {
-			if h.log != nil {
-				h.log.Error("discord link update failed", "error", err)
-			}
-			redirectTo("/settings/profile?discord_linked=false")
-			return
-		}
-		redirectTo("/settings/profile?discord_linked=true")
+		audit := newAuditEntry(r, auditEventDiscordLinked, userID, userID, true, map[string]any{"discord_id": discordUser.ID})
+		redirectTo(h.linkResult(h.users.LinkDiscord(r.Context(), userID, sessionData.SessionID, discordUser.ID, discordUser.Username, avatarPtr, audit)))
 		return
 	}
 
@@ -307,7 +309,7 @@ func (h *DiscordHandler) Callback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Auto-create user if signup enabled
-	if user == nil && s != nil && s.SignupEnabled {
+	if user == nil && signUpOpen(r.Context(), h.cfg, s) {
 		baseUsername := usernameSanitize.ReplaceAllString(discordUser.Username, "")
 		if len(baseUsername) > 32 {
 			baseUsername = baseUsername[:32]
@@ -341,8 +343,19 @@ func (h *DiscordHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		discordID := discordUser.ID
 		discordUsername := discordUser.Username
 		if err := h.users.CreateDiscordUser(r.Context(), userID, username, email, defaultRole, &discordID, &discordUsername, avatarPtr, now); err != nil {
+			if msg, refused := firstUserRefusal(err); refused {
+				if h.log != nil {
+					h.log.Warn("discord create user refused", "reason", err)
+				}
+				redirectTo("/login?error=" + url.QueryEscape(msg))
+				return
+			}
 			if h.log != nil {
-				h.log.Error("discord create user failed", "error", err)
+				if store.IsUserIdentityConflict(err) {
+					h.log.Warn("discord create user refused: username or email already in use")
+				} else {
+					h.log.Error("discord create user failed", "error", err)
+				}
 			}
 			redirectTo("/login?error=Authentication+failed")
 			return
@@ -362,26 +375,14 @@ func (h *DiscordHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		AutoSubscribeIfHosted(r.Context(), h.cfg != nil && h.cfg.AdminMode, h.users, h.log, user)
 	}
 
-	// Never adopt an account that already holds a credential: mailbox control
-	// would otherwise be enough to take it over, and PatchMon has no
-	// self-service password reset. Those users link from Settings instead.
-	if user != nil && user.DiscordID == nil && discordUser.Verified && discordUser.Email != "" {
-		hasOtherCredential := user.TfaEnabled || user.PasswordHash != nil
-		if hasOtherCredential {
-			if h.log != nil {
-				h.log.Warn("discord auto-link refused: account already has its own credential",
-					"user_id", user.ID, "discord_id", discordUser.ID)
-			}
-			redirectTo("/login?error=An+account+with+this+email+already+exists.+Sign+in+and+link+Discord+from+Settings.")
-			return
+	// An email match never links Discord: whoever holds the mailbox would get the account. Users link it from their profile.
+	if user != nil && user.DiscordID == nil {
+		if h.log != nil {
+			h.log.Warn("discord sign-in refused: the email belongs to an account that has not linked Discord",
+				"user_id", user.ID, "discord_id", discordUser.ID)
 		}
-		existing, _ := h.users.GetByDiscordID(r.Context(), discordUser.ID)
-		if existing == nil {
-			_ = h.users.UpdateDiscordLink(r.Context(), user.ID, discordUser.ID, discordUser.Username, avatarPtr)
-			user.DiscordID = &discordUser.ID
-			user.DiscordUsername = &discordUser.Username
-			user.DiscordAvatar = avatarPtr
-		}
+		redirectTo("/login?error=An+account+with+this+email+already+exists.+Sign+in+and+link+Discord+from+Settings.")
+		return
 	}
 
 	if user == nil {
@@ -392,12 +393,12 @@ func (h *DiscordHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		redirectTo("/login?error=Account+disabled")
 		return
 	}
-	if err := h.users.UpdateDiscordProfile(r.Context(), user.ID, time.Now(), discordUser.Username, avatarPtr); err != nil {
+	if err := h.users.UpdateDiscordProfile(r.Context(), user.ID, discordUser.ID, discordUser.Username, avatarPtr); err != nil {
 		if h.log != nil {
 			h.log.Warn("discord update profile failed", "error", err)
 		}
 	}
-	h.auth.CompleteDiscordLogin(w, r, user)
+	h.auth.CompleteDiscordLogin(w, r, user, sessionData.ReturnTo)
 }
 
 // Link handles POST /api/v1/auth/discord/link.
@@ -416,6 +417,15 @@ func (h *DiscordHandler) Link(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, "Discord authentication is not enabled")
 		return
 	}
+	if to, err := url.Parse(ssoStartRedirect(r, cfg.RedirectURI)); err == nil && to.Host != "" {
+		address := to.Scheme + "://" + to.Host
+		JSON(w, http.StatusConflict, map[string]string{"error": "Open PatchMon at " + address + " to link Discord.", "code": "use_other_address", "address": address})
+		return
+	}
+	if !h.mayLink(w, r, userID) {
+		return
+	}
+	sessionID, _ := r.Context().Value(middleware.SessionIDKey).(string)
 	state, err := discord.GenerateState()
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to generate Discord link URL")
@@ -436,12 +446,14 @@ func (h *DiscordHandler) Link(w http.ResponseWriter, r *http.Request) {
 		State:        state,
 		Mode:         "link",
 		UserID:       userID,
+		SessionID:    sessionID,
 		CreatedAt:    time.Now().UnixMilli(),
 	}
 	if err := h.discordStore.Store(r.Context(), state, sessionData, 10*time.Minute); err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to generate Discord link URL")
 		return
 	}
+	h.setStateCookie(w, r, state)
 	JSON(w, http.StatusOK, map[string]interface{}{"url": authURL})
 }
 
@@ -503,19 +515,20 @@ func (h *DiscordHandler) GetSettings(w http.ResponseWriter, r *http.Request) {
 
 // UpdateSettings handles PUT /api/v1/auth/discord/settings.
 func (h *DiscordHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
-	s, err := h.settings.GetFirst(r.Context())
-	if err != nil {
-		Error(w, http.StatusInternalServerError, "Failed to load settings")
-		return
-	}
 	var req map[string]interface{}
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
-	applyDiscordSettingsUpdate(s, req, h.enc)
-	if err := h.settings.Update(r.Context(), s); err != nil {
-		Error(w, http.StatusInternalServerError, "Failed to update Discord settings")
+	s, err := h.settings.Edit(r.Context(), func(perms *store.PermissionsStore, s *models.Settings) error {
+		before := *s
+		if err := applyDiscordSettingsUpdate(s, req, h.enc); err != nil {
+			return err
+		}
+		return restrictedDiscordChange(r, perms, &before, s)
+	})
+	if err != nil {
+		writeSettingsEditError(w, err, "Failed to update Discord settings")
 		return
 	}
 	secretSet := false
@@ -533,6 +546,23 @@ func (h *DiscordHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) 
 	})
 }
 
+// discordTrustChanged reports whether before -> after changes which Discord application PatchMon trusts to say who somebody is.
+func discordTrustChanged(before, after *models.Settings) bool {
+	d := func(p *string) string { return ptrOrDefault(p, "") }
+	return before.DiscordOAuthEnabled != after.DiscordOAuthEnabled ||
+		d(before.DiscordClientID) != d(after.DiscordClientID) ||
+		d(before.DiscordClientSecret) != d(after.DiscordClientSecret) ||
+		d(before.DiscordRedirectURI) != d(after.DiscordRedirectURI)
+}
+
+func restrictedDiscordChange(r *http.Request, perms *store.PermissionsStore, before, after *models.Settings) error {
+	callerRole, _ := r.Context().Value(middleware.UserRoleKey).(string)
+	if !discordTrustChanged(before, after) || canManageSuperusers(r.Context(), perms, callerRole) {
+		return nil
+	}
+	return settingsRefusal("Turning Discord sign-in on or off, or changing its client ID, client secret or redirect URI, requires the Manage Superusers permission")
+}
+
 func ptrOrDefault(p *string, def string) string {
 	if p != nil && *p != "" {
 		return *p
@@ -540,35 +570,26 @@ func ptrOrDefault(p *string, def string) string {
 	return def
 }
 
-func applyDiscordSettingsUpdate(s *models.Settings, req map[string]interface{}, enc *util.Encryption) {
+func applyDiscordSettingsUpdate(s *models.Settings, req map[string]interface{}, enc *util.Encryption) error {
 	if v, ok := getReqBool(req, "discord_oauth_enabled", "discordOauthEnabled"); ok {
 		s.DiscordOAuthEnabled = v
 	}
-	if v, ok := getReqString(req, "discord_client_id", "discordClientId"); ok {
-		s.DiscordClientID = &v
-		if v == "" {
-			s.DiscordClientID = nil
-		}
+	if v, ok := getReqStringOrEmpty(req, "discord_client_id", "discordClientId"); ok {
+		s.DiscordClientID = strOrNil(strings.TrimSpace(v))
 	}
 	if v, ok := getReqStringOrEmpty(req, "discord_client_secret", "discordClientSecret"); ok {
 		if v == "" {
 			s.DiscordClientSecret = nil
-		} else if util.IsEncrypted(v) {
-			s.DiscordClientSecret = &v
-		} else if enc != nil {
-			encrypted, err := enc.Encrypt(v)
-			if err == nil {
-				s.DiscordClientSecret = &encrypted
-			}
 		} else {
-			s.DiscordClientSecret = &v
+			encrypted, err := encryptSecret(enc, "discord_client_secret", v)
+			if err != nil {
+				return err
+			}
+			s.DiscordClientSecret = &encrypted
 		}
 	}
-	if v, ok := getReqString(req, "discord_redirect_uri", "discordRedirectUri"); ok {
-		s.DiscordRedirectURI = &v
-		if v == "" {
-			s.DiscordRedirectURI = nil
-		}
+	if v, ok := getReqStringOrEmpty(req, "discord_redirect_uri", "discordRedirectUri"); ok {
+		s.DiscordRedirectURI = strOrNil(strings.TrimSpace(v))
 	}
 	if v, ok := getReqString(req, "discord_button_text", "discordButtonText"); ok {
 		t := v
@@ -577,4 +598,5 @@ func applyDiscordSettingsUpdate(s *models.Settings, req map[string]interface{}, 
 		}
 		s.DiscordButtonText = &t
 	}
+	return nil
 }

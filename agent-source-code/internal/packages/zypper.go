@@ -24,6 +24,7 @@ const ZypperLockWaitSeconds = "30"
 
 // Zypper exit codes from zypper's src/main.h.
 const (
+	ZypperExitSyntax        = 2
 	ZypperExitLocked        = 7
 	ZypperExitRebootNeeded  = 102
 	ZypperExitRestartNeeded = 103
@@ -34,7 +35,9 @@ const (
 
 // ZypperManager handles zypper package information collection.
 type ZypperManager struct {
-	logger *logrus.Logger
+	logger      *logrus.Logger
+	refresher   Refresher
+	refreshMode string
 }
 
 // NewZypperManager creates a new zypper package manager.
@@ -112,6 +115,12 @@ func (m *ZypperManager) GetPackages() ([]models.Package, error) {
 		return nil, fmt.Errorf("a zypper patch run is still in progress: %w", err)
 	}
 	defer release()
+
+	if m.refresher != nil && m.refreshMode != "never" {
+		if err := m.refresher(ctx, "zypper"); err != nil {
+			m.logger.WithError(err).Warn("Failed to refresh zypper repositories")
+		}
+	}
 
 	installed, err := m.installedPackages()
 	if err != nil {

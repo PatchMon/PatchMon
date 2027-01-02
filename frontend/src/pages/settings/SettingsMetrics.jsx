@@ -1,7 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 	AlertCircle,
-	BarChart3,
 	BookOpen,
 	CheckCircle,
 	Eye,
@@ -13,7 +12,10 @@ import {
 	Shield,
 } from "lucide-react";
 import { useState } from "react";
+import LoadError from "../../components/LoadError";
+import Toggle from "../../components/ui/Toggle";
 import { formatDate } from "../../utils/api";
+import { failedToLoad } from "../../utils/loadErrors";
 
 // These bypass the shared axios client, which rejects on non-2xx. Raw fetch
 // resolves for a 401 or 500, so onSuccess would run for a failed request.
@@ -64,14 +66,11 @@ const SettingsMetrics = () => {
 	const [showFullId, setShowFullId] = useState(false);
 
 	// Fetch metrics settings
-	const {
-		data: metricsSettings,
-		isLoading,
-		error,
-	} = useQuery({
+	const settingsQuery = useQuery({
 		queryKey: ["metrics-settings"],
 		queryFn: () => metricsAPI.getSettings(),
 	});
+	const { data: metricsSettings, isLoading } = settingsQuery;
 
 	// Toggle metrics mutation
 	const toggleMetricsMutation = useMutation({
@@ -106,22 +105,8 @@ const SettingsMetrics = () => {
 		);
 	}
 
-	if (error) {
-		return (
-			<div className="bg-red-50 dark:bg-red-900 border border-red-200 dark:border-red-700 rounded-md p-4">
-				<div className="flex">
-					<AlertCircle className="h-5 w-5 text-red-400 dark:text-red-300" />
-					<div className="ml-3">
-						<h3 className="text-sm font-medium text-red-800 dark:text-red-200">
-							Error loading metrics settings
-						</h3>
-						<p className="mt-1 text-sm text-red-700 dark:text-red-300">
-							{error.message || "Failed to load settings"}
-						</p>
-					</div>
-				</div>
-			</div>
-		);
+	if (failedToLoad(settingsQuery)) {
+		return <LoadError query={settingsQuery} what="the metrics settings" />;
 	}
 
 	const maskId = (id) => {
@@ -132,19 +117,6 @@ const SettingsMetrics = () => {
 
 	return (
 		<div className="space-y-6">
-			{/* Header */}
-			<div className="flex items-center mb-6">
-				<BarChart3 className="h-6 w-6 text-primary-600 mr-3" />
-				<div>
-					<h2 className="text-xl font-semibold text-secondary-900 dark:text-white">
-						Anonymous Metrics & Telemetry
-					</h2>
-					<p className="text-sm text-secondary-600 dark:text-white mt-1">
-						Help us understand PatchMon's global usage (100% anonymous)
-					</p>
-				</div>
-			</div>
-
 			{/* Privacy Information */}
 			<div className="bg-blue-50 dark:bg-blue-900/30 border border-blue-200 dark:border-blue-700 rounded-lg p-6">
 				<div className="flex">
@@ -157,22 +129,25 @@ const SettingsMetrics = () => {
 							<p className="flex items-start">
 								<CheckCircle className="h-4 w-4 mr-2 mt-0.5 flex-shrink-0" />
 								<span>
-									<strong>We do NOT collect:</strong> IP addresses, hostnames,
-									system details, or any personally identifiable information
+									<strong>We do NOT collect:</strong> hostnames, users, packages
+									or any other details of your systems
 								</span>
 							</p>
 							<p className="flex items-start">
 								<CheckCircle className="h-4 w-4 mr-2 mt-0.5 flex-shrink-0" />
 								<span>
-									<strong>We ONLY collect:</strong> An anonymous UUID (for
-									deduplication) and the number of hosts you're monitoring
+									<strong>We ONLY collect:</strong> A random ID for this server
+									(so it is counted once), the number of hosts and the PatchMon
+									version. As with any website, our server logs also show the IP
+									address your server connects from
 								</span>
 							</p>
 							<p className="flex items-start">
 								<CheckCircle className="h-4 w-4 mr-2 mt-0.5 flex-shrink-0" />
 								<span>
-									<strong>Purpose:</strong> Display a live counter on our
-									website showing global PatchMon adoption
+									<strong>Purpose:</strong> A live counter on our website, and
+									knowing how many servers run an older version if a security
+									issue is found
 								</span>
 							</p>
 							<p className="flex items-start">
@@ -205,33 +180,20 @@ const SettingsMetrics = () => {
 				<div className="flex items-start justify-between">
 					<div className="flex-1">
 						<h3 className="text-lg font-medium text-secondary-900 dark:text-white mb-2">
-							Enable Anonymous Metrics
+							Enable Usage Metrics
 						</h3>
 						<p className="text-sm text-secondary-600 dark:text-white">
-							Share anonymous usage statistics to help us showcase PatchMon's
-							global adoption. Data is sent automatically every 24 hours.
+							Share usage statistics to help us showcase PatchMon's global
+							adoption. Data is sent automatically every 24 hours.
 						</p>
 					</div>
-					<button
-						type="button"
-						onClick={() =>
-							toggleMetricsMutation.mutate(!metricsSettings?.metrics_enabled)
-						}
-						disabled={toggleMetricsMutation.isPending}
-						className={`ml-4 relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-md border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 ${
-							metricsSettings?.metrics_enabled
-								? "bg-primary-600"
-								: "bg-secondary-200 dark:bg-secondary-700"
-						} ${toggleMetricsMutation.isPending ? "opacity-50" : ""}`}
-					>
-						<span
-							className={`inline-block h-5 w-5 transform rounded-md bg-white shadow ring-0 transition duration-200 ease-in-out ${
-								metricsSettings?.metrics_enabled
-									? "translate-x-5"
-									: "translate-x-0"
-							}`}
-						/>
-					</button>
+					<Toggle
+						checked={Boolean(metricsSettings?.metrics_enabled)}
+						onChange={(value) => toggleMetricsMutation.mutate(value)}
+						loading={toggleMetricsMutation.isPending}
+						ariaLabel="Enable Usage Metrics"
+						className="ml-4"
+					/>
 				</div>
 
 				{/* Status */}
@@ -261,7 +223,7 @@ const SettingsMetrics = () => {
 				<div className="flex items-start justify-between mb-4">
 					<div>
 						<h3 className="text-lg font-medium text-secondary-900 dark:text-white mb-2">
-							Your Anonymous Instance ID
+							Your Instance ID
 						</h3>
 						<p className="text-sm text-secondary-600 dark:text-white">
 							This UUID identifies your instance without revealing any personal
@@ -294,7 +256,7 @@ const SettingsMetrics = () => {
 							type="button"
 							onClick={() => regenerateIdMutation.mutate()}
 							disabled={regenerateIdMutation.isPending}
-							className="inline-flex items-center px-4 py-2 border border-secondary-300 dark:border-secondary-600 text-sm font-medium rounded-md text-secondary-700 dark:text-secondary-200 bg-white dark:bg-secondary-700 hover:bg-secondary-50 dark:hover:bg-secondary-600 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary-500 disabled:opacity-50"
+							className="btn-outline disabled:opacity-50 disabled:cursor-not-allowed"
 						>
 							{regenerateIdMutation.isPending ? (
 								<>
@@ -315,7 +277,7 @@ const SettingsMetrics = () => {
 							disabled={
 								!metricsSettings?.metrics_enabled || sendNowMutation.isPending
 							}
-							className="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-md text-white bg-primary-600 hover:bg-primary-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary-500 disabled:opacity-50 disabled:cursor-not-allowed"
+							className="btn-primary disabled:opacity-50 disabled:cursor-not-allowed"
 						>
 							{sendNowMutation.isPending ? (
 								<>
@@ -344,7 +306,7 @@ const SettingsMetrics = () => {
 						<div className="flex">
 							<CheckCircle className="h-4 w-4 text-green-400 dark:text-green-300 mt-0.5" />
 							<p className="ml-2 text-sm text-green-700 dark:text-green-300">
-								Anonymous ID regenerated successfully
+								Instance ID regenerated successfully
 							</p>
 						</div>
 					</div>
@@ -390,13 +352,12 @@ const SettingsMetrics = () => {
 								Metrics are sent automatically every 24 hours when enabled
 							</li>
 							<li>
-								Only host count and version number are transmitted (no sensitive
-								data)
+								Only the instance ID, host count and version number are sent
 							</li>
-							<li>The anonymous UUID prevents duplicate counting</li>
+							<li>The instance ID prevents duplicate counting</li>
 							<li>You can regenerate your ID or opt-out at any time</li>
 							<li>
-								All collected data is displayed publicly on{" "}
+								The totals are shown publicly on{" "}
 								<a
 									href="https://patchmon.net"
 									target="_blank"

@@ -1,0 +1,52 @@
+[
+	{
+		"status": "succeeded",
+		"result": {
+			"state": "absent",
+			"taken_at": null,
+			"problem": null
+		},
+		"code": null,
+		"error": null
+	},
+	{
+		"status": "succeeded",
+		"result": {
+			"state": "creating",
+			"taken_at": null,
+			"problem": null
+		},
+		"code": null,
+		"error": null
+	},
+	{
+		"status": "succeeded",
+		"result": {
+			"state": "ready",
+			"taken_at": "2026-12-30T02:00:14Z",
+			"problem": null
+		},
+		"code": null,
+		"error": null
+	},
+	{
+		"status": "succeeded",
+		"result": {
+			"state": "deleting",
+			"taken_at": "2026-12-30T02:00:14Z",
+			"problem": null
+		},
+		"code": null,
+		"error": null
+	},
+	{
+		"status": "succeeded",
+		"result": {
+			"state": "failed",
+			"taken_at": null,
+			"problem": null
+		},
+		"code": null,
+		"error": null
+	}
+]

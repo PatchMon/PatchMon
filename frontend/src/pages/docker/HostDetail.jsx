@@ -11,13 +11,19 @@ import {
 } from "lucide-react";
 import { Link, useParams } from "react-router-dom";
 import UpdateStatusBadge from "../../components/docker/UpdateStatusBadge";
+import CountUp from "../../components/glass/CountUp";
+import LoadError from "../../components/LoadError";
+import PageHeader from "../../components/layout/PageHeader";
+import StatPill, { statPillGridClass } from "../../components/ui/StatPill";
+import TableShell from "../../components/ui/TableShell";
 import { useAuth } from "../../contexts/AuthContext";
 import { useToast } from "../../contexts/ToastContext";
 import api, { adminHostsAPI, formatError } from "../../utils/api";
 import { getSourceDisplayName, shortImageId } from "../../utils/docker";
+import { failedToLoad } from "../../utils/loadErrors";
 
 const thClass =
-	"px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider whitespace-nowrap";
+	"px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap";
 const tdClass = "px-3 sm:px-4 py-2 whitespace-nowrap text-sm";
 const linkClass =
 	"font-medium text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300";
@@ -27,7 +33,7 @@ const HostDetail = () => {
 	const { canManageHosts } = useAuth();
 	const toast = useToast();
 
-	const { data, isLoading, error } = useQuery({
+	const query = useQuery({
 		queryKey: ["docker", "host", id],
 		queryFn: async () => {
 			const response = await api.get(`/docker/hosts/${id}`);
@@ -35,6 +41,7 @@ const HostDetail = () => {
 		},
 		refetchInterval: 30000,
 	});
+	const { data, isLoading, error } = query;
 
 	const imageCheckMutation = useMutation({
 		mutationFn: () => adminHostsAPI.checkDockerImages(id),
@@ -61,7 +68,11 @@ const HostDetail = () => {
 		);
 	}
 
-	if (error || !host) {
+	if (failedToLoad(query) && error.response?.status !== 404) {
+		return <LoadError query={query} what="the host" />;
+	}
+
+	if (!host) {
 		return (
 			<div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
 				<div className="bg-danger-50 dark:bg-danger-900/20 border border-danger-200 dark:border-danger-800 rounded-lg p-4">
@@ -87,118 +98,92 @@ const HostDetail = () => {
 
 	return (
 		<div className="space-y-6">
-			<div>
-				<Link
-					to="/docker"
-					className="inline-flex items-center text-sm text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 mb-4"
-				>
-					<ArrowLeft className="h-4 w-4 mr-2" />
-					Back to Docker
-				</Link>
-				<div className="flex flex-col md:flex-row md:items-start md:justify-between gap-4">
-					<div className="flex items-center">
-						<Server className="h-8 w-8 text-secondary-400 mr-3" />
-						<div>
-							<h1 className="text-2xl font-bold text-secondary-900 dark:text-white">
-								{host.friendly_name || host.hostname}
-							</h1>
-							<p className="mt-1 text-sm text-secondary-600 dark:text-white">
-								{host.ip}
-							</p>
-						</div>
-					</div>
-					<div className="flex flex-wrap items-center gap-3">
+			<PageHeader
+				title={host.friendly_name || host.hostname}
+				actions={
+					<>
+						<Link
+							to={`/hosts/${id}`}
+							className="btn-outline hidden md:inline-flex items-center gap-2 whitespace-nowrap"
+						>
+							<ExternalLink className="h-4 w-4" />
+							View host
+						</Link>
 						{canManageHosts() && (
 							<button
 								type="button"
 								onClick={() => imageCheckMutation.mutate()}
 								disabled={imageCheckMutation.isPending}
-								className="btn-outline flex items-center gap-2 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
+								className="btn-outline flex items-center gap-2 whitespace-nowrap min-h-[44px] md:min-h-0 disabled:opacity-50 disabled:cursor-not-allowed"
+								title="Ask this host to check its images against their registries"
 							>
 								{imageCheckMutation.isPending ? (
 									<RefreshCw className="h-4 w-4 animate-spin" />
 								) : (
 									<Search className="h-4 w-4" />
 								)}
-								Check for updates
+								<span className="hidden md:inline">Check for updates</span>
+								<span className="md:hidden">Check</span>
 							</button>
 						)}
+					</>
+				}
+			/>
+
+			<div className="flex items-start gap-3 min-w-0">
+				<Link
+					to="/docker"
+					className="text-secondary-500 hover:text-secondary-700 dark:text-white dark:hover:text-secondary-200 mt-0.5 flex-shrink-0"
+					aria-label="Back to Docker"
+				>
+					<ArrowLeft className="h-5 w-5" />
+				</Link>
+				<Server className="h-5 w-5 text-secondary-400 mt-0.5 flex-shrink-0" />
+				<div className="min-w-0">
+					<div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+						<h1 className="text-lg font-semibold text-secondary-900 dark:text-white [overflow-wrap:anywhere]">
+							{host.friendly_name || host.hostname}
+						</h1>
+						<span className="text-sm text-secondary-600 dark:text-white">
+							{host.ip}
+						</span>
 						<Link
 							to={`/hosts/${id}`}
-							className="inline-flex items-center min-h-[44px] text-sm text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300"
+							className="md:hidden inline-flex items-center gap-1 min-h-[44px] text-sm text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300"
 						>
-							View Full Host Details
-							<ExternalLink className="ml-2 h-4 w-4" />
+							View host
+							<ExternalLink className="h-4 w-4" />
 						</Link>
 					</div>
 				</div>
 			</div>
 
-			{/* Overview Cards */}
-			<div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4">
-				<div className="card p-4">
-					<div className="flex items-center">
-						<div className="flex-shrink-0">
-							<Container className="h-5 w-5 text-blue-600 mr-2" />
-						</div>
-						<div className="w-0 flex-1">
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Total Containers
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{stats?.totalContainers || 0}
-							</p>
-						</div>
-					</div>
-				</div>
-
-				<div className="card p-4">
-					<div className="flex items-center">
-						<div className="flex-shrink-0">
-							<Container className="h-5 w-5 text-green-600 mr-2" />
-						</div>
-						<div className="w-0 flex-1">
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Running
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{stats?.runningContainers || 0}
-							</p>
-						</div>
-					</div>
-				</div>
-
-				<div className="card p-4">
-					<div className="flex items-center">
-						<div className="flex-shrink-0">
-							<Container className="h-5 w-5 text-danger-600 mr-2" />
-						</div>
-						<div className="w-0 flex-1">
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Stopped
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{stats?.stoppedContainers || 0}
-							</p>
-						</div>
-					</div>
-				</div>
-
-				<div className="card p-4">
-					<div className="flex items-center">
-						<div className="flex-shrink-0">
-							<Package className="h-5 w-5 text-purple-600 mr-2" />
-						</div>
-						<div className="w-0 flex-1">
-							<p className="text-sm text-secondary-500 dark:text-white">
-								Images
-							</p>
-							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{stats?.totalImages || images.length}
-							</p>
-						</div>
-					</div>
-				</div>
+			<div className={`motion-stagger ${statPillGridClass(4)}`}>
+				<StatPill
+					icon={Container}
+					iconClass="text-blue-600"
+					label="Total Containers"
+					short="Containers"
+					value={<CountUp value={stats?.totalContainers || 0} />}
+				/>
+				<StatPill
+					icon={Container}
+					iconClass="text-green-600"
+					label="Running"
+					value={<CountUp value={stats?.runningContainers || 0} />}
+				/>
+				<StatPill
+					icon={Container}
+					iconClass="text-danger-600"
+					label="Stopped"
+					value={<CountUp value={stats?.stoppedContainers || 0} />}
+				/>
+				<StatPill
+					icon={Package}
+					iconClass="text-purple-600"
+					label="Images"
+					value={<CountUp value={stats?.totalImages || images.length} />}
+				/>
 			</div>
 
 			{/* Host Information */}
@@ -277,7 +262,7 @@ const HostDetail = () => {
 						</div>
 					))}
 				</div>
-				<div className="hidden md:block overflow-x-auto">
+				<TableShell className="hidden md:block">
 					<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 						<thead className="bg-secondary-50 dark:bg-secondary-700">
 							<tr>
@@ -337,7 +322,7 @@ const HostDetail = () => {
 							))}
 						</tbody>
 					</table>
-				</div>
+				</TableShell>
 			</div>
 
 			{/* Images */}
@@ -367,7 +352,7 @@ const HostDetail = () => {
 						</div>
 					))}
 				</div>
-				<div className="hidden md:block overflow-x-auto">
+				<TableShell className="hidden md:block">
 					<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 						<thead className="bg-secondary-50 dark:bg-secondary-700">
 							<tr>
@@ -447,7 +432,7 @@ const HostDetail = () => {
 							))}
 						</tbody>
 					</table>
-				</div>
+				</TableShell>
 			</div>
 		</div>
 	);

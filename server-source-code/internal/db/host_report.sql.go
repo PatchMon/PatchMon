@@ -18,6 +18,7 @@ INSERT INTO host_packages (
     wua_guid, wua_kb, wua_severity, wua_categories,
     wua_description, wua_support_url, wua_revision_number,
     winget_id, winget_pinned, winget_store_app, wua_browse_only, wua_update_type,
+    installed_on_request, homepage, deprecated, disabled, deprecation_reason, auto_updates, category,
     last_checked
 )
 SELECT
@@ -37,6 +38,13 @@ SELECT
     winget_store_app,
     wua_browse_only,
     NULLIF(wua_update_type, '')          AS wua_update_type,
+    installed_on_request,
+    NULLIF(homepage, '')                 AS homepage,
+    COALESCE(deprecated, false),
+    COALESCE(disabled, false),
+    NULLIF(deprecation_reason, '')       AS deprecation_reason,
+    COALESCE(auto_updates, false),
+    NULLIF(category, '')                 AS category,
     NOW()
 FROM jsonb_to_recordset($1::jsonb)
     AS t(
@@ -48,7 +56,10 @@ FROM jsonb_to_recordset($1::jsonb)
         wua_categories jsonb,
         wua_description text, wua_support_url text,
         wua_revision_number int,
-        winget_id text, winget_pinned boolean, winget_store_app boolean, wua_browse_only boolean, wua_update_type text
+        winget_id text, winget_pinned boolean, winget_store_app boolean, wua_browse_only boolean, wua_update_type text,
+        installed_on_request boolean,
+        homepage text, deprecated boolean, disabled boolean, deprecation_reason text, auto_updates boolean,
+        category text
     )
 ORDER BY package_id
 `
@@ -355,6 +366,20 @@ func (q *Queries) InsertUpdateHistory(ctx context.Context, arg InsertUpdateHisto
 	return err
 }
 
+const setHostInstallWarning = `-- name: SetHostInstallWarning :exec
+UPDATE hosts SET install_warning = NULLIF($1::text, '') WHERE id = $2 AND install_warning IS DISTINCT FROM NULLIF($1::text, '')
+`
+
+type SetHostInstallWarningParams struct {
+	InstallWarning string `json:"install_warning"`
+	ID             string `json:"id"`
+}
+
+func (q *Queries) SetHostInstallWarning(ctx context.Context, arg SetHostInstallWarningParams) error {
+	_, err := q.db.Exec(ctx, setHostInstallWarning, arg.InstallWarning, arg.ID)
+	return err
+}
+
 const updateHostFromReport = `-- name: UpdateHostFromReport :exec
 
 UPDATE hosts SET
@@ -402,7 +427,7 @@ UPDATE hosts SET
     reboot_reason = CASE
         WHEN (patch_reboot_pending_boot_time IS NOT NULL
                 AND ABS(EXTRACT(EPOCH FROM (COALESCE($22::timestamptz, boot_time) - patch_reboot_pending_boot_time))) < 60)
-             AND NOT COALESCE($24::boolean, false) THEN 'Restart required to finish a patch run'
+             AND NOT COALESCE($24::boolean, false) THEN 'Reboot required to finish a patch run'
         WHEN $24::boolean IS NULL THEN reboot_reason
         WHEN $24::boolean IS TRUE
              AND $25::text IS NULL THEN reboot_reason
@@ -414,10 +439,13 @@ UPDATE hosts SET
     interfaces_hash = COALESCE($29::text, interfaces_hash),
     hostname_hash = COALESCE($30::text, hostname_hash),
     last_full_report_at = COALESCE($31::timestamp, last_full_report_at),
+    report_rejected_at = CASE WHEN $32::boolean THEN NULL ELSE report_rejected_at END,
+    report_rejected_reason = CASE WHEN $32::boolean THEN NULL ELSE report_rejected_reason END,
+    report_rejected_message = CASE WHEN $32::boolean THEN NULL ELSE report_rejected_message END,
     awaiting_post_patch_report_run_id = NULL,
     patch_reboot_pending_boot_time = CASE WHEN (patch_reboot_pending_boot_time IS NOT NULL
             AND ABS(EXTRACT(EPOCH FROM (COALESCE($22::timestamptz, boot_time) - patch_reboot_pending_boot_time))) < 60) THEN patch_reboot_pending_boot_time END
-WHERE id = $32
+WHERE id = $33
 `
 
 type UpdateHostFromReportParams struct {
@@ -452,6 +480,7 @@ type UpdateHostFromReportParams struct {
 	InterfacesHash         *string            `json:"interfaces_hash"`
 	HostnameHash           *string            `json:"hostname_hash"`
 	LastFullReportAt       pgtype.Timestamp   `json:"last_full_report_at"`
+	ClearReportRejection   bool               `json:"clear_report_rejection"`
 	ID                     string             `json:"id"`
 }
 
@@ -489,6 +518,7 @@ func (q *Queries) UpdateHostFromReport(ctx context.Context, arg UpdateHostFromRe
 		arg.InterfacesHash,
 		arg.HostnameHash,
 		arg.LastFullReportAt,
+		arg.ClearReportRejection,
 		arg.ID,
 	)
 	return err

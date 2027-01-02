@@ -77,8 +77,8 @@ func TestMarkPatchRunsTimedOutUsesInactivityWindow(t *testing.T) {
 	}
 }
 
-// TestLatePatchRunReportsCanUnwedgeTimedOut asserts that 'timed_out' is not in
-// the terminal-state guards of the three agent-reported outcomes.
+// TestLatePatchRunReportsCanUnwedgeTimedOut asserts that the agent-reported outcomes accept
+// 'timed_out' and 'agent_disconnected' runs and no finished or not-yet-dispatched ones.
 //
 // timed_out (like agent_disconnected) is a server-side "we stopped waiting"
 // marker, not a real outcome. Leaving it in the guard meant a late but genuine
@@ -88,22 +88,22 @@ func TestMarkPatchRunsTimedOutUsesInactivityWindow(t *testing.T) {
 func TestLatePatchRunReportsCanUnwedgeTimedOut(t *testing.T) {
 	src := loadPatchingQueries(t)
 
-	for _, name := range []string{"UpdatePatchRunCompleted", "UpdatePatchRunFailed", "UpdatePatchRunCancelled"} {
+	for _, name := range []string{"UpdatePatchRunCompleted", "UpdatePatchRunFailedByAgent", "UpdatePatchRunCancelled", "UpdatePatchRunValidated"} {
 		t.Run(name, func(t *testing.T) {
 			q := namedQuery(t, src, name)
-			if !strings.Contains(q, "status NOT IN") {
-				t.Fatalf("%s lost its terminal-state guard entirely:\n%s", name, q)
+			_, from, ok := strings.Cut(q, "AND status IN (")
+			if !ok {
+				t.Fatalf("%s lost its allow-list of source states:\n%s", name, q)
 			}
-			if strings.Contains(q, "'timed_out'") {
-				t.Errorf("regression: %s still excludes 'timed_out', so a late genuine agent report is discarded:\n%s", name, q)
+			from, _, _ = strings.Cut(from, ")")
+			for _, recoverable := range []string{"'timed_out'", "'agent_disconnected'"} {
+				if !strings.Contains(from, recoverable) {
+					t.Errorf("regression: %s does not accept %s, so a late genuine agent report is discarded:\n%s", name, recoverable, q)
+				}
 			}
-			if strings.Contains(q, "'agent_disconnected'") {
-				t.Errorf("regression: %s excludes 'agent_disconnected', so a recovering agent cannot unwedge the row:\n%s", name, q)
-			}
-			// The real terminal outcomes must stay protected.
-			for _, terminal := range []string{"'completed'", "'failed'", "'validated'", "'dry_run_completed'"} {
-				if !strings.Contains(q, terminal) {
-					t.Errorf("%s no longer protects %s from being overwritten:\n%s", name, terminal, q)
+			for _, terminal := range []string{"'completed'", "'failed'", "'validated'", "'skipped'", "'approved'", "'pending_approval'", "'scheduled'"} {
+				if strings.Contains(from, terminal) {
+					t.Errorf("%s lets an agent report move a %s run:\n%s", name, terminal, q)
 				}
 			}
 		})
@@ -173,5 +173,37 @@ func TestHostHasActivePatchRunMatchesActiveIndex(t *testing.T) {
 	q := namedQuery(t, loadPatchingQueries(t), "HostHasActivePatchRun")
 	if !strings.Contains(q, "status IN ('queued', 'pending_validation', 'running')") {
 		t.Fatalf("HostHasActivePatchRun must use the patch_runs_one_active_per_host status set:\n%s", q)
+	}
+}
+
+func TestServerSideFailLeavesSkippedAndApprovedRuns(t *testing.T) {
+	q := namedQuery(t, loadPatchingQueries(t), "UpdatePatchRunFailed")
+	_, guard, ok := strings.Cut(q, "status NOT IN (")
+	if !ok {
+		t.Fatalf("UpdatePatchRunFailed lost its guard:\n%s", q)
+	}
+	for _, s := range []string{"'skipped'", "'approved'", "'completed'", "'validated'"} {
+		if !strings.Contains(guard, s) {
+			t.Errorf("UpdatePatchRunFailed can fail a %s run:\n%s", s, q)
+		}
+	}
+}
+
+func TestNoListReadsWholePatchRuns(t *testing.T) {
+	for _, q := range strings.Split(loadPatchingQueries(t), "-- name: ")[1:] {
+		head, body, _ := strings.Cut(q, "\n")
+		if !strings.Contains(head, ":many") {
+			continue
+		}
+		var sql []string
+		for _, line := range strings.Split(body, "\n") {
+			if !strings.HasPrefix(line, "--") {
+				sql = append(sql, line)
+			}
+		}
+		text := strings.ReplaceAll(strings.Join(sql, "\n"), "octet_length(shell_output)", "")
+		if strings.Contains(text, "FROM patch_runs") && (strings.Contains(text, "pr.*") || strings.Contains(text, "SELECT *") || strings.Contains(text, "shell_output")) {
+			t.Errorf("%s reads the output of every run", head)
+		}
 	}
 }

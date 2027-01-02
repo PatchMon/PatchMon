@@ -1,32 +1,82 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-	AlertTriangle,
 	Check,
+	CheckSquare,
 	Edit,
 	Info,
 	Minus,
 	Save,
 	Shield,
+	Square,
 	Trash2,
 	X,
 } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import {
 	countPermissions,
-	PERMISSION_GROUPS,
+	NEW_ROLE_PERMISSIONS,
 	ROLE_PRESETS,
 	riskBadgeClasses,
 	riskBorderColor,
 	riskGroupBg,
 	riskLabel,
+	withPermissionDefaults,
 } from "../../constants/permissionGroups";
 import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useToast } from "../../contexts/ToastContext";
+import { usePermissionGroups } from "../../ee/msp/workspaces/usePermissionGroups";
 import { permissionsAPI } from "../../utils/api";
+import {
+	calendarAPI,
+	feedCheckFailedMessage,
+	feedDeletionMessage,
+	keepsCalendarFeeds,
+} from "../../utils/calendarApi";
+import { failedToLoad } from "../../utils/loadErrors";
+import LoadError from "../LoadError";
+import InfoTooltip from "../ui/InfoTooltip";
 import ModalPortal from "../ui/ModalPortal";
+import TableShell from "../ui/TableShell";
+import { useDialogFocus } from "../ui/useDialogFocus";
+
+const PermissionCheckbox = ({ id, checked, onChange, disabled, className }) => (
+	<button
+		id={id}
+		type="button"
+		aria-pressed={checked}
+		disabled={disabled}
+		onClick={() => onChange(!checked)}
+		className={`flex items-center justify-center rounded focus:outline-none focus:ring-2 focus:ring-primary-500 disabled:opacity-50 disabled:cursor-not-allowed ${className || ""}`}
+	>
+		{checked ? (
+			<CheckSquare className="h-4 w-4 text-primary-600" />
+		) : (
+			<Square className="h-4 w-4 text-secondary-400" />
+		)}
+	</button>
+);
+
+export const confirmRoleFeedLoss = async (confirm, role, permissions) => {
+	if (keepsCalendarFeeds(permissions)) return true;
+	let counts = null;
+	try {
+		counts = await calendarAPI.roleFeedCount(role);
+	} catch {
+		counts = null;
+	}
+	if (counts && !(counts.feeds > 0)) return true;
+	return confirm({
+		title: "Delete calendar feeds",
+		message: counts
+			? feedDeletionMessage(counts.feeds, counts.users)
+			: feedCheckFailedMessage(`users of the "${role}" role have`),
+		confirmLabel: "Save and delete feeds",
+	});
+};
 
 const RolesTab = () => {
+	const permissionGroups = usePermissionGroups();
 	const confirm = useConfirm();
 	const toast = useToast();
 	const [editingRole, setEditingRole] = useState(null);
@@ -62,19 +112,17 @@ const RolesTab = () => {
 	}, [isOIDCSyncRoles]);
 
 	// Fetch all role permissions
-	const {
-		data: rolesData,
-		isLoading,
-		error,
-	} = useQuery({
+	const rolesQuery = useQuery({
 		queryKey: ["rolePermissions"],
 		queryFn: () => permissionsAPI.getRoles().then((res) => res.data),
 	});
 
+	const { data: rolesData, isLoading } = rolesQuery;
+
 	// Sort roles by permission level: superadmin > admin > host_manager > user > readonly
 	// Custom roles come after built-in roles, sorted alphabetically
 	const roles = rolesData
-		? [...rolesData].sort((a, b) => {
+		? rolesData.map(withPermissionDefaults).sort((a, b) => {
 				const order = {
 					superadmin: 0,
 					admin: 1,
@@ -110,6 +158,7 @@ const RolesTab = () => {
 	});
 
 	const handleSavePermissions = async (role, permissions) => {
+		if (!(await confirmRoleFeedLoss(confirm, role, permissions))) return;
 		try {
 			await updateRoleMutation.mutateAsync({ role, permissions });
 		} catch (error) {
@@ -143,20 +192,8 @@ const RolesTab = () => {
 		);
 	}
 
-	if (error) {
-		return (
-			<div className="bg-danger-50 border border-danger-200 rounded-md p-4">
-				<div className="flex">
-					<AlertTriangle className="h-5 w-5 text-danger-400" />
-					<div className="ml-3">
-						<h3 className="text-sm font-medium text-danger-800">
-							Error loading permissions
-						</h3>
-						<p className="mt-1 text-sm text-danger-700">{error.message}</p>
-					</div>
-				</div>
-			</div>
-		);
+	if (failedToLoad(rolesQuery)) {
+		return <LoadError query={rolesQuery} what="the roles" />;
 	}
 
 	return (
@@ -218,21 +255,24 @@ const RolesTab = () => {
 
 			{/* Roles Matrix Table */}
 			<div className="bg-white dark:bg-secondary-800 shadow overflow-hidden sm:rounded-lg">
-				<div className="overflow-x-auto">
+				<TableShell>
 					<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 						<thead className="bg-secondary-50 dark:bg-secondary-700">
 							<tr>
-								<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider sticky left-0 z-10 bg-secondary-50 dark:bg-secondary-700 border-r border-secondary-200 dark:border-secondary-700">
+								<th className="px-3 md:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white sticky left-0 z-10 bg-secondary-50 dark:bg-secondary-700 border-r border-secondary-200 dark:border-secondary-700">
 									Permission
 								</th>
 								{roles &&
 									Array.isArray(roles) &&
 									roles.map((r) => {
-										const { enabled, total } = countPermissions(r);
+										const { enabled, total } = countPermissions(
+											r,
+											permissionGroups,
+										);
 										return (
 											<th
 												key={r.role}
-												className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white uppercase tracking-wider"
+												className="px-3 md:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white"
 											>
 												<div className="flex items-center gap-2">
 													<div>
@@ -261,7 +301,7 @@ const RolesTab = () => {
 							{roles &&
 								Array.isArray(roles) &&
 								roles.length > 0 &&
-								PERMISSION_GROUPS.map((group) => {
+								permissionGroups.map((group) => {
 									const GroupIcon = group.icon;
 									return [
 										/* Group header row */
@@ -269,15 +309,19 @@ const RolesTab = () => {
 											key={`group-${group.id}`}
 											className={`border-l-4 ${riskBorderColor(group.riskLevel)} ${riskGroupBg(group.riskLevel)}`}
 										>
-											<td colSpan={1 + roles.length} className="px-6 py-2.5">
+											<td
+												colSpan={1 + roles.length}
+												className="h-11 md:h-10 px-3 md:px-4"
+											>
 												<div className="flex items-center gap-2">
 													<GroupIcon className="h-4 w-4 text-secondary-500 dark:text-secondary-300" />
 													<span className="text-sm font-semibold text-secondary-800 dark:text-secondary-100">
 														{group.name}
 													</span>
-													<span className="text-xs text-secondary-500 dark:text-secondary-400 hidden sm:inline">
-														{group.description}
-													</span>
+													<InfoTooltip
+														content={group.description}
+														label={`About ${group.name}`}
+													/>
 												</div>
 											</td>
 										</tr>,
@@ -289,21 +333,20 @@ const RolesTab = () => {
 													key={perm.key}
 													className={`hover:bg-secondary-50 dark:hover:bg-secondary-700 ${permIdx % 2 === 0 ? "bg-secondary-50/50 dark:bg-secondary-800/50" : ""}`}
 												>
-													<td className="px-6 py-3 text-sm text-secondary-700 dark:text-secondary-200 whitespace-nowrap sticky left-0 z-10 bg-white dark:bg-secondary-800 border-r border-secondary-200 dark:border-secondary-700">
+													<td className="h-11 md:h-10 px-3 md:px-4 text-sm text-secondary-700 dark:text-secondary-200 whitespace-nowrap sticky left-0 z-10 bg-white dark:bg-secondary-800 border-r border-secondary-200 dark:border-secondary-700">
 														<div className="flex items-center gap-2">
 															<PermIcon className="h-4 w-4 text-secondary-400 flex-shrink-0" />
-															<div>
-																<div className="font-medium">{perm.label}</div>
-																<div className="text-xs text-secondary-400 dark:text-secondary-500 hidden lg:block">
-																	{perm.description}
-																</div>
-															</div>
+															<span className="font-medium">{perm.label}</span>
+															<InfoTooltip
+																content={perm.description}
+																label={`About ${perm.label}`}
+															/>
 														</div>
 													</td>
 													{roles.map((r) => (
 														<td
 															key={`${r.role}-${perm.key}`}
-															className="px-6 py-3 whitespace-nowrap"
+															className="px-3 md:px-4 whitespace-nowrap"
 														>
 															{r[perm.key] ? (
 																<div className="inline-flex items-center justify-center h-6 w-6 rounded-full bg-green-100 dark:bg-green-900/30">
@@ -323,7 +366,7 @@ const RolesTab = () => {
 								})}
 						</tbody>
 					</table>
-				</div>
+				</TableShell>
 			</div>
 
 			{/* Inline editor for selected role */}
@@ -371,6 +414,7 @@ const RolePermissionsCard = ({
 	onSave,
 	onDelete,
 }) => {
+	const permissionGroups = usePermissionGroups();
 	const [permissions, setPermissions] = useState(role);
 
 	// Sync permissions state with role prop when it changes
@@ -385,8 +429,18 @@ const RolePermissionsCard = ({
 		}));
 	};
 
-	const handleSave = () => {
-		onSave(role.role, permissions);
+	const [saving, setSaving] = useState(false);
+	const savingRef = useRef(false);
+	const handleSave = async () => {
+		if (savingRef.current) return;
+		savingRef.current = true;
+		setSaving(true);
+		try {
+			await onSave(role.role, permissions);
+		} finally {
+			savingRef.current = false;
+			setSaving(false);
+		}
 	};
 
 	// Standard built-in roles (always protected from deletion and permission changes)
@@ -427,7 +481,8 @@ const RolePermissionsCard = ({
 								<button
 									type="button"
 									onClick={handleSave}
-									className="inline-flex items-center px-3 py-1 border border-transparent text-sm font-medium rounded-md text-white bg-green-600 hover:bg-green-700"
+									disabled={saving}
+									className="btn-primary px-3 py-1 disabled:opacity-50 disabled:cursor-not-allowed"
 								>
 									<Save className="h-4 w-4 mr-1" />
 									Save
@@ -435,7 +490,7 @@ const RolePermissionsCard = ({
 								<button
 									type="button"
 									onClick={onCancel}
-									className="inline-flex items-center px-3 py-1 border border-secondary-300 dark:border-secondary-600 text-sm font-medium rounded-md text-secondary-700 dark:text-secondary-200 bg-white dark:bg-secondary-700 hover:bg-secondary-50 dark:hover:bg-secondary-600"
+									className="btn-outline px-3 py-1"
 								>
 									<X className="h-4 w-4 mr-1" />
 									Cancel
@@ -444,7 +499,7 @@ const RolePermissionsCard = ({
 									<button
 										type="button"
 										onClick={() => onDelete(role.role)}
-										className="inline-flex items-center px-3 py-1 border border-transparent text-sm font-medium rounded-md text-white bg-red-600 hover:bg-red-700"
+										className="btn-danger px-3 py-1"
 									>
 										<Trash2 className="h-4 w-4 mr-1" />
 										Delete
@@ -457,7 +512,7 @@ const RolePermissionsCard = ({
 									type="button"
 									onClick={onEdit}
 									disabled={cannotEditPermissions}
-									className="inline-flex items-center px-3 py-1 border border-transparent text-sm font-medium rounded-md text-white bg-primary-600 hover:bg-primary-700 disabled:opacity-50 disabled:cursor-not-allowed"
+									className="btn-primary px-3 py-1 disabled:opacity-50 disabled:cursor-not-allowed"
 								>
 									<Edit className="h-4 w-4 mr-1" />
 									Edit
@@ -466,7 +521,7 @@ const RolePermissionsCard = ({
 									<button
 										type="button"
 										onClick={() => onDelete(role.role)}
-										className="inline-flex items-center px-3 py-1 border border-transparent text-sm font-medium rounded-md text-white bg-red-600 hover:bg-red-700"
+										className="btn-danger px-3 py-1"
 									>
 										<Trash2 className="h-4 w-4 mr-1" />
 										Delete
@@ -479,7 +534,7 @@ const RolePermissionsCard = ({
 			</div>
 
 			<div className="px-6 py-4 space-y-6">
-				{PERMISSION_GROUPS.map((group) => {
+				{permissionGroups.map((group) => {
 					const GroupIcon = group.icon;
 					return (
 						<div key={group.id}>
@@ -503,15 +558,13 @@ const RolePermissionsCard = ({
 									return (
 										<div key={field.key} className="flex items-start">
 											<div className="flex items-center h-5">
-												<input
+												<PermissionCheckbox
 													id={`${role.role}-${field.key}`}
-													type="checkbox"
-													checked={isChecked}
-													onChange={(e) =>
-														handlePermissionChange(field.key, e.target.checked)
+													checked={!!isChecked}
+													onChange={(next) =>
+														handlePermissionChange(field.key, next)
 													}
 													disabled={!isEditing || cannotEditPermissions}
-													className="h-4 w-4 text-primary-600 focus:ring-primary-500 border-secondary-300 rounded disabled:opacity-50"
 												/>
 											</div>
 											<div className="ml-3">
@@ -542,18 +595,25 @@ const RolePermissionsCard = ({
 
 // Add Role Modal Component
 const AddRoleModal = ({ isOpen, onClose, onSuccess }) => {
+	const permissionGroups = usePermissionGroups();
+	const confirm = useConfirm();
 	const roleNameInputId = useId();
 	const [formData, setFormData] = useState({
 		role: "",
-		...ROLE_PRESETS.clear,
+		...NEW_ROLE_PERMISSIONS,
 	});
 	const [isLoading, setIsLoading] = useState(false);
 	const [error, setError] = useState("");
 
 	const handleSubmit = async (e) => {
 		e.preventDefault();
+		if (isLoading) return;
 		setIsLoading(true);
 		setError("");
+		if (!(await confirmRoleFeedLoss(confirm, formData.role, formData))) {
+			setIsLoading(false);
+			return;
+		}
 
 		try {
 			await permissionsAPI.updateRole(formData.role, formData);
@@ -593,14 +653,31 @@ const AddRoleModal = ({ isOpen, onClose, onSuccess }) => {
 	const isGroupAllSelected = (group) =>
 		group.permissions.every((p) => formData[p.key]);
 
-	const { enabled, total } = countPermissions(formData);
+	const { enabled, total } = countPermissions(formData, permissionGroups);
+
+	const panelRef = useRef(null);
+	useDialogFocus(panelRef, {
+		isOpen,
+		onClose: () => {
+			if (!isLoading) onClose();
+		},
+	});
 
 	if (!isOpen) return null;
 
 	const modal = (
 		<div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[120]">
-			<div className="bg-white dark:bg-secondary-800 rounded-lg p-6 w-full max-w-2xl max-h-[90vh] overflow-y-auto">
-				<h3 className="text-lg font-medium text-secondary-900 dark:text-white mb-4">
+			<div
+				ref={panelRef}
+				role="dialog"
+				aria-modal="true"
+				aria-labelledby="add-role-modal-title"
+				className="bg-white dark:bg-secondary-800 rounded-lg p-6 w-full max-w-2xl max-h-[90vh] overflow-y-auto"
+			>
+				<h3
+					id="add-role-modal-title"
+					className="text-lg font-medium text-secondary-900 dark:text-white mb-4"
+				>
 					Add New Role
 				</h3>
 
@@ -654,7 +731,7 @@ const AddRoleModal = ({ isOpen, onClose, onSuccess }) => {
 						<button
 							type="button"
 							onClick={() => applyPreset("clear")}
-							className="px-3 py-1.5 text-xs font-medium rounded-md border border-secondary-300 dark:border-secondary-600 text-secondary-700 dark:text-secondary-300 bg-white dark:bg-secondary-700 hover:bg-secondary-50 dark:hover:bg-secondary-600"
+							className="btn-outline px-3 py-1.5 text-xs"
 						>
 							Clear All
 						</button>
@@ -662,7 +739,7 @@ const AddRoleModal = ({ isOpen, onClose, onSuccess }) => {
 
 					{/* Grouped permissions */}
 					<div className="space-y-5">
-						{PERMISSION_GROUPS.map((group) => {
+						{permissionGroups.map((group) => {
 							const GroupIcon = group.icon;
 							const allSelected = isGroupAllSelected(group);
 							return (
@@ -697,13 +774,16 @@ const AddRoleModal = ({ isOpen, onClose, onSuccess }) => {
 											const PermIcon = perm.icon;
 											return (
 												<div key={perm.key} className="flex items-start gap-2">
-													<input
+													<PermissionCheckbox
 														id={`add-role-${perm.key}`}
-														type="checkbox"
-														name={perm.key}
-														checked={formData[perm.key]}
-														onChange={handleInputChange}
-														className="mt-0.5 h-4 w-4 text-primary-600 focus:ring-primary-500 border-secondary-300 rounded"
+														checked={!!formData[perm.key]}
+														onChange={(next) =>
+															setFormData((prev) => ({
+																...prev,
+																[perm.key]: next,
+															}))
+														}
+														className="mt-0.5"
 													/>
 													<label
 														htmlFor={`add-role-${perm.key}`}
@@ -741,17 +821,13 @@ const AddRoleModal = ({ isOpen, onClose, onSuccess }) => {
 							{enabled}/{total} permissions selected
 						</span>
 						<div className="flex space-x-3">
-							<button
-								type="button"
-								onClick={onClose}
-								className="px-4 py-2 text-sm font-medium text-secondary-700 dark:text-secondary-200 bg-white dark:bg-secondary-700 border border-secondary-300 dark:border-secondary-600 rounded-md hover:bg-secondary-50 dark:hover:bg-secondary-600"
-							>
+							<button type="button" onClick={onClose} className="btn-outline">
 								Cancel
 							</button>
 							<button
 								type="submit"
 								disabled={isLoading}
-								className="px-4 py-2 text-sm font-medium text-white bg-primary-600 border border-transparent rounded-md hover:bg-primary-700 disabled:opacity-50"
+								className="btn-primary disabled:opacity-50 disabled:cursor-not-allowed"
 							>
 								{isLoading ? "Creating..." : "Create Role"}
 							</button>

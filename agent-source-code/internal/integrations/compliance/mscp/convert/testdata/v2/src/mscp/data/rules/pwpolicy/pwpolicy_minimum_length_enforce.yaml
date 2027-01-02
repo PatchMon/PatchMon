@@ -1,0 +1,34 @@
+id: pwpolicy_minimum_length_enforce
+title: Require a Minimum Password Length of $ODV Characters
+discussion: x
+references:
+  nist:
+    800-53r5:
+      - IA-5(1)
+platforms:
+  macOS:
+    '27.0':
+      benchmarks:
+        - name: cis_lvl1
+        - name: disa_stig
+          severity: medium
+      enforcement_info:
+        check:
+          shell: echo version-specific $ODV
+          result:
+            integer: $ODV
+        fix:
+          shell: /usr/bin/pwpolicy -setglobalpolicy minChars=$ODV
+    enforcement_info:
+      check:
+        shell: echo generic
+        result:
+          integer: 1
+odv:
+  hint:
+    datatype: number
+  recommended: 6
+  cis_lvl1: 15
+  disa_stig: 14
+tags:
+  - 800-171

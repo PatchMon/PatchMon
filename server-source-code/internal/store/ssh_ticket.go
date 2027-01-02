@@ -38,7 +38,10 @@ type TicketData struct {
 }
 
 // CreateTicket generates a one-time ticket for SSH terminal WebSocket auth.
-func (s *SshTicketStore) CreateTicket(ctx context.Context, userID, hostID string) (ticket string, err error) {
+func (s *SshTicketStore) CreateTicket(ctx context.Context, userID, sessionID, hostID string) (ticket string, err error) {
+	if userID == "" || sessionID == "" {
+		return "", errors.New("ssh ticket: user and session are required")
+	}
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
 		return "", err
@@ -48,7 +51,7 @@ func (s *SshTicketStore) CreateTicket(ctx context.Context, userID, hostID string
 
 	data := TicketData{
 		UserID:    userID,
-		SessionID: "",
+		SessionID: sessionID,
 		HostID:    hostID,
 		CreatedAt: time.Now().UnixMilli(),
 	}
@@ -66,27 +69,30 @@ func (s *SshTicketStore) CreateTicket(ctx context.Context, userID, hostID string
 	return ticket, nil
 }
 
-// ConsumeTicket validates and consumes a one-time ticket. Returns userID if valid.
-// GETDEL makes read and delete one command, so concurrent consumers cannot both win.
-func (s *SshTicketStore) ConsumeTicket(ctx context.Context, ticket, expectedHostID string) (userID string, err error) {
+// ConsumeTicket validates and consumes a one-time ticket, returning the user and the session that minted it.
+// takeOnce reads and deletes in one step, so concurrent consumers cannot both win.
+func (s *SshTicketStore) ConsumeTicket(ctx context.Context, ticket, expectedHostID string) (userID, sessionID string, err error) {
 	rdb := s.rdb.RDB(ctx)
 	if rdb == nil {
-		return "", ErrInvalidTicket
+		return "", "", ErrInvalidTicket
 	}
 	key := hostctx.TenantKey(ctx, sshTicketPrefix+ticket)
-	raw, err := rdb.GetDel(ctx, key).Result()
+	raw, err := takeOnce(ctx, rdb, key)
 	if err != nil {
 		if errors.Is(err, redis.Nil) {
-			return "", ErrInvalidTicket
+			return "", "", ErrInvalidTicket
 		}
-		return "", err
+		return "", "", err
 	}
 	var data TicketData
 	if err := json.Unmarshal([]byte(raw), &data); err != nil {
-		return "", err
+		return "", "", err
 	}
 	if data.HostID != expectedHostID {
-		return "", errors.New("ticket host mismatch")
+		return "", "", errors.New("ticket host mismatch")
 	}
-	return data.UserID, nil
+	if data.UserID == "" || data.SessionID == "" {
+		return "", "", ErrInvalidTicket
+	}
+	return data.UserID, data.SessionID, nil
 }

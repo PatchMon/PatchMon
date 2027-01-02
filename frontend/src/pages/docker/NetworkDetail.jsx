@@ -12,14 +12,18 @@ import {
 	XCircle,
 } from "lucide-react";
 import { Link, useParams } from "react-router-dom";
+import CountUp from "../../components/glass/CountUp";
+import LoadError from "../../components/LoadError";
+import PageHeader from "../../components/layout/PageHeader";
 import api, { formatRelativeTime } from "../../utils/api";
+import { failedToLoad } from "../../utils/loadErrors";
 
 const isSet = (value) => Boolean(value) && !String(value).startsWith("invalid");
 
 const NetworkDetail = () => {
 	const { id } = useParams();
 
-	const { data, isLoading, error } = useQuery({
+	const query = useQuery({
 		queryKey: ["docker", "network", id],
 		queryFn: async () => {
 			const response = await api.get(`/docker/networks/${id}`);
@@ -27,6 +31,7 @@ const NetworkDetail = () => {
 		},
 		refetchInterval: 30000,
 	});
+	const { data, isLoading, error } = query;
 
 	const network = data?.network;
 	const host = data?.hosts;
@@ -39,7 +44,11 @@ const NetworkDetail = () => {
 		);
 	}
 
-	if (error || !network) {
+	if (failedToLoad(query) && error.response?.status !== 404) {
+		return <LoadError query={query} what="the network" />;
+	}
+
+	if (!network) {
 		return (
 			<div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
 				<div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg p-4">
@@ -83,30 +92,29 @@ const NetworkDetail = () => {
 
 	return (
 		<div className="space-y-6">
-			{/* Header */}
-			<div>
+			<PageHeader title={network.name} />
+
+			<div className="flex items-start gap-3 min-w-0">
 				<Link
 					to="/docker"
-					className="inline-flex items-center text-sm text-primary-600 hover:text-primary-900 dark:text-primary-400 dark:hover:text-primary-300 mb-4"
+					className="text-secondary-500 hover:text-secondary-700 dark:text-white dark:hover:text-secondary-200 mt-0.5 flex-shrink-0"
+					aria-label="Back to Docker"
 				>
-					<ArrowLeft className="h-4 w-4 mr-2" />
-					Back to Docker
+					<ArrowLeft className="h-5 w-5" />
 				</Link>
-				<div className="flex items-center">
-					<Network className="h-8 w-8 text-secondary-400 mr-3" />
-					<div>
-						<h1 className="text-2xl font-bold text-secondary-900 dark:text-white">
-							{network.name}
-						</h1>
-						<p className="mt-1 text-sm text-secondary-600 dark:text-white">
-							Network ID: {network.network_id.substring(0, 12)}
-						</p>
-					</div>
+				<Network className="h-5 w-5 text-secondary-400 mt-0.5 flex-shrink-0" />
+				<div className="min-w-0">
+					<h1 className="text-lg font-semibold text-secondary-900 dark:text-white [overflow-wrap:anywhere]">
+						{network.name}
+					</h1>
+					<p className="mt-1 text-sm text-secondary-600 dark:text-white">
+						Network ID: {network.network_id.substring(0, 12)}
+					</p>
 				</div>
 			</div>
 
 			{/* Overview Cards */}
-			<div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4">
+			<div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4 motion-stagger">
 				<div className="card p-4">
 					<div className="flex items-center">
 						<div className="flex-shrink-0">
@@ -149,7 +157,7 @@ const NetworkDetail = () => {
 								Containers
 							</p>
 							<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-								{network.container_count || 0}
+								<CountUp value={network.container_count || 0} />
 							</p>
 						</div>
 					</div>

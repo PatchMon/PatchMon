@@ -1,0 +1,25 @@
+const CLIENT_CARDS = new Set([
+	"totalHosts",
+	"hostsNotReporting",
+	"hostsNeedingUpdates",
+	"upToDateHosts",
+	"hostsNeedingReboot",
+	"totalOutdatedPackages",
+	"securityUpdates",
+	"quickStats",
+	"erroredHosts",
+	"offlineHosts",
+	"inventory",
+	"osDistribution",
+	"osDistributionBar",
+	"osDistributionDoughnut",
+	"updateStatus",
+	"packagePriority",
+	"recentCollection",
+	"patchingRunStatus",
+	"patchingRunOutcomesDoughnut",
+	"patchingRunsByType",
+	"patchingRecentRuns",
+]);
+
+export const isClientCard = (cardId) => CLIENT_CARDS.has(cardId);

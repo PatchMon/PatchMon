@@ -1,6 +1,7 @@
 import { Check, Edit2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import CutText from "./ui/CutText";
 
 const InlineEdit = ({
 	value,
@@ -12,6 +13,7 @@ const InlineEdit = ({
 	disabled = false,
 	validate = null,
 	linkTo = null,
+	cutClassName = null,
 }) => {
 	const [isEditing, setIsEditing] = useState(false);
 	const [editValue, setEditValue] = useState(value);
@@ -87,7 +89,7 @@ const InlineEdit = ({
 
 	if (isEditing) {
 		return (
-			<div className={`flex items-center gap-2 ${className}`}>
+			<div data-row-ignore className={`flex items-center gap-2 ${className}`}>
 				<input
 					ref={inputRef}
 					type="text"
@@ -136,6 +138,11 @@ const InlineEdit = ({
 		>
 			{value}
 		</Link>
+	) : cutClassName ? (
+		<CutText
+			text={value}
+			className={`text-sm font-medium text-secondary-900 dark:text-white ${cutClassName}`}
+		/>
 	) : (
 		<span className="text-sm font-medium text-secondary-900 dark:text-white">
 			{value}

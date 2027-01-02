@@ -4,12 +4,15 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/shirou/gopsutil/v4/host"
@@ -17,8 +20,13 @@ import (
 	"github.com/sirupsen/logrus"
 
 	"patchmon-agent/internal/constants"
+	"patchmon-agent/internal/pkgmgr"
+	"patchmon-agent/internal/privileged"
+	"patchmon-agent/internal/proxmox"
 	"patchmon-agent/pkg/models"
 )
+
+var agentMachineIDPath = privileged.MachineIDPath
 
 // OSReleaseInfo holds parsed information from /etc/os-release
 type OSReleaseInfo struct {
@@ -238,6 +246,9 @@ func (d *Detector) DetectOS() (osType, osVersion string, err error) {
 		}
 		return "Windows", resolveWindowsOSVersion(info.PlatformFamily, info.PlatformVersion, windowsReleaseID(), info.KernelVersion), nil
 	}
+	if runtime.GOOS == "darwin" {
+		return d.getMacOSInfo()
+	}
 	// Check for FreeBSD first (doesn't have /etc/os-release)
 	if d.isFreeBSD() {
 		if d.isPfSense() {
@@ -282,6 +293,13 @@ func (d *Detector) DetectOS() (osType, osVersion string, err error) {
 	osVersion = resolveLinuxOSVersion(osReleaseInfo, alpineRelease)
 	if release := ucsRelease(lsbReleaseFile); release != "" {
 		osType, osVersion = ucsOSType, release
+	} else if p, ok, err := proxmox.Detect(); err != nil {
+		if pkgmgr.Detect() == "apt" {
+			return "", "", err
+		}
+		d.logger.WithError(err).Debug("Ignoring dpkg-query: this host does not use apt")
+	} else if ok {
+		osType, osVersion = p.Name, p.Version
 	}
 
 	d.logger.WithFields(logrus.Fields{
@@ -416,8 +434,8 @@ func (d *Detector) GetKernelVersion() string {
 
 // getSELinuxStatus gets SELinux status using file reading
 func (d *Detector) getSELinuxStatus() string {
-	// Windows and FreeBSD don't use SELinux
-	if runtime.GOOS == "windows" || d.isFreeBSD() {
+	// Windows, macOS and FreeBSD don't use SELinux
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" || d.isFreeBSD() {
 		return constants.SELinuxDisabled
 	}
 
@@ -511,6 +529,14 @@ func (d *Detector) getBootTime(ctx context.Context, uptime time.Duration, contai
 	return &t
 }
 
+// BootTime returns when this host, or the container the agent runs in, started. It is nil when unknown.
+func (d *Detector) BootTime() *time.Time {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	uptime, containerised := containerUptime()
+	return d.getBootTime(ctx, uptime, containerised)
+}
+
 // getLoadAverage gets system load average
 func (d *Detector) getLoadAverage(ctx context.Context) []float64 {
 	loadAvg, err := load.AvgWithContext(ctx)
@@ -524,6 +550,75 @@ func (d *Detector) getLoadAverage(ctx context.Context) []float64 {
 
 // GetMachineID returns the system's machine ID using gopsutil
 func (d *Detector) GetMachineID() string {
+	src := machineIDSource.Load()
+	if src == nil {
+		return d.hostMachineID()
+	}
+	machineIDMu.Lock()
+	defer machineIDMu.Unlock()
+	if machineIDCached != "" {
+		return machineIDCached
+	}
+	if id, err := (*src)(); err == nil && strings.TrimSpace(id) != "" {
+		machineIDCached = strings.TrimSpace(id)
+		return machineIDCached
+	} else if err != nil {
+		d.logger.WithError(err).Warn("Privileged helper did not return the machine ID; using the copy recorded at conversion")
+	}
+	if id, ok := agentMachineID(); ok {
+		return id
+	}
+	return d.hostMachineID()
+}
+
+var (
+	machineIDSource atomic.Pointer[func() (string, error)]
+	machineIDMu     sync.Mutex
+	machineIDCached string
+)
+
+// SetMachineIDSource makes GetMachineID ask src (the helper, for the agent user) and cache the answer.
+func SetMachineIDSource(src func() (string, error)) {
+	machineIDMu.Lock()
+	defer machineIDMu.Unlock()
+	machineIDCached = ""
+	if src == nil {
+		machineIDSource.Store(nil)
+		return
+	}
+	machineIDSource.Store(&src)
+}
+
+func agentMachineID() (string, bool) {
+	if runtime.GOOS != "linux" {
+		return "", false
+	}
+	f, err := os.Open(agentMachineIDPath)
+	if err != nil {
+		return "", false
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil || !privileged.OwnedByRoot(info) {
+		return "", false
+	}
+	data, err := io.ReadAll(io.LimitReader(f, 257))
+	if err != nil || len(data) > 256 {
+		return "", false
+	}
+	id := strings.TrimSpace(string(data))
+	if id == "" || strings.ContainsAny(id, "\r\n") {
+		return "", false
+	}
+	return id, true
+}
+
+// HostMachineID returns the machine ID from the host, ignoring the copy captured at conversion.
+func (d *Detector) HostMachineID() string {
+	return d.hostMachineID()
+}
+
+func (d *Detector) hostMachineID() string {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 

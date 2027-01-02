@@ -4,8 +4,7 @@ import {
 	ShieldCheck,
 	ShieldOff,
 } from "lucide-react";
-import { Fragment } from "react";
-import { Link } from "react-router-dom";
+import StatTileGrid from "./StatTileGrid";
 
 const HostComplianceStatusBar = ({ data, onTabChange }) => {
 	const summary = data?.summary || {};
@@ -38,6 +37,7 @@ const HostComplianceStatusBar = ({ data, onTabChange }) => {
 		},
 		{
 			label: "Never scanned",
+			short: "Unscanned",
 			value: unscanned,
 			Icon: ShieldOff,
 			icon_class: "text-secondary-600 dark:text-white",
@@ -50,47 +50,14 @@ const HostComplianceStatusBar = ({ data, onTabChange }) => {
 			<h3 className="text-lg font-medium text-secondary-900 dark:text-white mb-4 flex-shrink-0">
 				Host Compliance Status
 			</h3>
-			<div className="grid grid-cols-2 gap-3 flex-1 min-h-0">
-				{boxes.map((box) => {
-					const Icon = box.Icon;
-					const content = (
-						<div className="flex items-center">
-							<Icon
-								className={`h-5 w-5 ${box.icon_class} mr-2 flex-shrink-0`}
-							/>
-							<div>
-								<p className="text-sm text-secondary-500 dark:text-white">
-									{box.label}
-								</p>
-								<p className="text-xl font-semibold text-secondary-900 dark:text-white">
-									{box.value}
-								</p>
-							</div>
-						</div>
-					);
-					return (
-						<Fragment key={box.label}>
-							{onTabChange ? (
-								<button
-									type="button"
-									onClick={() => onTabChange("hosts")}
-									className="card p-4 text-left w-full hover:bg-secondary-50 dark:hover:bg-secondary-700/50 transition-colors"
-								>
-									{content}
-								</button>
-							) : (
-								<Link
-									to={box.to}
-									state={{ complianceTab: "hosts" }}
-									className="card p-4 text-left w-full hover:bg-secondary-50 dark:hover:bg-secondary-700/50 transition-colors"
-								>
-									{content}
-								</Link>
-							)}
-						</Fragment>
-					);
-				})}
-			</div>
+			<StatTileGrid
+				boxes={boxes.map((box) =>
+					onTabChange
+						? { ...box, onClick: () => onTabChange("hosts") }
+						: { ...box, state: { complianceTab: "hosts" } },
+				)}
+				tileClassName="hover:bg-secondary-50 dark:hover:bg-secondary-700/50 transition-colors"
+			/>
 		</div>
 	);
 };

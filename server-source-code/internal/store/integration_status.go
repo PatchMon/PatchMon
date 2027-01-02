@@ -7,10 +7,14 @@ import (
 	"time"
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 	"github.com/redis/go-redis/v9"
 )
 
 const integrationStatusKeyPrefix = "integration_status:"
+
+// IntegrationStatusTTL is how long a reported status lives without a fresh report.
+const IntegrationStatusTTL = 7 * 24 * time.Hour
 
 // IntegrationStatusStore reads/writes integration status in Redis.
 // Key format: integration_status:{api_id}:{integration_name}
@@ -50,12 +54,21 @@ func (s *IntegrationStatusStore) Set(ctx context.Context, apiID, integrationName
 	if rdb == nil {
 		return nil
 	}
-	b, err := json.Marshal(status)
+	b, err := util.MarshalPlain(status)
 	if err != nil {
 		return err
 	}
 	key := hostctx.TenantKey(ctx, integrationStatusKeyPrefix+apiID+":"+integrationName)
-	return rdb.Set(ctx, key, b, 0).Err()
+	return rdb.Set(ctx, key, b, IntegrationStatusTTL).Err()
+}
+
+// Delete removes a host's stored status for one integration.
+func (s *IntegrationStatusStore) Delete(ctx context.Context, apiID, integrationName string) error {
+	rdb := s.rdb.RDB(ctx)
+	if rdb == nil {
+		return nil
+	}
+	return rdb.Del(ctx, hostctx.TenantKey(ctx, integrationStatusKeyPrefix+apiID+":"+integrationName)).Err()
 }
 
 const (
@@ -151,12 +164,12 @@ func (s *IntegrationStatusStore) update(ctx context.Context, apiID, integrationN
 		if !write {
 			return nil
 		}
-		b, err := json.Marshal(next)
+		b, err := util.MarshalPlain(next)
 		if err != nil {
 			return err
 		}
 		_, err = tx.TxPipelined(ctx, func(p redis.Pipeliner) error {
-			p.Set(ctx, key, b, 0)
+			p.Set(ctx, key, b, IntegrationStatusTTL)
 			return nil
 		})
 		return err
@@ -205,14 +218,14 @@ func (s *IntegrationStatusStore) SetComplianceInstallCancel(ctx context.Context,
 	return rdb.Set(ctx, key, "1", 5*time.Minute).Err()
 }
 
-// SetComplianceScanCancel sets the cancel flag for a host's scan (used when user cancels).
-func (s *IntegrationStatusStore) SetComplianceScanCancel(ctx context.Context, hostID string) error {
+// SetComplianceScanCancel sets the cancel flag for a host's scan, with the text that says who cancelled it.
+func (s *IntegrationStatusStore) SetComplianceScanCancel(ctx context.Context, hostID, message string) error {
 	rdb := s.rdb.RDB(ctx)
 	if rdb == nil {
 		return nil
 	}
 	key := hostctx.TenantKey(ctx, complianceScanCancelPrefix+hostID)
-	return rdb.Set(ctx, key, "1", time.Duration(complianceScanCancelTTL)*time.Second).Err()
+	return rdb.Set(ctx, key, message, time.Duration(complianceScanCancelTTL)*time.Second).Err()
 }
 
 // ClearComplianceScanCancel clears the cancel flag (call when triggering a new scan).
@@ -232,6 +245,16 @@ func (s *IntegrationStatusStore) IsComplianceScanCancelled(ctx context.Context, 
 	}
 	_, err := rdb.Get(ctx, hostctx.TenantKey(ctx, complianceScanCancelPrefix+hostID)).Result()
 	return err != redis.Nil
+}
+
+// ComplianceScanCancelMessage returns the text of the cancel flag.
+func (s *IntegrationStatusStore) ComplianceScanCancelMessage(ctx context.Context, hostID string) string {
+	if rdb := s.rdb.RDB(ctx); rdb != nil {
+		if msg, err := rdb.Get(ctx, hostctx.TenantKey(ctx, complianceScanCancelPrefix+hostID)).Result(); err == nil && len(msg) > 1 {
+			return msg
+		}
+	}
+	return ScanCancelledMessage
 }
 
 // SetSSGUpgradeJob stores the SSG upgrade job ID for a host.

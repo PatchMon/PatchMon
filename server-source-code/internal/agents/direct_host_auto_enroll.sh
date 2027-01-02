@@ -31,8 +31,12 @@ SCRIPT_VERSION="1.2.0"
 
 # ===== CONFIGURATION =====
 PATCHMON_URL="${PATCHMON_URL:-https://patchmon.example.com}"
-AUTO_ENROLLMENT_KEY="${AUTO_ENROLLMENT_KEY:-}"
-AUTO_ENROLLMENT_SECRET="${AUTO_ENROLLMENT_SECRET:-}"
+enrol_key="${AUTO_ENROLLMENT_KEY:-}"
+enrol_secret="${AUTO_ENROLLMENT_SECRET:-}"
+# unset also ends an export, so the installer and the agent do not inherit the key.
+unset AUTO_ENROLLMENT_KEY AUTO_ENROLLMENT_SECRET
+AUTO_ENROLLMENT_KEY="$enrol_key"
+AUTO_ENROLLMENT_SECRET="$enrol_secret"
 CURL_FLAGS="${CURL_FLAGS:--s}"
 FORCE_INSTALL="${FORCE_INSTALL:-false}"
 FRIENDLY_NAME="${FRIENDLY_NAME:-}" # Optional: Custom friendly name for the host
@@ -56,35 +60,119 @@ json_escape() {
     printf '%s' "$1" | tr -d '\n\r\t' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
 }
 
-patchmon_identity() {
+patchmon_identity() (
     _pi_dir="${1:-/etc/patchmon}"
+    _pi_me=$(id -u)
+    _pi_os=$(uname -s 2>/dev/null) || _pi_os=""
+    _pi_priv=""
+    _pi_strict=""
+    _pi_ls=$(ls -ldn -- "$_pi_dir" 2>/dev/null) || _pi_ls=""
+    case $(printf '%s\n' "$_pi_ls" | awk 'NR == 1 { print $3, $1 }') in
+        "$_pi_me "d????-??-?*) _pi_strict=1 ;;
+        "$_pi_me "d????????[tT]*) ;;
+        *) _pi_dir="" ;;
+    esac
+    if [ -n "$_pi_dir" ]; then
+        for _pi_old in "$_pi_dir"/.identity.* "$_pi_dir"/.stub.*; do
+            _pi_o=$(ls -ldn -- "$_pi_old" 2>/dev/null) || continue
+            case $(printf '%s\n' "$_pi_o" | awk 'NR == 1 { print $3, $1 }') in
+                "$_pi_me "drwx------*) ;;
+                *) continue ;;
+            esac
+            _pu_live=""
+            _pu_pid=${_pi_old##*/}
+            _pu_pid=${_pu_pid#.*.}
+            _pu_pid=${_pu_pid%%.*}
+            case $_pu_pid in
+                ""|*[!0-9]*) ;;
+                *)
+                    if [ "$_pu_pid" != "$$" ] && kill -0 "$_pu_pid" 2>/dev/null; then
+                        _pu_live=1
+                        _pu_now=$(date +%s 2>/dev/null) || _pu_now=""
+                        case $_pu_now in
+                            ""|*[!0-9]*) ;;
+                            *)
+                                _pu_since=$((_pu_now - 300))
+                                _pu_ticks=$(sed 's/.*) //' "/proc/$_pu_pid/stat" 2>/dev/null | awk '{ print $20 }') || _pu_ticks=""
+                                _pu_up=$(awk '{ print int($1) }' /proc/uptime 2>/dev/null) || _pu_up=""
+                                _pu_hz=$(getconf CLK_TCK 2>/dev/null) || _pu_hz=100
+                                case "$_pu_ticks:$_pu_up:$_pu_hz" in
+                                    *[!0-9:]*|:*|*::*|*:) ;;
+                                    *)
+                                        _pu_start=$((_pu_now - _pu_up + _pu_ticks / _pu_hz - 2))
+                                        if [ "$_pu_start" -gt "$_pu_since" ]; then _pu_since=$_pu_start; fi
+                                        ;;
+                                esac
+                                _pu_stamp=$(TZ=UTC0 date -d "@$_pu_since" +%Y%m%d%H%M.%S 2>/dev/null || TZ=UTC0 date -r "$_pu_since" +%Y%m%d%H%M.%S 2>/dev/null) || _pu_stamp=""
+                                _pu_mark=$(mktemp 2>/dev/null) || _pu_mark=""
+                                if [ -n "$_pu_stamp" ] && [ -n "$_pu_mark" ] && TZ=UTC0 touch -t "$_pu_stamp" "$_pu_mark" 2>/dev/null && [ "$_pi_old" -ot "$_pu_mark" ]; then
+                                    _pu_live=""
+                                fi
+                                if [ -n "$_pu_mark" ]; then rm -f -- "$_pu_mark"; fi
+                                ;;
+                        esac
+                    fi
+                    ;;
+            esac
+            if [ -n "$_pu_live" ]; then
+                echo "Skipped $_pi_old: process $_pu_pid, which may have created it, is still running" >&2
+                continue
+            fi
+            rm -f -- "$_pi_old/f" "$_pi_old/config.yml"
+            rmdir -- "$_pi_old" 2>/dev/null || echo "Left $_pi_old in place because it is not empty" >&2
+        done
+        trap 'if [ -n "$_pi_priv" ]; then rm -f -- "$_pi_priv/f"; rmdir -- "$_pi_priv" 2>/dev/null; fi' EXIT
+        trap 'exit 130' INT TERM HUP
+        _pi_priv=$(mktemp -d "$_pi_dir/.identity.$$.XXXXXX" 2>/dev/null) || _pi_priv=""
+    fi
     _pi_id=""
     _pi_key=""
     _pi_host=""
-    for _pi_file in "$_pi_dir/credentials.yml" $(ls -t "$_pi_dir"/credentials.yml.backup.* 2>/dev/null); do
-        [ -f "$_pi_file" ] || continue
-        _pi_id=$(sed -n 's/^api_id:[[:space:]]*//p' "$_pi_file" | head -n 1 | tr -d "\"' \r")
-        _pi_key=$(sed -n 's/^api_key:[[:space:]]*//p' "$_pi_file" | head -n 1 | tr -d "\"' \r")
-        if [ -n "$_pi_id" ] && [ -n "$_pi_key" ]; then
-            break
-        fi
-        _pi_id=""
-        _pi_key=""
-    done
     _pi_server=""
-    for _pi_file in "$_pi_dir/config.yml" $(ls -t "$_pi_dir"/config.yml.backup.* 2>/dev/null); do
-        [ -f "$_pi_file" ] || continue
-        _pi_server=$(sed -n 's/^patchmon_server:[[:space:]]*//p' "$_pi_file" | head -n 1 | tr -d "\"' \r")
-        [ -n "$_pi_server" ] || continue
-        _pi_host=$(sed -n 's/^host_id:[[:space:]]*//p' "$_pi_file" | head -n 1 | tr -d "\"' \r")
-        break
+    for _pi_kind in credentials config; do
+        [ -n "$_pi_priv" ] || [ -n "$_pi_strict" ] || break
+        set --
+        for _pi_file in "$_pi_dir/$_pi_kind".yml.backup.*; do
+            case ${_pi_file##*.backup.} in ""|*[!0-9_]*) continue ;; esac
+            set -- "$_pi_file" "$@"
+        done
+        for _pi_file in "$_pi_dir/$_pi_kind.yml" "$@"; do
+            _pi_text=$(
+                _pi_e=$(ls -ldn -- "$_pi_file" 2>/dev/null) || exit 1
+                _pi_e=$(printf '%s\n' "$_pi_e" | awk 'NR == 1 { print substr($1, 1, 1), $2, $3 }')
+                case $_pi_e in ("- 1 "*) ;; (*) exit 1 ;; esac
+                if [ -n "$_pi_priv" ] && rm -f -- "$_pi_priv/f" &&
+                    { ln -P -- "$_pi_file" "$_pi_priv/f" 2>/dev/null || { [ "$_pi_os" = Linux ] && ln -- "$_pi_file" "$_pi_priv/f" 2>/dev/null; }; }; then
+                    _pi_p=$(ls -ldn -- "$_pi_priv/f" 2>/dev/null) || exit 1
+                    _pi_p=$(printf '%s\n' "$_pi_p" | awk 'NR == 1 { print substr($1, 1, 1), $2, $3 }')
+                    [ "$_pi_p" = "- 2 ${_pi_e##* }" ] || exit 1
+                    exec dd bs=65536 count=1 < "$_pi_priv/f" 2>/dev/null
+                fi
+                [ -n "$_pi_strict" ] && [ "${_pi_e##* }" = "$_pi_me" ] || exit 1
+                exec dd bs=65536 count=1 < "$_pi_file" 2>/dev/null
+            ) || continue
+            if [ "$_pi_kind" = credentials ]; then
+                _pi_id=$(printf '%s\n' "$_pi_text" | sed -n 's/^api_id:[[:space:]]*//p' | head -n 1 | tr -d "\"' \r")
+                _pi_key=$(printf '%s\n' "$_pi_text" | sed -n 's/^api_key:[[:space:]]*//p' | head -n 1 | tr -d "\"' \r")
+                if [ -n "$_pi_id" ] && [ -n "$_pi_key" ]; then
+                    break
+                fi
+                _pi_id=""
+                _pi_key=""
+            else
+                _pi_server=$(printf '%s\n' "$_pi_text" | sed -n 's/^patchmon_server:[[:space:]]*//p' | head -n 1 | tr -d "\"' \r")
+                [ -n "$_pi_server" ] || continue
+                _pi_host=$(printf '%s\n' "$_pi_text" | sed -n 's/^host_id:[[:space:]]*//p' | head -n 1 | tr -d "\"' \r")
+                break
+            fi
+        done
     done
     case "$_pi_id" in *[!A-Za-z0-9_]*) _pi_id="" ;; esac
     case "$_pi_key" in *[!A-Za-z0-9]*) _pi_key="" ;; esac
     case "$_pi_host" in *[!A-Za-z0-9-]*) _pi_host="" ;; esac
     case "$_pi_server" in *[!A-Za-z0-9:/._-]*) _pi_server="" ;; esac
     printf 'api_id=%s\napi_key=%s\nhost_id=%s\nserver=%s\n' "$_pi_id" "$_pi_key" "$_pi_host" "$_pi_server"
-}
+)
 
 identity_value() {
     _iv=$(printf '%s\n' "$1" | sed -n "s/^$2=//p" | head -n 1)
@@ -120,11 +208,16 @@ enrolled_host_id() {
 set_aside_identity() {
     _sa_dir="${1:-/etc/patchmon}"
     _sa_to="$_sa_dir/pre-force-new-$(date +%Y%m%d_%H%M%S)"
+    _sa_made=""
     for _sa_f in "$_sa_dir"/config.yml "$_sa_dir"/config.yml.backup.* "$_sa_dir"/credentials.yml "$_sa_dir"/credentials.yml.backup.*; do
         [ -f "$_sa_f" ] || continue
-        mkdir -p "$_sa_to" && chmod 700 "$_sa_to" && mv "$_sa_f" "$_sa_to/" || return 1
+        if [ -z "$_sa_made" ]; then
+            mkdir -m 700 -- "$_sa_to" || return 1
+            _sa_made=1
+        fi
+        mv "$_sa_f" "$_sa_to/" || return 1
     done
-    if [ -d "$_sa_to" ]; then
+    if [ -n "$_sa_made" ]; then
         printf '%s\n' "$_sa_to"
     fi
     return 0
@@ -142,10 +235,18 @@ restore_identity() {
 }
 
 write_stub_config() {
-    [ -f "$1/config.yml" ] && return 0
+    if [ -e "$1/config.yml" ] || [ -L "$1/config.yml" ]; then
+        return 0
+    fi
     case "$3" in ""|*[!A-Za-z0-9-]*) return 0 ;; esac
     mkdir -p "$1" || return 0
-    (umask 077 && printf 'patchmon_server: "%s"\nhost_id: "%s"\n' "$2" "$3" > "$1/config.yml") || true
+    _ws_tmp=$(mktemp -d "$1/.stub.$$.XXXXXX" 2>/dev/null) || return 0
+    if (umask 077 && printf 'patchmon_server: "%s"\nhost_id: "%s"\n' "$2" "$3" > "$_ws_tmp/config.yml"); then
+        mv -f -- "$_ws_tmp/config.yml" "$1/" 2>/dev/null || true
+    fi
+    rm -f -- "$_ws_tmp/config.yml"
+    rmdir -- "$_ws_tmp" 2>/dev/null || true
+    return 0
 }
 
 # ===== BANNER =====
@@ -220,19 +321,45 @@ else
     friendly_name="$hostname"
 fi
 
+# One lstat, so the entry cannot be swapped between the type and owner checks
+owned_entry() {
+    _oe_ls=$(ls -ldn -- "$2" 2>/dev/null) || return 1
+    read -r _oe_mode _oe_links _oe_uid _oe_rest <<EOT
+$_oe_ls
+EOT
+    [ "$_oe_uid" = "$(id -u)" ] || return 1
+    case $1:$_oe_mode in
+        -:-*) [ "$_oe_links" = 1 ] ;;
+        d:d????-??-?*|dt:d????-??-?*|dt:d????????[tT]*|p:drwx------*) ;;
+        *) return 1 ;;
+    esac
+}
+
 # Same sources and order as the install script, so the server sees one ID per machine
 get_machine_id() {
+    if [ "$(uname -s 2>/dev/null)" = "Darwin" ]; then
+        ioreg -rd1 -c IOPlatformExpertDevice 2>/dev/null | awk -F'"' '/"IOPlatformUUID"/ { print $4; exit }'
+        return
+    fi
+    _mid_conv=""
     if [ "$(uname -s 2>/dev/null)" = "FreeBSD" ]; then
         if [ -f /etc/hostid ]; then
             cat /etc/hostid
             return
         fi
-        _uuid=$(sysctl -n kern.hostuuid 2>/dev/null)
+        _uuid=$(sysctl -n kern.hostuuid 2>/dev/null) || _uuid=""
         if [ -n "$_uuid" ]; then
             echo "$_uuid"
             return
         fi
     else
+        if owned_entry dt /etc/patchmon && owned_entry - /etc/patchmon/machine-id; then
+            _mid_conv=$(head -n 1 /etc/patchmon/machine-id 2>/dev/null | tr -d '[:space:]')
+        fi
+        if [ -n "$_mid_conv" ] && [ -f /etc/patchmon/.privsep ]; then
+            echo "$_mid_conv"
+            return
+        fi
         for _mid_file in /etc/machine-id /var/lib/dbus/machine-id; do
             _mid=$(head -n 1 "$_mid_file" 2>/dev/null | tr -d '[:space:]')
             case "$_mid" in
@@ -243,7 +370,15 @@ get_machine_id() {
     fi
     # Reruns must send the same ID, or the server cannot match this machine to its host
     _mid_store=/var/lib/patchmon/machine-id
-    _mid=$(head -n 1 "$_mid_store" 2>/dev/null | tr -d '[:space:]')
+    _mid=""
+    if owned_entry d "${_mid_store%/*}"; then
+        if owned_entry - "$_mid_store"; then
+            _mid=$(head -n 1 "$_mid_store" 2>/dev/null | tr -d '[:space:]')
+        fi
+    elif [ -n "$_mid_conv" ]; then
+        echo "$_mid_conv"
+        return
+    fi
     if [ -z "$_mid" ]; then
         if [ "$(uname -s 2>/dev/null)" = "FreeBSD" ]; then
             _mid="patchmon-freebsd-$(hostname 2>/dev/null)-$(date +%s 2>/dev/null)"
@@ -251,9 +386,12 @@ get_machine_id() {
             _mid=$( (cat /sys/class/dmi/id/product_uuid || cat /proc/sys/kernel/random/uuid) 2>/dev/null | tr -d '[:space:]')
             [ -n "$_mid" ] && _mid="patchmon-$_mid"
         fi
-        if [ -n "$_mid" ] && mkdir -p "${_mid_store%/*}" 2>/dev/null; then
+        if [ -n "$_mid" ] && mkdir -p "${_mid_store%/*}" 2>/dev/null && owned_entry d "${_mid_store%/*}"; then
             (umask 077; set -C; printf '%s\n' "$_mid" > "$_mid_store") 2>/dev/null || true
-            _mid_saved=$(head -n 1 "$_mid_store" 2>/dev/null | tr -d '[:space:]')
+            _mid_saved=""
+            if owned_entry - "$_mid_store"; then
+                _mid_saved=$(head -n 1 "$_mid_store" 2>/dev/null | tr -d '[:space:]')
+            fi
             if [ -n "$_mid_saved" ]; then _mid=$_mid_saved; fi
         fi
     fi
@@ -265,6 +403,8 @@ machine_id=$(get_machine_id 2>/dev/null | head -n 1 || echo "")
 os_info="unknown"
 if [ -f /etc/os-release ]; then
     os_info=$(grep "^PRETTY_NAME=" /etc/os-release 2>/dev/null | cut -d'"' -f2 || echo "unknown")
+elif command -v sw_vers >/dev/null 2>&1; then
+    os_info="$(sw_vers -productName 2>/dev/null) $(sw_vers -productVersion 2>/dev/null)"
 fi
 
 # Get IP address (first non-loopback)
@@ -315,6 +455,9 @@ case "$(uname -s 2>/dev/null)" in
     "FreeBSD")
         os_type="freebsd"
         ;;
+    "Darwin")
+        os_type="darwin"
+        ;;
     *)
         os_type="linux"
         ;;
@@ -334,6 +477,18 @@ else
 fi
 echo ""
 
+install_script=""
+force_enrolled=true
+on_exit() {
+    rm -f "$install_script"
+    if [ "$force_enrolled" != "true" ]; then
+        restore_identity /etc/patchmon "$set_aside_dir"
+        warn "No new host was created, so the previous configuration was put back"
+    fi
+}
+trap on_exit EXIT
+trap 'exit 130' INT TERM HUP
+
 if [ "$FORCE_NEW_HOST" = "true" ]; then
     warn "FORCE_NEW_HOST=true: setting aside this machine's PatchMon credentials and host_id, a new host will be created"
     if ! set_aside_dir=$(set_aside_identity /etc/patchmon); then
@@ -342,19 +497,22 @@ if [ "$FORCE_NEW_HOST" = "true" ]; then
     if [ -n "$set_aside_dir" ]; then
         info "Previous configuration moved to $set_aside_dir"
         force_enrolled=false
-        trap 'if [ "$force_enrolled" != "true" ]; then restore_identity /etc/patchmon "$set_aside_dir"; warn "No new host was created, so the previous configuration was put back"; fi' EXIT
-        trap 'exit 130' INT TERM HUP
     fi
 fi
 
 # ===== CHECK IF AGENT ALREADY INSTALLED =====
 info "Checking if agent is already configured..."
 
+agent_bin=/usr/local/bin/patchmon-agent
+if [ "$os_type" = "darwin" ]; then
+    agent_bin=/usr/local/libexec/patchmon/patchmon-agent
+fi
+
 config_check=$(sh -c "
     if [ -f /etc/patchmon/config.yml ] && [ -f /etc/patchmon/credentials.yml ]; then
-        if [ -f /usr/local/bin/patchmon-agent ]; then
+        if [ -f $agent_bin ]; then
             # Try to ping using existing configuration
-            if /usr/local/bin/patchmon-agent ping >/dev/null 2>&1; then
+            if $agent_bin ping >/dev/null 2>&1; then
                 echo 'ping_success'
             else
                 echo 'ping_failed'
@@ -367,7 +525,74 @@ config_check=$(sh -c "
     fi
 " 2>/dev/null || echo "error")
 
-if [ "$config_check" = "ping_success" ]; then
+root_conversion_requested() {
+    [ "${PATCHMON_RUN_AS_ROOT:-0}" = "1" ] && [ -f "$1/.privsep" ] && [ ! -L "$1/.privsep" ]
+}
+
+# OpenRC reports its supervisor as started even while the agent keeps failing, so look for the agent itself.
+agent_service_running() {
+    if [ "$1" = "systemd" ]; then
+        systemctl is-active --quiet patchmon-agent.service 2>/dev/null
+    else
+        rc-service patchmon-agent status >/dev/null 2>&1 &&
+            { ! command -v pgrep >/dev/null 2>&1 || pgrep -f '^/usr/local/bin/patchmon-agent serve' >/dev/null 2>&1; }
+    fi
+}
+
+# Looks for up to 15 seconds: a service that restarts is down for 10, and a failing one is up for a moment.
+installed_service_stopped() {
+    if [ -d /run/systemd/system ] && [ -f /etc/systemd/system/patchmon-agent.service ]; then
+        _is_init=systemd
+    elif [ -f /etc/init.d/patchmon-agent ] && command -v rc-service >/dev/null 2>&1; then
+        _is_init=openrc
+    else
+        return 1
+    fi
+    _is_ok=0
+    _is_left=15
+    while [ "$_is_left" -gt 0 ]; do
+        if agent_service_running "$_is_init"; then
+            _is_ok=$((_is_ok + 1))
+            if [ "$_is_ok" -ge 3 ]; then
+                return 1
+            fi
+        else
+            _is_ok=0
+        fi
+        _is_left=$((_is_left - 1))
+        sleep 1
+    done
+    return 0
+}
+
+agent_service_disabled() {
+    if [ -d /run/systemd/system ]; then
+        ! systemctl is-enabled --quiet patchmon-agent.service 2>/dev/null
+    else
+        ! rc-update show default 2>/dev/null | grep -q patchmon-agent
+    fi
+}
+
+if [ "$config_check" = "ping_success" ] && root_conversion_requested /etc/patchmon; then
+    info "PATCHMON_RUN_AS_ROOT=1 on a host whose agent runs as patchmon: reinstalling to run it as root"
+elif [ "$config_check" = "ping_success" ] && installed_service_stopped; then
+    installed_server=$(identity_value "$(patchmon_identity /etc/patchmon)" server)
+    if [ -n "$installed_server" ] && ! same_server "$installed_server" "$PATCHMON_URL"; then
+        success "The agent on this host belongs to another PatchMon server ($installed_server) - nothing to do"
+        exit 0
+    fi
+    if agent_service_disabled; then
+        warn "The agent's service is disabled, so nothing was changed"
+        if [ -d /run/systemd/system ]; then
+            info "To switch it on again: systemctl enable --now patchmon-agent.service"
+        else
+            info "To switch it on again: rc-update add patchmon-agent default && rc-service patchmon-agent start"
+        fi
+        info "If an installation was cut off, run the host's install command from PatchMon again to repair it."
+        exit 0
+    fi
+    warn "This host is enrolled, but the agent's service is not running - reinstalling"
+elif [ "$config_check" = "ping_success" ]; then
     success "Host already enrolled and agent ping successful - nothing to do"
     exit 0
 elif [ "$config_check" = "ping_failed" ]; then
@@ -395,17 +620,26 @@ run_install() {
     rm -f "$1"
     if [ "$install_exit_code" -eq 0 ] || echo "$install_output" | grep -q "PatchMon Agent installation completed successfully"; then
         success "Agent installed successfully"
+    elif echo "$install_output" | grep -q "its service does not run"; then
+        echo "$install_output" | tail -n 17
+        error "The agent is installed on $friendly_name, but its service does not run, so this host is not monitored"
     else
         error "Failed to install agent (exit: $install_exit_code)"
     fi
 }
 
+# Headers go to curl as a config file on stdin, so keys never show in ps. Not -H @-: curl before 7.55 (RHEL 7) sends that text as is.
+curl_headers() {
+    while [ $# -gt 1 ]; do
+        printf 'header = "%s: %s"\n' "$1" "$(printf '%s' "$2" | sed 's/[\\"]/\\&/g')"
+        shift 2
+    done
+}
+
 fetch_install_script() {
     install_script=$(mktemp)
     fetch_exit=0
-    fetch_code=$(curl $CURL_FLAGS -o "$install_script" -w "%{http_code}" \
-        -H "X-API-ID: $1" \
-        -H "X-API-KEY: $2" \
+    fetch_code=$(curl_headers X-API-ID "$1" X-API-KEY "$2" | curl $CURL_FLAGS -K - -o "$install_script" -w "%{http_code}" \
         "$install_url") || fetch_exit=$?
     if [ "$fetch_exit" -ne 0 ]; then
         fetch_code="000"
@@ -468,9 +702,7 @@ json_payload=$(printf '{"friendly_name":"%s","machine_id":"%s"%s,"metadata":{"ho
     "$architecture")
 
 curl_exit=0
-response=$(curl $CURL_FLAGS --show-error -X POST \
-    -H "X-Auto-Enrollment-Key: $AUTO_ENROLLMENT_KEY" \
-    -H "X-Auto-Enrollment-Secret: $AUTO_ENROLLMENT_SECRET" \
+response=$(curl_headers X-Auto-Enrollment-Key "$AUTO_ENROLLMENT_KEY" X-Auto-Enrollment-Secret "$AUTO_ENROLLMENT_SECRET" | curl $CURL_FLAGS --show-error -X POST -K - \
     -H "Content-Type: application/json" \
     -d "$json_payload" \
     "$PATCHMON_URL/api/v1/auto-enrollment/enroll" \

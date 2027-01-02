@@ -12,6 +12,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type noRows struct{}
@@ -25,6 +26,7 @@ func (noRows) Scan(...any) error                            { return nil }
 func (noRows) Values() ([]any, error)                       { return nil, nil }
 func (noRows) RawValues() [][]byte                          { return nil }
 func (noRows) Conn() *pgx.Conn                              { return nil }
+func (noRows) TypeMap() *pgtype.Map                         { return nil }
 
 type hostQueryDB struct{ err error }
 

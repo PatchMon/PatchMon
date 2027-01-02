@@ -1,35 +1,42 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 	AlertTriangle,
-	Bot,
 	Check,
 	Eye,
 	EyeOff,
 	Loader2,
 	RefreshCw,
 	Sparkles,
+	Trash2,
 	X,
 } from "lucide-react";
 import { useState } from "react";
+import LoadError from "../../components/LoadError";
+import Toggle from "../../components/ui/Toggle";
+import { useConfirm } from "../../contexts/ConfirmContext";
 import { aiAPI } from "../../utils/api";
+import { failedToLoad } from "../../utils/loadErrors";
 
 const AiSettings = () => {
 	const queryClient = useQueryClient();
+	const confirm = useConfirm();
 	const [showApiKey, setShowApiKey] = useState(false);
 	const [apiKeyInput, setApiKeyInput] = useState("");
 	const [testResult, setTestResult] = useState(null);
 
 	// Fetch AI settings
-	const { data: settings, isLoading: settingsLoading } = useQuery({
+	const settingsQuery = useQuery({
 		queryKey: ["aiSettings"],
 		queryFn: () => aiAPI.getSettings().then((res) => res.data),
 	});
+	const { data: settings, isLoading: settingsLoading } = settingsQuery;
 
 	// Fetch available providers
-	const { data: providersData } = useQuery({
+	const providersQuery = useQuery({
 		queryKey: ["aiProviders"],
 		queryFn: () => aiAPI.getProviders().then((res) => res.data),
 	});
+	const { data: providersData, isLoading: providersLoading } = providersQuery;
 
 	const providers = providersData?.providers || [];
 
@@ -60,9 +67,24 @@ const AiSettings = () => {
 		updateMutation.mutate({ ai_enabled: !settings?.ai_enabled });
 	};
 
-	const handleProviderChange = (e) => {
+	const hasStoredKey = Boolean(
+		settings?.ai_api_key_set || settings?.ai_api_key_invalid,
+	);
+
+	const handleProviderChange = async (e) => {
 		const provider = e.target.value;
 		const providerConfig = providers.find((p) => p.id === provider);
+		if (hasStoredKey) {
+			const name = providerConfig?.name || provider;
+			const ok = await confirm({
+				title: `Change the provider to ${name}?`,
+				subtitle: null,
+				message: `The saved API key is removed and the AI assistant is switched off until you save a key for ${name}.`,
+				confirmLabel: "Change provider",
+			});
+			if (!ok) return;
+		}
+		setTestResult(null);
 		updateMutation.mutate({
 			ai_provider: provider,
 			ai_model: providerConfig?.defaultModel || null,
@@ -75,15 +97,34 @@ const AiSettings = () => {
 
 	const handleSaveApiKey = () => {
 		if (apiKeyInput.trim()) {
-			updateMutation.mutate({ ai_api_key: apiKeyInput.trim() });
+			updateMutation.mutate({
+				ai_provider: settings?.ai_provider || "openrouter",
+				ai_model: settings?.ai_model || selectedProvider?.defaultModel || null,
+				ai_api_key: apiKeyInput.trim(),
+			});
 		}
 	};
+
+	const handleRemoveApiKey = async () => {
+		const ok = await confirm({
+			title: "Remove the API key?",
+			subtitle: null,
+			message:
+				"The AI assistant is switched off until you save a new key. The key stays valid at the provider, so revoke it there if it may have leaked.",
+			confirmLabel: "Remove key",
+		});
+		if (!ok) return;
+		setTestResult(null);
+		updateMutation.mutate({ ai_api_key: "" });
+	};
+
+	const needsKeyToEnable = !settings?.ai_enabled && !settings?.ai_api_key_set;
 
 	const selectedProvider = providers.find(
 		(p) => p.id === settings?.ai_provider,
 	);
 
-	if (settingsLoading) {
+	if (settingsLoading || providersLoading) {
 		return (
 			<div className="flex items-center justify-center h-64">
 				<Loader2 className="h-8 w-8 animate-spin text-primary-500" />
@@ -91,23 +132,17 @@ const AiSettings = () => {
 		);
 	}
 
+	if (failedToLoad(settingsQuery, providersQuery)) {
+		return (
+			<LoadError
+				query={[settingsQuery, providersQuery]}
+				what="the AI assistant settings"
+			/>
+		);
+	}
+
 	return (
 		<div className="space-y-6">
-			{/* Header */}
-			<div className="flex items-center gap-3">
-				<div className="p-2 bg-primary-100 dark:bg-primary-900/30 rounded-lg">
-					<Bot className="h-6 w-6 text-primary-600 dark:text-primary-400" />
-				</div>
-				<div>
-					<h1 className="text-xl font-semibold text-secondary-900 dark:text-white">
-						AI Terminal Assistant
-					</h1>
-					<p className="text-sm text-secondary-500 dark:text-white">
-						Configure AI-powered terminal assistance and command completion
-					</p>
-				</div>
-			</div>
-
 			{/* API Key Invalid Warning */}
 			{settings?.ai_api_key_invalid && (
 				<div className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg p-4">
@@ -143,23 +178,20 @@ const AiSettings = () => {
 						<p className="text-sm text-secondary-500 dark:text-white">
 							Enable AI-powered terminal assistance in the SSH terminal
 						</p>
+						{needsKeyToEnable && (
+							<p className="mt-1 text-sm text-amber-700 dark:text-amber-300">
+								Save an API key for {selectedProvider?.name || "the provider"}{" "}
+								first.
+							</p>
+						)}
 					</div>
-					<button
-						type="button"
-						onClick={handleToggleEnabled}
-						disabled={updateMutation.isPending}
-						className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-md border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 ${
-							settings?.ai_enabled
-								? "bg-primary-600"
-								: "bg-secondary-300 dark:bg-secondary-600"
-						}`}
-					>
-						<span
-							className={`inline-block h-5 w-5 transform rounded-md bg-white shadow ring-0 transition duration-200 ease-in-out ${
-								settings?.ai_enabled ? "translate-x-5" : "translate-x-0"
-							}`}
-						/>
-					</button>
+					<Toggle
+						checked={Boolean(settings?.ai_enabled)}
+						onChange={handleToggleEnabled}
+						loading={updateMutation.isPending}
+						disabled={needsKeyToEnable}
+						ariaLabel="Enable AI Assistant"
+					/>
 				</div>
 			</div>
 
@@ -240,8 +272,8 @@ const AiSettings = () => {
 						>
 							API Key
 						</label>
-						<div className="flex gap-2">
-							<div className="relative flex-1">
+						<div className="flex flex-wrap gap-2">
+							<div className="relative flex-1 min-w-[12rem]">
 								<input
 									id="ai-api-key"
 									type={showApiKey ? "text" : "password"}
@@ -270,7 +302,7 @@ const AiSettings = () => {
 								type="button"
 								onClick={handleSaveApiKey}
 								disabled={!apiKeyInput.trim() || updateMutation.isPending}
-								className="px-4 py-2 bg-primary-600 text-white rounded-md hover:bg-primary-700 disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
+								className="btn-primary gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
 							>
 								{updateMutation.isPending ? (
 									<Loader2 className="h-4 w-4 animate-spin" />
@@ -279,6 +311,17 @@ const AiSettings = () => {
 								)}
 								Save
 							</button>
+							{hasStoredKey && (
+								<button
+									type="button"
+									onClick={handleRemoveApiKey}
+									disabled={updateMutation.isPending}
+									className="btn-outline gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+								>
+									<Trash2 className="h-4 w-4" />
+									Remove key
+								</button>
+							)}
 						</div>
 						{settings?.ai_api_key_set && !settings?.ai_api_key_invalid && (
 							<p className="mt-1 text-xs text-green-600 dark:text-green-400">

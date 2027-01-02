@@ -1,0 +1,7 @@
+{
+	"error": "link_disabled",
+	"error_description": "The account link is switched off.",
+	"reason": null,
+	"fields": null,
+	"retry_after": null
+}

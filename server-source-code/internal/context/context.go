@@ -2,7 +2,6 @@ package context
 
 import (
 	stdctx "context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -20,6 +19,7 @@ type contextKey string
 const dbContextKey contextKey = "request_db"
 const redisContextKey contextKey = "request_rdb"
 const entryContextKey contextKey = "host_entry"
+const requestHostContextKey contextKey = "request_host"
 
 // WithDB injects the request's database into the context.
 func WithDB(ctx stdctx.Context, db *database.DB) stdctx.Context {
@@ -100,6 +100,57 @@ func EntryFromContext(ctx stdctx.Context) *Entry {
 	return e
 }
 
+// RequestHost is the hostname the browser used. Never an identity: use TenantHostKey.
+func RequestHost(ctx stdctx.Context) string {
+	h, _ := ctx.Value(requestHostContextKey).(string)
+	return h
+}
+
+func ForwardedHostHeader(r *http.Request) string {
+	return strings.Join(r.Header.Values("X-Forwarded-Host"), ",")
+}
+
+// Rightmost entry of every header line: an appending proxy puts its own value after whatever the client sent.
+func ForwardedHost(r *http.Request) string {
+	parts := strings.Split(ForwardedHostHeader(r), ",")
+	for i := len(parts) - 1; i >= 0; i-- {
+		if p := strings.TrimSpace(parts[i]); p != "" {
+			return p
+		}
+	}
+	return ""
+}
+
+func JobHost(r *http.Request) string {
+	if e := EntryFromContext(r.Context()); e != nil && e.Host != "" {
+		return e.Host
+	}
+	if mainWorkspaces(r.Context()) != nil {
+		return ""
+	}
+	return ProxyName(r)
+}
+
+// ProxyName is what the proxy says the request was sent to, for display. Never an identity.
+func ProxyName(r *http.Request) string {
+	return strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
+}
+
+func (e *Entry) HasHostname(name string) bool {
+	if e == nil || strings.TrimSpace(name) == "" {
+		return false
+	}
+	if SameContextHost(e.Host, name) {
+		return true
+	}
+	for _, a := range e.Aliases {
+		if SameContextHost(a, name) {
+			return true
+		}
+	}
+	return false
+}
+
 // TenantHostKey returns the canonical per-context identifier (the domain/host) for jobs and Redis.
 // Empty when not in multi-host context.
 func TenantHostKey(ctx stdctx.Context) string {
@@ -110,11 +161,44 @@ func TenantHostKey(ctx stdctx.Context) string {
 	return e.Host
 }
 
+// Identity is the Entry.Identity of ctx's context, empty when ctx has none.
+func Identity(ctx stdctx.Context) string { return EntryFromContext(ctx).Identity() }
+
+// ContextID is the registry ID of ctx's context, empty when ctx has none.
+func ContextID(ctx stdctx.Context) string {
+	if e := EntryFromContext(ctx); e != nil {
+		return e.ID
+	}
+	return ""
+}
+
+// Unlike the core module list, an unset, empty or "*" value grants nothing here.
+func EntryGrants(e *Entry, key string) bool {
+	if e == nil || e.Modules == nil || key == "" || key == "*" {
+		return false
+	}
+	for _, m := range strings.Split(*e.Modules, ",") {
+		if strings.TrimSpace(m) == key {
+			return true
+		}
+	}
+	return false
+}
+
+// SameContextHost reports whether two context host values name one context, matched as the registry
+// matches hosts: trimmed and case-insensitive.
+func SameContextHost(a, b string) bool {
+	return strings.EqualFold(strings.TrimSpace(a), strings.TrimSpace(b))
+}
+
 // Set once at startup when a registry is configured.
 var multiContext atomic.Bool
 
 // EnableMultiContextChecks turns on the unprefixed-key warning in TenantKey.
 func EnableMultiContextChecks() { multiContext.Store(true) }
+
+// MultiContextEnabled reports whether this process serves more than one context.
+func MultiContextEnabled() bool { return multiContext.Load() }
 
 // TenantKey prefixes a Redis key with the context domain for multi-host isolation.
 // In single-context mode (no entry in context), returns the key unchanged.
@@ -127,7 +211,7 @@ func TenantKey(ctx stdctx.Context, key string) string {
 	if e := EntryFromContext(ctx); e != nil && e.Host != "" {
 		return "t:" + e.Host + ":" + key
 	}
-	if multiContext.Load() {
+	if multiContext.Load() && mainWorkspaces(ctx) == nil {
 		caller := "unknown"
 		if _, file, line, ok := runtime.Caller(1); ok {
 			caller = fmt.Sprintf("%s:%d", filepath.Base(file), line)
@@ -144,48 +228,4 @@ func keyPrefixForLog(key string) string {
 		return key[:i]
 	}
 	return key
-}
-
-// HasModule checks whether the context entry includes the given module.
-// Returns true if: no entry in context (single-context mode), or entry.Modules is nil (all allowed),
-// or entry.Modules is "*" (wildcard = all modules), or the module is present in the comma-separated
-// Modules list.
-func HasModule(ctx stdctx.Context, module string) bool {
-	entry := EntryFromContext(ctx)
-	if entry == nil {
-		return true // single-context mode - no restrictions
-	}
-	if entry.Modules == nil {
-		return true // nil = all modules allowed
-	}
-	modules := strings.TrimSpace(*entry.Modules)
-	if modules == "" || modules == "*" {
-		return true // wildcard or empty string = all modules allowed
-	}
-	for _, m := range strings.Split(modules, ",") {
-		if strings.TrimSpace(m) == module {
-			return true
-		}
-	}
-	return false
-}
-
-// RequireModule returns middleware that checks if the context's package includes
-// the given module. Returns 403 if the module is not enabled.
-// In single-context mode (no entry in context), the request is always allowed.
-func RequireModule(module string) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if !HasModule(r.Context(), module) {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusForbidden)
-				_ = json.NewEncoder(w).Encode(map[string]string{
-					"error": "module not available in your plan",
-					"code":  "module_not_available",
-				})
-				return
-			}
-			next.ServeHTTP(w, r)
-		})
-	}
 }

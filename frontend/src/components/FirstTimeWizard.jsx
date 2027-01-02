@@ -5,15 +5,19 @@ import {
 	Smartphone,
 	UserPlus,
 } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../contexts/AuthContext";
 import { authAPI, settingsAPI } from "../utils/api";
+import { emailError } from "../utils/email";
+import { usernameAtError } from "../utils/username";
 import { WizardCommunityLinks } from "./CommunityLinks";
 import FormInput, { FORM_INPUT_CLASS } from "./FormInput";
+import AmbientBackground from "./glass/AmbientBackground";
+import Toggle from "./ui/Toggle";
 import WizardTfaSetup from "./WizardTfaSetup";
+import ActivateStep from "./wizard/ActivateStep";
 
-const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const USERNAME_MIN_LENGTH = 2;
 const DEFAULT_PASSWORD_POLICY = {
 	min_length: 8,
@@ -51,12 +55,14 @@ const ALL_STEP_LABELS = [
 	"Confirm URL",
 	"Stay Updated",
 	"Contact & Follow",
+	"Activate",
 ];
 
 const getStepLabels = (showNewsletter, adminMode) => {
 	let labels = ALL_STEP_LABELS;
 	if (!showNewsletter) labels = labels.filter((l) => l !== "Stay Updated");
-	if (adminMode) labels = labels.filter((l) => l !== "Confirm URL");
+	if (adminMode)
+		labels = labels.filter((l) => l !== "Confirm URL" && l !== "Activate");
 	return labels;
 };
 
@@ -218,15 +224,13 @@ const FirstTimeWizard = () => {
 					if (!u) next.username = "Username is required";
 					else if (u.length < USERNAME_MIN_LENGTH)
 						next.username = `Username must be at least ${USERNAME_MIN_LENGTH} characters`;
-					else next.username = "";
+					else next.username = usernameAtError(u);
 					break;
 				}
 				case "email": {
 					const e = d.email.trim();
 					if (!e) next.email = "Email address is required";
-					else if (!EMAIL_REGEX.test(e))
-						next.email = "Enter a valid email (e.g. you@example.com)";
-					else next.email = "";
+					else next.email = emailError(e);
 					break;
 				}
 				case "password": {
@@ -273,10 +277,13 @@ const FirstTimeWizard = () => {
 		if (!u) next.username = "Username is required";
 		else if (u.length < USERNAME_MIN_LENGTH)
 			next.username = `Username must be at least ${USERNAME_MIN_LENGTH} characters`;
+		else {
+			const atError = usernameAtError(u);
+			if (atError) next.username = atError;
+		}
 		const em = d.email.trim();
 		if (!em) next.email = "Email address is required";
-		else if (!EMAIL_REGEX.test(em))
-			next.email = "Enter a valid email (e.g. you@example.com)";
+		else if (emailError(em)) next.email = emailError(em);
 		const pc = get_password_checks(d.password, passwordPolicy);
 		if (!d.password) next.password = "Password is required";
 		else if (!pc.length)
@@ -432,7 +439,9 @@ const FirstTimeWizard = () => {
 						setupData.error || setupData.message || "Failed to create admin",
 					);
 				}
-				setAuthState(setupData.token, setupData.user);
+				setAuthState(setupData.token, setupData.user, {
+					keepWizardVisible: !adminMode,
+				});
 			} else {
 				setupData = { token: "existing", user: {} }; // Auth already set
 			}
@@ -464,7 +473,7 @@ const FirstTimeWizard = () => {
 					// managed control plane; do not block first-time setup on it.
 				} else if (skipOnError && setupData?.token && setupData?.user) {
 					// Admin created; skip URL save and continue
-					gotoDashboard(setupData);
+					finishSetup(setupData);
 					return;
 				} else {
 					throw err;
@@ -483,7 +492,7 @@ const FirstTimeWizard = () => {
 				}
 			}
 
-			gotoDashboard(setupData);
+			finishSetup(setupData);
 		} catch (err) {
 			setSetupError(err.message || "Something went wrong");
 		} finally {
@@ -502,6 +511,23 @@ const FirstTimeWizard = () => {
 		navigate("/", { replace: true });
 	};
 
+	const finishSetup = (data) => {
+		if (adminMode) {
+			gotoDashboard(data);
+			return;
+		}
+		setStep(6);
+	};
+
+	const finishWizard = useCallback(
+		({ leaving = false } = {}) => {
+			completeFirstTimeWizard();
+			localStorage.setItem("patchmon_first_time_complete", "1");
+			if (!leaving) navigate("/", { replace: true });
+		},
+		[completeFirstTimeWizard, navigate],
+	);
+
 	const handleAccessDashboard = () => {
 		if (step === 5) {
 			runSetup(false);
@@ -515,8 +541,9 @@ const FirstTimeWizard = () => {
 	// Setting Up Screen
 	if (settingUp) {
 		return (
-			<div className="min-h-screen bg-gradient-to-br from-primary-50 to-secondary-50 dark:from-secondary-900 dark:to-secondary-800 flex items-center justify-center p-4">
-				<div className="max-w-2xl w-full text-center">
+			<div className="min-h-screen relative bg-gradient-to-br from-primary-50 to-secondary-50 dark:from-secondary-900 dark:to-secondary-800 flex items-center justify-center p-4">
+				<AmbientBackground />
+				<div className="relative z-10 max-w-2xl w-full text-center">
 					<div className="card p-8">
 						<div className="flex justify-center mb-6">
 							<div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary-600" />
@@ -563,8 +590,9 @@ const FirstTimeWizard = () => {
 
 	// Wizard layout
 	return (
-		<div className="min-h-screen bg-gradient-to-br from-primary-50 to-secondary-50 dark:from-secondary-900 dark:to-secondary-800 flex items-center justify-center p-4">
-			<div className="max-w-2xl w-full">
+		<div className="min-h-screen relative bg-gradient-to-br from-primary-50 to-secondary-50 dark:from-secondary-900 dark:to-secondary-800 flex items-center justify-center p-4">
+			<AmbientBackground />
+			<div className="relative z-10 max-w-2xl w-full">
 				<div className="card p-8">
 					{/* Step indicator */}
 					<div className="mb-8">
@@ -952,28 +980,13 @@ const FirstTimeWizard = () => {
 										later in Settings.
 									</p>
 								</div>
-								<button
-									type="button"
+								<Toggle
 									id={ignoreSslId}
-									onClick={() =>
-										updateWizardData({
-											ignoreSslSelfSigned: !wizardData.ignoreSslSelfSigned,
-										})
+									checked={wizardData.ignoreSslSelfSigned}
+									onChange={(next) =>
+										updateWizardData({ ignoreSslSelfSigned: next })
 									}
-									className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-md border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 ${
-										wizardData.ignoreSslSelfSigned
-											? "bg-primary-600 dark:bg-primary-500"
-											: "bg-secondary-200 dark:bg-secondary-600"
-									}`}
-								>
-									<span
-										className={`pointer-events-none inline-block h-5 w-5 transform rounded-md bg-white shadow ring-0 transition duration-200 ease-in-out ${
-											wizardData.ignoreSslSelfSigned
-												? "translate-x-5"
-												: "translate-x-0"
-										}`}
-									/>
-								</button>
+								/>
 							</div>
 						</>
 					)}
@@ -1013,30 +1026,13 @@ const FirstTimeWizard = () => {
 										</div>
 									)}
 								</div>
-								<button
-									type="button"
-									role="switch"
-									aria-checked={wizardData.newsletterSubscribed}
-									aria-labelledby={stayUpdatedId}
-									onClick={() =>
-										updateWizardData({
-											newsletterSubscribed: !wizardData.newsletterSubscribed,
-										})
+								<Toggle
+									checked={wizardData.newsletterSubscribed}
+									onChange={(next) =>
+										updateWizardData({ newsletterSubscribed: next })
 									}
-									className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-md border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 ${
-										wizardData.newsletterSubscribed
-											? "bg-primary-600 dark:bg-primary-500"
-											: "bg-secondary-200 dark:bg-secondary-600"
-									}`}
-								>
-									<span
-										className={`pointer-events-none inline-block h-5 w-5 transform rounded-md bg-white shadow ring-0 transition duration-200 ease-in-out ${
-											wizardData.newsletterSubscribed
-												? "translate-x-5"
-												: "translate-x-0"
-										}`}
-									/>
-								</button>
+									ariaLabelledby={stayUpdatedId}
+								/>
 							</div>
 							{/* Honeypot - hidden */}
 							<input
@@ -1066,44 +1062,49 @@ const FirstTimeWizard = () => {
 						</>
 					)}
 
-					{/* Navigation */}
-					{!(
-						step === 2 &&
-						mfaChoice === "setup_now" &&
-						userCreatedEarly &&
-						!tfaSetupComplete
-					) && (
-						<div className="mt-8 flex gap-3">
-							{step > 1 && (
-								<button
-									type="button"
-									onClick={handleBack}
-									className="btn-secondary flex-1"
-								>
-									Back
-								</button>
-							)}
-							{step < 5 ? (
-								<button
-									type="button"
-									onClick={handleNext}
-									disabled={step === 2 && !loginSettingsReady}
-									className="btn-primary flex-1 flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
-								>
-									Next
-								</button>
-							) : (
-								<button
-									type="button"
-									onClick={handleAccessDashboard}
-									className="btn-primary flex-1 flex items-center justify-center gap-2"
-								>
-									<UserPlus className="h-4 w-4" />
-									Access Dashboard
-								</button>
-							)}
-						</div>
+					{step === 6 && (
+						<ActivateStep adminMode={adminMode} onFinish={finishWizard} />
 					)}
+
+					{/* Navigation */}
+					{step !== 6 &&
+						!(
+							step === 2 &&
+							mfaChoice === "setup_now" &&
+							userCreatedEarly &&
+							!tfaSetupComplete
+						) && (
+							<div className="mt-8 flex gap-3">
+								{step > 1 && (
+									<button
+										type="button"
+										onClick={handleBack}
+										className="btn-secondary flex-1"
+									>
+										Back
+									</button>
+								)}
+								{step < 5 ? (
+									<button
+										type="button"
+										onClick={handleNext}
+										disabled={step === 2 && !loginSettingsReady}
+										className="btn-primary flex-1 flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+									>
+										Next
+									</button>
+								) : (
+									<button
+										type="button"
+										onClick={handleAccessDashboard}
+										className="btn-primary flex-1 flex items-center justify-center gap-2"
+									>
+										<UserPlus className="h-4 w-4" />
+										{adminMode ? "Access Dashboard" : "Continue"}
+									</button>
+								)}
+							</div>
+						)}
 				</div>
 			</div>
 		</div>

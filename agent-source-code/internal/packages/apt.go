@@ -1,7 +1,7 @@
 package packages
 
 import (
-	"bufio"
+	"context"
 	"os"
 	"os/exec"
 	"regexp"
@@ -10,6 +10,9 @@ import (
 	"sync"
 	"time"
 
+	"patchmon-agent/internal/logutil"
+	"patchmon-agent/internal/privileged"
+	"patchmon-agent/internal/proxmox"
 	"patchmon-agent/pkg/models"
 
 	"github.com/sirupsen/logrus"
@@ -53,10 +56,18 @@ func (m *APTManager) GetPackages() ([]models.Package, error) {
 		(m.cacheRefresh.Mode == "if_stale" && m.isCacheStale(m.cacheRefresh.MaxAge))
 	if shouldRefresh {
 		m.logger.WithField("mode", m.cacheRefresh.Mode).Debug("Refreshing package cache")
-		updateCmd, cancel := boundedCommand(networkCollectorTimeout, packageManager, "update", "-qq")
-		defer cancel()
-		if err := updateCmd.Run(); err != nil {
-			m.logger.WithError(err).WithField("manager", packageManager).Warn("Failed to update package lists")
+		if m.cacheRefresh.Refresher != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), networkCollectorTimeout)
+			if err := m.cacheRefresh.Refresher(ctx, "apt"); err != nil {
+				m.logger.WithError(err).WithField("manager", packageManager).Warn("Failed to update package lists")
+			}
+			cancel()
+		} else {
+			updateCmd, cancel := boundedCommand(networkCollectorTimeout, packageManager, aptUpdateArgs...)
+			defer cancel()
+			if err := updateCmd.Run(); err != nil {
+				m.logger.WithError(err).WithField("manager", packageManager).Warn("Failed to update package lists")
+			}
 		}
 	} else {
 		m.logger.WithField("mode", m.cacheRefresh.Mode).Debug("Skipping package cache refresh")
@@ -78,7 +89,7 @@ func (m *APTManager) GetPackages() ([]models.Package, error) {
 	go func() {
 		defer wg.Done()
 		m.logger.Debug("Getting installed packages...")
-		installedCmd, cancel := boundedCommand(collectorTimeout, "dpkg-query", "-W", "-f", "${Package} ${Version} ${Description}\n")
+		installedCmd, cancel := boundedCommand(collectorTimeout, "dpkg-query", "-W", "-f", "${db:Status-Abbrev} ${Package} ${Version} ${Description}\n")
 		defer cancel()
 		installedCmd.Env = append(os.Environ(), "LANG=C")
 		out, err := installedCmd.Output()
@@ -93,7 +104,12 @@ func (m *APTManager) GetPackages() ([]models.Package, error) {
 	go func() {
 		defer wg.Done()
 		m.logger.Debug("Getting upgradable packages...")
-		upgradeCmd, cancel := boundedCommand(collectorTimeout, packageManager, "-s", "-o", "Debug::NoLocking=1", "upgrade")
+		verb, err := aptInventoryVerb()
+		if err != nil {
+			upgradableErr = err
+			return
+		}
+		upgradeCmd, cancel := boundedCommand(collectorTimeout, packageManager, "-s", "-o", "Debug::NoLocking=1", verb)
 		defer cancel()
 		upgradeCmd.Env = append(os.Environ(), "LANG=C")
 		out, err := upgradeCmd.Output()
@@ -125,6 +141,18 @@ func (m *APTManager) GetPackages() ([]models.Package, error) {
 	return packages, nil
 }
 
+// aptInventoryVerb is the simulation that matches what Patch all runs on this host.
+func aptInventoryVerb() (string, error) {
+	_, ok, err := proxmox.Detect()
+	if err != nil {
+		return "", err
+	}
+	if ok && !IsUCS() {
+		return "dist-upgrade", nil
+	}
+	return "upgrade", nil
+}
+
 // enrichWithRepoAttribution populates SourceRepository for each package by running
 // apt-cache policy in batches and parsing the output.
 //
@@ -144,6 +172,7 @@ func (m *APTManager) enrichWithRepoAttribution(packages []models.Package) {
 	for i := range packages {
 		names[i] = packages[i].Name
 	}
+	names = privileged.ValidPackageNames("apt", names)
 
 	// Build lookup: name -> index in packages slice (multiple entries possible for same name)
 	pkgIdx := make(map[string][]int, len(packages))
@@ -198,7 +227,7 @@ func (m *APTManager) enrichWithRepoAttribution(packages []models.Package) {
 						}
 					}()
 					batch := names[br.start:br.end]
-					args := append([]string{"policy"}, batch...)
+					args := append([]string{"policy", "--"}, batch...)
 					cmd, cancel := boundedCommand(collectorTimeout, "apt-cache", args...)
 					defer cancel()
 					cmd.Env = env
@@ -394,12 +423,10 @@ var aptInstRe = regexp.MustCompile(`^Inst\s+(\S+)\s+(?:\[([^\]]*)\]\s+)?\(([^\s)
 // parseAPTUpgrade parses apt/apt-get upgrade simulation output
 func (m *APTManager) parseAPTUpgrade(output string) []models.Package {
 	var packages []models.Package
+	refused := map[string]bool{}
 
-	scanner := bufio.NewScanner(strings.NewReader(output))
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-
-		// Look for lines starting with "Inst"
+	for line := range textLines(output) {
+		// Untrimmed: Release fields can span lines, and apt prints their continuation lines indented.
 		if !strings.HasPrefix(line, "Inst ") {
 			continue
 		}
@@ -411,6 +438,13 @@ func (m *APTManager) parseAPTUpgrade(output string) []models.Package {
 		}
 		packageName, currentVersion, availableVersion := match[1], match[2], match[3]
 		origins := match[4]
+		if !privileged.ValidPackageName("apt", packageName) {
+			if !refused[packageName] {
+				refused[packageName] = true
+				m.logger.WithField("package", logutil.Sanitize(packageName)).Warn("Update not reported: apt listed an invalid package name")
+			}
+			continue
+		}
 
 		// No current version means apt is installing this package rather than
 		// upgrading it, so there is nothing on the host to be out of date.
@@ -432,33 +466,42 @@ func (m *APTManager) parseAPTUpgrade(output string) []models.Package {
 	return packages
 }
 
+// dpkgFilesPresent reports whether a dpkg status abbreviation ("ii", "rc", "iU") describes a package
+// whose files are on disk, so removed packages that only left config files behind are not reported.
+func dpkgFilesPresent(status string) bool {
+	return len(status) >= 2 && status[1] != 'n' && status[1] != 'c'
+}
+
 // parseInstalledPackages parses dpkg-query output and returns a map of package name to version
 func (m *APTManager) parseInstalledPackages(output string) map[string]models.Package {
 	installedPackages := make(map[string]models.Package)
 
-	scanner := bufio.NewScanner(strings.NewReader(output))
 	var currentPkg *models.Package
 
-	for scanner.Scan() {
-		line := scanner.Text() // Preserve whitespace for description continuation detection
+	for line := range textLines(output) {
 		trimmedLine := strings.TrimSpace(line)
 		if trimmedLine == "" {
 			continue
 		}
 
 		// Check if this line is a continuation of the description (starts with space)
-		if strings.HasPrefix(line, " ") && currentPkg != nil {
-			// It's a description continuation
-			// For now, we can append it or just skip if we only want the summary.
-			// Let's append it to have full description, joining with newline
-			currentPkg.Description += "\n" + trimmedLine
-			installedPackages[currentPkg.Name] = *currentPkg // Update map
+		if strings.HasPrefix(line, " ") {
+			if currentPkg != nil {
+				currentPkg.Description += "\n" + trimmedLine
+				installedPackages[currentPkg.Name] = *currentPkg
+			}
+			continue
+		}
+
+		status, rest, _ := strings.Cut(trimmedLine, " ")
+		if !dpkgFilesPresent(status) {
+			currentPkg = nil
 			continue
 		}
 
 		// New package line: Package Version Description
 		// We use SplitN with 3 parts. Description is the rest.
-		parts := strings.SplitN(trimmedLine, " ", 3)
+		parts := strings.SplitN(strings.TrimLeft(rest, " "), " ", 3)
 		if len(parts) < 2 {
 			m.logger.WithField("line", line).Debug("Skipping malformed installed package line")
 			currentPkg = nil

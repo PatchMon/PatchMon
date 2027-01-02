@@ -43,7 +43,19 @@ var defaultGridLayout = struct {
 	ChartsColumns: 4,
 }
 
-// Default card layout (matches Node DEFAULT_CARD_LAYOUT exactly).
+const (
+	minLayoutColumns = 2
+	maxStatsColumns  = 6
+	maxChartsColumns = 5
+)
+
+func layoutColumns(requested *int, maxCols, fallback int) int {
+	if requested == nil || *requested < minLayoutColumns || *requested > maxCols {
+		return fallback
+	}
+	return *requested
+}
+
 var defaultCardLayout = []struct {
 	CardID             string
 	RequiredPermission string
@@ -52,51 +64,57 @@ var defaultCardLayout = []struct {
 	ColSpan            int
 }{
 	{CardID: "totalHosts", RequiredPermission: "can_view_hosts", Order: 0, Enabled: true, ColSpan: 1},
-	{CardID: "upToDateHosts", RequiredPermission: "can_view_hosts", Order: 1, Enabled: true, ColSpan: 1},
-	{CardID: "quickStats", RequiredPermission: "can_view_dashboard", Order: 2, Enabled: true, ColSpan: 2},
-	{CardID: "hostsNeedingUpdates", RequiredPermission: "can_view_hosts", Order: 3, Enabled: true, ColSpan: 1},
+	{CardID: "hostsNotReporting", RequiredPermission: "can_view_hosts", Order: 1, Enabled: true, ColSpan: 1},
+	{CardID: "hostsNeedingUpdates", RequiredPermission: "can_view_hosts", Order: 2, Enabled: true, ColSpan: 1},
+	{CardID: "securityUpdates", RequiredPermission: "can_view_packages", Order: 3, Enabled: true, ColSpan: 1},
 	{CardID: "hostsNeedingReboot", RequiredPermission: "can_view_hosts", Order: 4, Enabled: true, ColSpan: 1},
-	{CardID: "totalOutdatedPackages", RequiredPermission: "can_view_packages", Order: 5, Enabled: true, ColSpan: 1},
-	{CardID: "securityUpdates", RequiredPermission: "can_view_packages", Order: 6, Enabled: true, ColSpan: 1},
-	{CardID: "totalUsers", RequiredPermission: "can_view_users", Order: 7, Enabled: true, ColSpan: 1},
-	{CardID: "totalHostGroups", RequiredPermission: "can_view_hosts", Order: 8, Enabled: true, ColSpan: 1},
-	{CardID: "complianceStats", RequiredPermission: "can_view_hosts", Order: 9, Enabled: true, ColSpan: 1},
-	{CardID: "totalRepos", RequiredPermission: "can_view_hosts", Order: 10, Enabled: true, ColSpan: 1},
-	{CardID: "updateStatus", RequiredPermission: "can_view_reports", Order: 11, Enabled: true, ColSpan: 1},
-	{CardID: "osDistributionBar", RequiredPermission: "can_view_reports", Order: 12, Enabled: true, ColSpan: 1},
-	{CardID: "packageTrends", RequiredPermission: "can_view_packages", Order: 13, Enabled: true, ColSpan: 2},
-	{CardID: "complianceHostStatus", RequiredPermission: "can_view_hosts", Order: 14, Enabled: true, ColSpan: 1},
-	{CardID: "complianceActiveBenchmarkScans", RequiredPermission: "can_view_hosts", Order: 15, Enabled: true, ColSpan: 1},
-	{CardID: "recentCollection", RequiredPermission: "can_view_hosts", Order: 16, Enabled: true, ColSpan: 1},
-	{CardID: "recentUsers", RequiredPermission: "can_view_users", Order: 17, Enabled: true, ColSpan: 1},
-	{CardID: "complianceFailuresBySeverity", RequiredPermission: "can_view_hosts", Order: 18, Enabled: true, ColSpan: 1},
-	{CardID: "osDistributionDoughnut", RequiredPermission: "can_view_reports", Order: 19, Enabled: true, ColSpan: 1},
-	{CardID: "complianceOpenSCAPDistribution", RequiredPermission: "can_view_hosts", Order: 20, Enabled: true, ColSpan: 2},
-	{CardID: "packagePriority", RequiredPermission: "can_view_packages", Order: 21, Enabled: true, ColSpan: 1},
-	{CardID: "complianceProfilesInUse", RequiredPermission: "can_view_hosts", Order: 22, Enabled: true, ColSpan: 1},
-	{CardID: "complianceLastScanAge", RequiredPermission: "can_view_hosts", Order: 23, Enabled: true, ColSpan: 1},
-	{CardID: "osDistribution", RequiredPermission: "can_view_reports", Order: 24, Enabled: true, ColSpan: 1},
-	{CardID: "complianceTrendLine", RequiredPermission: "can_view_hosts", Order: 25, Enabled: false, ColSpan: 1},
-	{CardID: "patchingRunStatus", RequiredPermission: "can_view_hosts", Order: 26, Enabled: true, ColSpan: 1},
-	{CardID: "patchingRunOutcomesDoughnut", RequiredPermission: "can_view_hosts", Order: 27, Enabled: true, ColSpan: 1},
-	{CardID: "patchingPendingApproval", RequiredPermission: "can_view_hosts", Order: 28, Enabled: true, ColSpan: 1},
-	{CardID: "patchingRunsByType", RequiredPermission: "can_view_hosts", Order: 29, Enabled: true, ColSpan: 1},
-	{CardID: "patchingActivePolicies", RequiredPermission: "can_view_hosts", Order: 30, Enabled: true, ColSpan: 1},
-	{CardID: "patchingRecentRuns", RequiredPermission: "can_view_hosts", Order: 31, Enabled: true, ColSpan: 1},
-	{CardID: "alertStatusBoxes", RequiredPermission: "can_view_hosts", Order: 32, Enabled: true, ColSpan: 1},
-	{CardID: "alertSeverityDoughnut", RequiredPermission: "can_view_hosts", Order: 33, Enabled: true, ColSpan: 1},
-	{CardID: "alertVolumeTrend", RequiredPermission: "can_view_hosts", Order: 34, Enabled: true, ColSpan: 2},
-	{CardID: "alertsByType", RequiredPermission: "can_view_hosts", Order: 35, Enabled: true, ColSpan: 1},
-	{CardID: "recentAlerts", RequiredPermission: "can_view_hosts", Order: 36, Enabled: true, ColSpan: 1},
-	{CardID: "alertResponderWorkload", RequiredPermission: "can_view_hosts", Order: 37, Enabled: true, ColSpan: 1},
-	{CardID: "deliveryByDestination", RequiredPermission: "can_view_hosts", Order: 38, Enabled: true, ColSpan: 2},
+	{CardID: "complianceStats", RequiredPermission: "can_view_hosts", Order: 5, Enabled: true, ColSpan: 1},
+	{CardID: "favouriteHosts", RequiredPermission: "can_view_hosts", Order: 6, Enabled: true, ColSpan: 1},
+	{CardID: "packageTrends", RequiredPermission: "can_view_packages", Order: 7, Enabled: true, ColSpan: 2},
+	{CardID: "osDistributionBar", RequiredPermission: "can_view_reports", Order: 8, Enabled: true, ColSpan: 1},
+	{CardID: "serverStatus", RequiredPermission: "can_view_dashboard", Order: 9, Enabled: true, ColSpan: 1},
+	{CardID: "recentAlerts", RequiredPermission: "can_view_hosts", Order: 10, Enabled: true, ColSpan: 2},
+	{CardID: "patchingRecentRuns", RequiredPermission: "can_view_hosts", Order: 11, Enabled: true, ColSpan: 1},
+	{CardID: "recentUsers", RequiredPermission: "can_view_users", Order: 12, Enabled: true, ColSpan: 1},
+	{CardID: "inventory", RequiredPermission: "can_view_hosts", Order: 13, Enabled: false, ColSpan: 2},
+	{CardID: "upToDateHosts", RequiredPermission: "can_view_hosts", Order: 14, Enabled: false, ColSpan: 1},
+	{CardID: "quickStats", RequiredPermission: "can_view_dashboard", Order: 15, Enabled: false, ColSpan: 2},
+	{CardID: "totalOutdatedPackages", RequiredPermission: "can_view_packages", Order: 16, Enabled: false, ColSpan: 1},
+	{CardID: "totalUsers", RequiredPermission: "can_view_users", Order: 17, Enabled: false, ColSpan: 1},
+	{CardID: "totalHostGroups", RequiredPermission: "can_view_hosts", Order: 18, Enabled: false, ColSpan: 1},
+	{CardID: "totalRepos", RequiredPermission: "can_view_hosts", Order: 19, Enabled: false, ColSpan: 1},
+	{CardID: "updateStatus", RequiredPermission: "can_view_reports", Order: 20, Enabled: false, ColSpan: 1},
+	{CardID: "complianceHostStatus", RequiredPermission: "can_view_hosts", Order: 21, Enabled: false, ColSpan: 1},
+	{CardID: "complianceActiveBenchmarkScans", RequiredPermission: "can_view_hosts", Order: 22, Enabled: false, ColSpan: 1},
+	{CardID: "recentCollection", RequiredPermission: "can_view_hosts", Order: 23, Enabled: false, ColSpan: 1},
+	{CardID: "complianceFailuresBySeverity", RequiredPermission: "can_view_hosts", Order: 24, Enabled: false, ColSpan: 1},
+	{CardID: "osDistributionDoughnut", RequiredPermission: "can_view_reports", Order: 25, Enabled: false, ColSpan: 1},
+	{CardID: "complianceOpenSCAPDistribution", RequiredPermission: "can_view_hosts", Order: 26, Enabled: false, ColSpan: 2},
+	{CardID: "packagePriority", RequiredPermission: "can_view_packages", Order: 27, Enabled: false, ColSpan: 1},
+	{CardID: "complianceProfilesInUse", RequiredPermission: "can_view_hosts", Order: 28, Enabled: false, ColSpan: 1},
+	{CardID: "complianceLastScanAge", RequiredPermission: "can_view_hosts", Order: 29, Enabled: false, ColSpan: 1},
+	{CardID: "osDistribution", RequiredPermission: "can_view_reports", Order: 30, Enabled: false, ColSpan: 1},
+	{CardID: "patchingRunStatus", RequiredPermission: "can_view_hosts", Order: 31, Enabled: false, ColSpan: 1},
+	{CardID: "patchingRunOutcomesDoughnut", RequiredPermission: "can_view_hosts", Order: 32, Enabled: false, ColSpan: 1},
+	{CardID: "patchingPendingApproval", RequiredPermission: "can_view_hosts", Order: 33, Enabled: false, ColSpan: 1},
+	{CardID: "patchingRunsByType", RequiredPermission: "can_view_hosts", Order: 34, Enabled: false, ColSpan: 1},
+	{CardID: "patchingActivePolicies", RequiredPermission: "can_view_hosts", Order: 35, Enabled: false, ColSpan: 1},
+	{CardID: "alertStatusBoxes", RequiredPermission: "can_view_hosts", Order: 36, Enabled: false, ColSpan: 1},
+	{CardID: "alertSeverityDoughnut", RequiredPermission: "can_view_hosts", Order: 37, Enabled: false, ColSpan: 1},
+	{CardID: "alertVolumeTrend", RequiredPermission: "can_view_hosts", Order: 38, Enabled: false, ColSpan: 2},
+	{CardID: "alertsByType", RequiredPermission: "can_view_hosts", Order: 39, Enabled: false, ColSpan: 1},
+	{CardID: "alertResponderWorkload", RequiredPermission: "can_view_hosts", Order: 40, Enabled: false, ColSpan: 1},
+	{CardID: "deliveryByDestination", RequiredPermission: "can_view_hosts", Order: 41, Enabled: false, ColSpan: 2},
 }
 
-// Card metadata (matches Node CARD_METADATA).
 var cardMetadata = map[string]struct {
 	Title string
 	Icon  string
 }{
+	"favouriteHosts":                 {Title: "Favourite Hosts", Icon: "Star"},
+	"hostsNotReporting":              {Title: "Not Reporting", Icon: "WifiOff"},
+	"inventory":                      {Title: "Inventory", Icon: "Server"},
+	"serverStatus":                   {Title: "PatchMon", Icon: "Activity"},
 	"totalHosts":                     {Title: "Total Hosts", Icon: "Server"},
 	"hostsNeedingUpdates":            {Title: "Needs Updating", Icon: "AlertTriangle"},
 	"totalOutdatedPackages":          {Title: "Outdated Packages", Icon: "Package"},
@@ -121,7 +139,6 @@ var cardMetadata = map[string]struct {
 	"complianceFailuresBySeverity":   {Title: "Failures by Severity", Icon: "PieChart"},
 	"complianceProfilesInUse":        {Title: "Compliance Profiles in Use", Icon: "PieChart"},
 	"complianceLastScanAge":          {Title: "Last Scan Age", Icon: "BarChart3"},
-	"complianceTrendLine":            {Title: "Compliance Trend", Icon: "TrendingUp"},
 	"complianceActiveBenchmarkScans": {Title: "Active Benchmark Scans", Icon: "Shield"},
 	"patchingRunStatus":              {Title: "Patch Run Status", Icon: "ListChecks"},
 	"patchingRunOutcomesDoughnut":    {Title: "Run Outcomes", Icon: "PieChart"},
@@ -169,7 +186,7 @@ func (h *DashboardPreferencesHandler) Get(w http.ResponseWriter, r *http.Request
 
 // UpdatePreferencesRequest is the body for PUT /dashboard-preferences.
 type UpdatePreferencesRequest struct {
-	Preferences []PreferenceItem `json:"preferences"`
+	Preferences []PreferenceItem `json:"preferences" max:"65536"`
 }
 
 // PreferenceItem is a single preference in the update request.
@@ -275,14 +292,8 @@ func (h *DashboardPreferencesHandler) UpdateLayout(w http.ResponseWriter, r *htt
 		Error(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
-	statsCols := defaultGridLayout.StatsColumns
-	chartsCols := defaultGridLayout.ChartsColumns
-	if req.StatsColumns != nil && *req.StatsColumns >= 2 && *req.StatsColumns <= 6 {
-		statsCols = *req.StatsColumns
-	}
-	if req.ChartsColumns != nil && *req.ChartsColumns >= 2 && *req.ChartsColumns <= 4 {
-		chartsCols = *req.ChartsColumns
-	}
+	statsCols := layoutColumns(req.StatsColumns, maxStatsColumns, defaultGridLayout.StatsColumns)
+	chartsCols := layoutColumns(req.ChartsColumns, maxChartsColumns, defaultGridLayout.ChartsColumns)
 	layout := &models.DashboardLayout{
 		UserID:        userID,
 		StatsColumns:  statsCols,

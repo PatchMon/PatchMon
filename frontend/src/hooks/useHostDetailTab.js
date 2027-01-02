@@ -2,21 +2,27 @@ import { useCallback, useEffect } from "react";
 import { useLocation, useSearchParams } from "react-router-dom";
 
 export const HOST_DETAIL_TABS = [
-	"host",
-	"network",
+	"overview",
 	"system",
 	"activity",
-	"notes",
-	"integrations",
-	"reporting",
+	"policy",
+	"guests",
 	"docker",
 	"patching",
 	"compliance",
+	"vulnerabilities",
 	"terminal",
-	"rdp",
 ];
 
-const LEGACY_TABS = { history: "activity", queue: "activity" };
+const LEGACY_TABS = {
+	host: "overview",
+	notes: "overview",
+	network: "system",
+	reporting: "policy",
+	history: "activity",
+	queue: "activity",
+	integrations: "policy",
+};
 
 const ACTIVITY_FILTER_PARAMS = [
 	"direction",
@@ -26,6 +32,8 @@ const ACTIVITY_FILTER_PARAMS = [
 	"q",
 	"page",
 ];
+
+const GUEST_FILTER_PARAMS = ["guest_filter", "guest_search", "guest_page"];
 
 const normaliseTab = (tab) => {
 	if (!tab) return null;
@@ -39,7 +47,7 @@ export const useHostDetailTab = () => {
 	const rawUrlTab = searchParams.get("tab");
 	const urlTab = normaliseTab(rawUrlTab);
 	const stateTab = normaliseTab(location.state?.tab);
-	const activeTab = urlTab || stateTab || "host";
+	const activeTab = urlTab || stateTab || "overview";
 
 	const handleTabChange = useCallback(
 		(tabName) => {
@@ -51,6 +59,9 @@ export const useHostDetailTab = () => {
 					next.set("tab", tab);
 					if (tab !== "activity") {
 						for (const key of ACTIVITY_FILTER_PARAMS) next.delete(key);
+					}
+					if (tab !== "guests") {
+						for (const key of GUEST_FILTER_PARAMS) next.delete(key);
 					}
 					return next;
 				},

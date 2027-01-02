@@ -44,14 +44,6 @@ func nfc(s string) string {
 	return strings.TrimSpace(norm.NFC.String(s))
 }
 
-// canonicalEncode returns the deterministic JSON encoding of v. Uses
-// json.Marshal which has stable key ordering for struct fields (in source
-// order) — we only ever pass it slices of typed structs, never maps, so the
-// output is fully determined by the input slice.
-func canonicalEncode(v any) ([]byte, error) {
-	return json.Marshal(v)
-}
-
 // hashHex hashes bytes and returns lowercase hex.
 func hashHex(b []byte) string {
 	sum := sha256.Sum256(b)
@@ -80,6 +72,13 @@ type PackageHashRow struct {
 	// omitempty on purpose: unpinned rows must encode exactly as before this field existed.
 	WingetPinned   bool `json:"wingetPinned,omitempty"`
 	WingetStoreApp bool `json:"wingetStoreApp,omitempty"`
+	// macOS metadata, omitempty so non-macOS rows keep their existing hash.
+	Homepage           string `json:"homepage,omitempty"`
+	Deprecated         bool   `json:"deprecated,omitempty"`
+	Disabled           bool   `json:"disabled,omitempty"`
+	DeprecationReason  string `json:"deprecationReason,omitempty"`
+	AutoUpdates        bool   `json:"autoUpdates,omitempty"`
+	InstalledOnRequest *bool  `json:"installedOnRequest,omitempty"`
 }
 
 // CanonicalPackagesHash hashes the agent's package list. Pre-sorts by name and
@@ -100,22 +99,28 @@ func CanonicalPackagesHash(pkgs []store.ReportPackage) (string, error) {
 			cats[j] = nfc(c)
 		}
 		rows = append(rows, PackageHashRow{
-			Name:              nfc(p.Name),
-			Description:       nfc(p.Description),
-			Category:          nfc(p.Category),
-			CurrentVersion:    nfc(p.CurrentVersion),
-			AvailableVersion:  avail,
-			NeedsUpdate:       p.NeedsUpdate,
-			IsSecurityUpdate:  p.IsSecurityUpdate,
-			SourceRepository:  nfc(p.SourceRepository),
-			WUAGuid:           nfc(p.WUAGuid),
-			WUAKb:             nfc(p.WUAKb),
-			WUASeverity:       nfc(p.WUASeverity),
-			WUACategories:     cats,
-			WUASupportURL:     nfc(p.WUASupportURL),
-			WUARevisionNumber: p.WUARevisionNumber,
-			WingetPinned:      p.WingetPinned,
-			WingetStoreApp:    p.WingetStoreApp,
+			Name:               nfc(p.Name),
+			Description:        nfc(p.Description),
+			Category:           nfc(p.Category),
+			CurrentVersion:     nfc(p.CurrentVersion),
+			AvailableVersion:   avail,
+			NeedsUpdate:        p.NeedsUpdate,
+			IsSecurityUpdate:   p.IsSecurityUpdate,
+			SourceRepository:   nfc(p.SourceRepository),
+			WUAGuid:            nfc(p.WUAGuid),
+			WUAKb:              nfc(p.WUAKb),
+			WUASeverity:        nfc(p.WUASeverity),
+			WUACategories:      cats,
+			WUASupportURL:      nfc(p.WUASupportURL),
+			WUARevisionNumber:  p.WUARevisionNumber,
+			WingetPinned:       p.WingetPinned,
+			WingetStoreApp:     p.WingetStoreApp,
+			Homepage:           nfc(p.Homepage),
+			Deprecated:         p.Deprecated,
+			Disabled:           p.Disabled,
+			DeprecationReason:  nfc(p.DeprecationReason),
+			AutoUpdates:        p.AutoUpdates,
+			InstalledOnRequest: p.InstalledOnRequest,
 		})
 	}
 	// Sort by name. Stable so duplicates (same name) preserve agent order
@@ -138,11 +143,7 @@ func CanonicalPackagesHash(pkgs []store.ReportPackage) (string, error) {
 			rows = deduped
 		}
 	}
-	b, err := canonicalEncode(rows)
-	if err != nil {
-		return "", err
-	}
-	return hashHex(b), nil
+	return canonicalHash(rows)
 }
 
 // ----- repositories ----------------------------------------------------------
@@ -202,11 +203,7 @@ func CanonicalReposHash(repos []store.ReportRepository) (string, error) {
 			rows = deduped
 		}
 	}
-	b, err := canonicalEncode(rows)
-	if err != nil {
-		return "", err
-	}
-	return hashHex(b), nil
+	return canonicalHash(rows)
 }
 
 // ----- network interfaces ----------------------------------------------------
@@ -279,11 +276,7 @@ func CanonicalInterfacesHash(ifaces []models.NetworkInterface) (string, error) {
 		})
 	}
 	sort.SliceStable(rows, func(i, j int) bool { return rows[i].Name < rows[j].Name })
-	b, err := canonicalEncode(rows)
-	if err != nil {
-		return "", err
-	}
-	return hashHex(b), nil
+	return canonicalHash(rows)
 }
 
 // ----- hostname --------------------------------------------------------------
@@ -523,11 +516,7 @@ func CanonicalDockerHash(in DockerHashInput) (string, error) {
 		Networks:   networks,
 		Updates:    updates,
 	}
-	b, err := canonicalEncode(env)
-	if err != nil {
-		return "", err
-	}
-	return hashHex(b), nil
+	return canonicalHash(env)
 }
 
 // ----- compliance ------------------------------------------------------------
@@ -677,9 +666,5 @@ func CanonicalComplianceHash(in ComplianceHashInput) (string, error) {
 		return scans[i].ProfileType < scans[j].ProfileType
 	})
 	env := ComplianceHashEnvelope{Scans: scans}
-	b, err := canonicalEncode(env)
-	if err != nil {
-		return "", err
-	}
-	return hashHex(b), nil
+	return canonicalHash(env)
 }

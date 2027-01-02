@@ -1,0 +1,10 @@
+title: "CIS Level 1"
+parent_values: "cis_lvl1"
+profile:
+  - section: "macos"
+    rules:
+      - os_gatekeeper_enable
+      - pwpolicy_minimum_length_enforce
+      - os_login_banner
+      - supplemental_cis_manual
+      - missing_rule

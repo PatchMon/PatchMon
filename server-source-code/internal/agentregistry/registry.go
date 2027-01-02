@@ -7,10 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/logref"
+	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 	redisclient "github.com/redis/go-redis/v9"
 )
@@ -39,6 +43,7 @@ type ConnectionInfo struct {
 	Connected       bool       `json:"connected"`
 	Secure          bool       `json:"secure"`
 	Scope           string     `json:"-"`
+	Capabilities    []string   `json:"-"`
 	LastConnectedAt *time.Time `json:"last_connected_at,omitempty"`
 	DisconnectedAt  *time.Time `json:"disconnected_at,omitempty"`
 }
@@ -47,11 +52,12 @@ type ConnectionInfo struct {
 // Gorilla WebSocket allows concurrent reads and a single writer at a time;
 // concurrent writes corrupt frames. Every write site in the codebase must
 // therefore serialise on this mutex. The registry owns it so a single
-// *websocket.Conn shared across multiple sessions (SSH + RDP + queue workers)
+// *websocket.Conn shared across multiple sessions (SSH + queue workers)
 // is always written to under the same lock.
 type agentConn struct {
 	ws      *websocket.Conn
 	writeMu sync.Mutex
+	scope   string
 }
 
 // Registry tracks agent WebSocket connections for frontend status display and
@@ -80,13 +86,15 @@ func New() *Registry {
 // Register adds or updates an agent as connected. scope is the deployment
 // context the agent belongs to (empty in single-context deployments); pass
 // hostctx.TenantHostKey(ctx) from the request that carried the upgrade.
-func (r *Registry) Register(apiID string, secure bool, scope string) {
+// caps are the capabilities the agent announced on this connection.
+func (r *Registry) Register(apiID string, secure bool, scope string, caps ...string) {
 	now := time.Now().UTC()
 	r.mu.Lock()
 	r.meta[apiID] = ConnectionInfo{
 		Connected:       true,
 		Secure:          secure,
 		Scope:           scope,
+		Capabilities:    caps,
 		LastConnectedAt: &now,
 		DisconnectedAt:  nil,
 	}
@@ -94,8 +102,13 @@ func (r *Registry) Register(apiID string, secure bool, scope string) {
 	r.mu.Unlock()
 	// Publish presence asynchronously (best-effort)
 	if r.rdb != nil {
-		go func() { _ = r.setPresence(apiID, secure, scope) }()
+		go func() { _ = r.setPresence(apiID, secure, scope, caps) }()
 	}
+}
+
+// HasCapability reports whether the agent announced cap on its current connection.
+func (c ConnectionInfo) HasCapability(cap string) bool {
+	return c.Connected && slices.Contains(c.Capabilities, cap)
 }
 
 // SetConnection stores the agent WebSocket alongside a fresh per-agent write
@@ -108,7 +121,6 @@ func (r *Registry) Register(apiID string, secure bool, scope string) {
 func (r *Registry) SetConnection(apiID string, conn *websocket.Conn) {
 	now := time.Now().UTC()
 	r.mu.Lock()
-	r.conns[apiID] = &agentConn{ws: conn}
 	r.podMap[apiID] = r.podID
 	// Mirror Register() so SetConnection alone is enough to flip the entry to
 	// "connected" with a fresh LastConnectedAt and a cleared DisconnectedAt.
@@ -119,6 +131,7 @@ func (r *Registry) SetConnection(apiID string, conn *websocket.Conn) {
 	prev.LastConnectedAt = &now
 	prev.DisconnectedAt = nil
 	r.meta[apiID] = prev
+	r.conns[apiID] = &agentConn{ws: conn, scope: prev.Scope}
 	// Both carried from the Register call that precedes this on the upgrade
 	// path, so the presence record republished below keeps the agent's context
 	// label and its real TLS state. Secure must never be a constant here: the
@@ -126,10 +139,27 @@ func (r *Registry) SetConnection(apiID string, conn *websocket.Conn) {
 	// events, so a hardcoded value wins for roughly half the fleet.
 	scope := prev.Scope
 	secure := prev.Secure
+	caps := prev.Capabilities
 	r.mu.Unlock()
 	if r.rdb != nil {
-		go func() { _ = r.setPresence(apiID, secure, scope) }()
+		go func() { _ = r.setPresence(apiID, secure, scope, caps) }()
 	}
+}
+
+// CloseScope closes this process's connections in scope. The agents reconnect and authenticate again.
+func (r *Registry) CloseScope(scope string) int {
+	r.mu.RLock()
+	var conns []*websocket.Conn
+	for _, c := range r.conns {
+		if c.scope == scope && c.ws != nil {
+			conns = append(conns, c.ws)
+		}
+	}
+	r.mu.RUnlock()
+	for _, c := range conns {
+		_ = c.Close()
+	}
+	return len(conns)
 }
 
 // getEntry returns the agent conn entry, or nil if no WS is live.
@@ -177,6 +207,25 @@ func (r *Registry) SendJSON(apiID string, v any) error {
 	return e.ws.WriteJSON(v)
 }
 
+// ErrSendTimeout is returned when another write to the agent held the connection past the timeout.
+var ErrSendTimeout = errors.New("agent connection busy past the send timeout")
+
+// IsSendTimeout reports whether a timed send ran out of time. The connection is closed by then, and the agent reconnects.
+func IsSendTimeout(err error) bool {
+	var ne net.Error
+	return errors.Is(err, ErrSendTimeout) || (errors.As(err, &ne) && ne.Timeout())
+}
+
+// SendJSONWithTimeout is SendJSON bounded by timeout, both waiting for the connection and writing, for
+// callers that must not wait on a stalled agent.
+func (r *Registry) SendJSONWithTimeout(apiID string, v any, timeout time.Duration) error {
+	e := r.getEntry(apiID)
+	if e == nil {
+		return r.SendJSON(apiID, v)
+	}
+	return e.writeWithin(timeout, func() error { return e.ws.WriteJSON(v) })
+}
+
 // SendMessage writes a raw WebSocket frame (TextMessage, BinaryMessage,
 // PingMessage, PongMessage, CloseMessage) to the named agent under the
 // per-agent write mutex.
@@ -195,10 +244,31 @@ func (r *Registry) SendMessage(apiID string, messageType int, data []byte) error
 	return e.ws.WriteMessage(messageType, data)
 }
 
-// SendMessageWithTimeout writes a raw WebSocket frame with a bounded write
-// deadline. The deadline is cleared after the write so subsequent writers on
-// the same (shared) connection are not poisoned — Gorilla deadlines are
-// sticky unless explicitly reset.
+// writeWithin runs write under the agent's write lock, bounded by timeout both waiting for the lock and writing.
+// The deadline is cleared afterwards: Gorilla deadlines are sticky and the connection is shared. A connection that
+// lets the timeout pass is closed, or every later send would wait for it too.
+func (e *agentConn) writeWithin(timeout time.Duration, write func() error) error {
+	deadline := time.Now().Add(timeout)
+	for !e.writeMu.TryLock() {
+		if !time.Now().Before(deadline) {
+			_ = e.ws.Close()
+			return ErrSendTimeout
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	defer e.writeMu.Unlock()
+	if err := e.ws.SetWriteDeadline(deadline); err != nil {
+		return err
+	}
+	defer func() { _ = e.ws.SetWriteDeadline(time.Time{}) }()
+	err := write()
+	if IsSendTimeout(err) {
+		_ = e.ws.Close()
+	}
+	return err
+}
+
+// SendMessageWithTimeout is SendMessage bounded by timeout.
 func (r *Registry) SendMessageWithTimeout(apiID string, messageType int, data []byte, timeout time.Duration) error {
 	e := r.getEntry(apiID)
 	if e == nil {
@@ -209,12 +279,115 @@ func (r *Registry) SendMessageWithTimeout(apiID string, messageType int, data []
 		}
 		return ErrNotConnected
 	}
+	return e.writeWithin(timeout, func() error { return e.ws.WriteMessage(messageType, data) })
+}
+
+// scopedEntry returns the connection for apiID only while the agent is connected in scope. ok is false on
+// any mismatch; a nil entry with ok means the agent is held by the pod named in pod.
+func (r *Registry) scopedEntry(apiID, scope string) (e *agentConn, pod string, ok bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	info, has := r.meta[apiID]
+	if !has || !info.Connected || info.Scope != scope {
+		return nil, "", false
+	}
+	e = r.conns[apiID]
+	if e != nil && e.scope != scope {
+		return nil, "", false
+	}
+	return e, r.podMap[apiID], true
+}
+
+func (r *Registry) forwardScoped(pod, apiID, scope string, messageType int, data []byte) error {
+	if r.rdb == nil {
+		return ErrNotConnected
+	}
+	if err := r.publishToPod(pod, apiID, messageType, data, &scope, ""); err != nil {
+		return ErrNotConnected
+	}
+	return nil
+}
+
+func (r *Registry) SendJSONScoped(apiID, scope string, v any) error {
+	e, pod, ok := r.scopedEntry(apiID, scope)
+	if !ok {
+		return ErrNotConnected
+	}
+	if e == nil {
+		b, err := json.Marshal(v)
+		if err != nil {
+			return ErrNotConnected
+		}
+		return r.forwardScoped(pod, apiID, scope, websocket.TextMessage, b)
+	}
 	e.writeMu.Lock()
 	defer e.writeMu.Unlock()
-	_ = e.ws.SetWriteDeadline(time.Now().Add(timeout))
-	err := e.ws.WriteMessage(messageType, data)
-	_ = e.ws.SetWriteDeadline(time.Time{})
-	return err
+	return e.ws.WriteJSON(v)
+}
+
+func (r *Registry) SendJSONScopedWithTimeout(apiID, scope string, v any, timeout time.Duration) error {
+	e, _, ok := r.scopedEntry(apiID, scope)
+	if !ok {
+		return ErrNotConnected
+	}
+	if e == nil {
+		return r.SendJSONScoped(apiID, scope, v)
+	}
+	return e.writeWithin(timeout, func() error { return e.ws.WriteJSON(v) })
+}
+
+// ErrNotConfirmed is returned when the server that holds the connection did not say it wrote the message.
+var ErrNotConfirmed = errors.New("the server holding the agent's connection did not confirm the send")
+
+// SendJSONConfirmed writes v to the agent and returns nil only once it is on the agent's socket, also when another
+// server holds the connection.
+func (r *Registry) SendJSONConfirmed(ctx context.Context, apiID, scope string, v any, timeout time.Duration) error {
+	e, pod, ok := r.scopedEntry(apiID, scope)
+	if !ok {
+		return ErrNotConnected
+	}
+	if e != nil {
+		return e.writeWithin(timeout, func() error { return e.ws.WriteJSON(v) })
+	}
+	if r.rdb == nil {
+		return ErrNotConnected
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	ack := "agent:ack:" + uuid.NewString()
+	if err := r.publishToPod(pod, apiID, websocket.TextMessage, b, &scope, ack); err != nil {
+		return ErrNotConnected
+	}
+	if err := r.rdb.BLPop(ctx, max(timeout, time.Second), ack).Err(); err != nil {
+		return ErrNotConfirmed
+	}
+	return nil
+}
+
+func (r *Registry) SendMessageScoped(apiID, scope string, messageType int, data []byte) error {
+	e, pod, ok := r.scopedEntry(apiID, scope)
+	if !ok {
+		return ErrNotConnected
+	}
+	if e == nil {
+		return r.forwardScoped(pod, apiID, scope, messageType, data)
+	}
+	e.writeMu.Lock()
+	defer e.writeMu.Unlock()
+	return e.ws.WriteMessage(messageType, data)
+}
+
+func (r *Registry) SendMessageScopedWithTimeout(apiID, scope string, messageType int, data []byte, timeout time.Duration) error {
+	e, pod, ok := r.scopedEntry(apiID, scope)
+	if !ok {
+		return ErrNotConnected
+	}
+	if e == nil {
+		return r.forwardScoped(pod, apiID, scope, messageType, data)
+	}
+	return e.writeWithin(timeout, func() error { return e.ws.WriteMessage(messageType, data) })
 }
 
 // WithLock runs fn with the per-agent write mutex held. fn receives the raw
@@ -408,7 +581,7 @@ func (r *Registry) snapshotPresence() error {
 			apiID := strings.TrimPrefix(k, "agent:meta:")
 			vals, err := r.rdb.HGetAll(r.distCtx, k).Result()
 			if err != nil {
-				slog.Error("agentregistry: snapshot HGetAll error", "key", k, "error", err)
+				slog.Error("agentregistry: snapshot HGetAll error", logref.AgentKey, logref.Agent(apiID), "error", err)
 				continue
 			}
 			pod := vals["pod"]
@@ -429,6 +602,7 @@ func (r *Registry) snapshotPresence() error {
 				Connected:       !ours,
 				Secure:          secure,
 				Scope:           vals["scope"],
+				Capabilities:    splitCaps(vals["caps"]),
 				LastConnectedAt: lastConnected,
 			}
 			if ours {
@@ -462,6 +636,7 @@ func (r *Registry) handlePubSubMessage(channel string, payload []byte) {
 			Pod    string `json:"pod"`
 			Secure bool   `json:"secure"`
 			Scope  string `json:"scope"`
+			Caps   string `json:"caps"`
 			TS     string `json:"ts"`
 		}
 		if err := json.Unmarshal(payload, &ev); err != nil {
@@ -495,6 +670,7 @@ func (r *Registry) handlePubSubMessage(channel string, payload []byte) {
 				Connected:       true,
 				Secure:          ev.Secure,
 				Scope:           ev.Scope,
+				Capabilities:    splitCaps(ev.Caps),
 				LastConnectedAt: &now,
 				DisconnectedAt:  nil,
 			}
@@ -522,9 +698,12 @@ func (r *Registry) handlePubSubMessage(channel string, payload []byte) {
 	}
 	// per-pod channel: forward message to local WS
 	var fwd struct {
-		APIID       string `json:"api_id"`
-		MessageType int    `json:"message_type"`
-		DataB64     string `json:"data"`
+		APIID       string  `json:"api_id"`
+		MessageType int     `json:"message_type"`
+		DataB64     string  `json:"data"`
+		Scope       *string `json:"scope"`
+		// Ack is the list the sender waits on for a written message.
+		Ack string `json:"ack"`
 	}
 	if err := json.Unmarshal(payload, &fwd); err != nil {
 		slog.Error("agentregistry: invalid forward payload", "error", err)
@@ -535,13 +714,35 @@ func (r *Registry) handlePubSubMessage(channel string, payload []byte) {
 		slog.Error("agentregistry: invalid forward data b64", "error", err)
 		return
 	}
+	if fwd.Scope != nil {
+		e, _, ok := r.scopedEntry(fwd.APIID, *fwd.Scope)
+		if !ok || e == nil {
+			slog.Error("agentregistry: forward to local send failed", "error", ErrNotConnected)
+			return
+		}
+		e.writeMu.Lock()
+		defer e.writeMu.Unlock()
+		if err := e.ws.WriteMessage(fwd.MessageType, data); err != nil {
+			slog.Error("agentregistry: forward to local send failed", "error", err)
+			return
+		}
+		if strings.HasPrefix(fwd.Ack, "agent:ack:") {
+			pipe := r.rdb.Pipeline()
+			pipe.LPush(r.distCtx, fwd.Ack, "1")
+			pipe.Expire(r.distCtx, fwd.Ack, time.Minute)
+			if _, err := pipe.Exec(r.distCtx); err != nil {
+				slog.Warn("agentregistry: forwarded message not confirmed", "error", err)
+			}
+		}
+		return
+	}
 	// attempt local send
 	if err := r.SendMessage(fwd.APIID, fwd.MessageType, data); err != nil {
 		slog.Error("agentregistry: forward to local send failed", "error", err)
 	}
 }
 
-func (r *Registry) publishEvent(apiID, typ string, secure bool, scope string) error {
+func (r *Registry) publishEvent(apiID, typ string, secure bool, scope string, caps []string) error {
 	if r.rdb == nil {
 		return fmt.Errorf("redis not configured")
 	}
@@ -551,24 +752,25 @@ func (r *Registry) publishEvent(apiID, typ string, secure bool, scope string) er
 		"pod":    r.podID,
 		"secure": secure,
 		"scope":  scope,
+		"caps":   strings.Join(caps, ","),
 		"ts":     time.Now().UTC().Format(time.RFC3339),
 	}
 	b, _ := json.Marshal(ev)
 	return r.rdb.Publish(r.distCtx, "agent:events", b).Err()
 }
 
-func (r *Registry) setPresence(apiID string, secure bool, scope string) error {
+func (r *Registry) setPresence(apiID string, secure bool, scope string, caps []string) error {
 	if r.rdb == nil {
 		return fmt.Errorf("redis not configured")
 	}
 	key := fmt.Sprintf("agent:meta:%s", apiID)
-	vals := map[string]interface{}{`pod`: r.podID, `secure`: secure, `scope`: scope, `last_seen`: time.Now().UTC().Format(time.RFC3339)}
+	vals := map[string]interface{}{`pod`: r.podID, `secure`: secure, `scope`: scope, `caps`: strings.Join(caps, ","), `last_seen`: time.Now().UTC().Format(time.RFC3339)}
 	if err := r.rdb.HSet(r.distCtx, key, vals).Err(); err != nil {
 		return err
 	}
 	// keep a TTL so crashed pods eventually expire
 	_ = r.rdb.Expire(r.distCtx, key, 5*time.Minute).Err()
-	_ = r.publishEvent(apiID, "connect", secure, scope)
+	_ = r.publishEvent(apiID, "connect", secure, scope, caps)
 	return nil
 }
 
@@ -583,7 +785,7 @@ func (r *Registry) removePresence(apiID string) error {
 	// Scope is deliberately empty on disconnect: the receiving side only flips
 	// Connected on an entry it already holds, and a disconnected entry is never
 	// counted, so the label would go unread. Connect events carry the real one.
-	_ = r.publishEvent(apiID, "disconnect", false, "")
+	_ = r.publishEvent(apiID, "disconnect", false, "", nil)
 	return nil
 }
 
@@ -594,6 +796,13 @@ func (r *Registry) removePresence(apiID string) error {
 func (r *Registry) publishForward(apiID string, messageType int, data []byte) error {
 	r.mu.RLock()
 	pod := r.podMap[apiID]
+	r.mu.RUnlock()
+	return r.publishToPod(pod, apiID, messageType, data, nil, "")
+}
+
+// A nil scope keeps the envelope as peers without scoped sends expect it.
+func (r *Registry) publishToPod(pod, apiID string, messageType int, data []byte, scope *string, ack string) error {
+	r.mu.RLock()
 	self := r.podID
 	r.mu.RUnlock()
 	if pod == "" {
@@ -604,6 +813,12 @@ func (r *Registry) publishForward(apiID string, messageType int, data []byte) er
 	}
 	b64 := base64.StdEncoding.EncodeToString(data)
 	fwd := map[string]any{"api_id": apiID, "message_type": messageType, "data": b64}
+	if scope != nil {
+		fwd["scope"] = *scope
+	}
+	if ack != "" {
+		fwd["ack"] = ack
+	}
 	b, _ := json.Marshal(fwd)
 	ch := fmt.Sprintf("agent:pod:%s", pod)
 	return r.rdb.Publish(r.distCtx, ch, b).Err()
@@ -667,4 +882,11 @@ func (r *Registry) GetBulk(apiIDs []string) map[string]ConnectionInfo {
 		}
 	}
 	return result
+}
+
+func splitCaps(s string) []string {
+	if s == "" {
+		return nil
+	}
+	return strings.Split(s, ",")
 }
