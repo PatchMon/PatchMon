@@ -18,6 +18,8 @@ func TestReportedProfileName(t *testing.T) {
 		{"debian level 2 xccdf folds to alias", "debian", "xccdf_org.ssgproject.content_profile_cis_level2_server", "level2_server"},
 		{"ubuntu level 1 xccdf folds to alias", "ubuntu", "xccdf_org.ssgproject.content_profile_cis_level1_server", "level1_server"},
 		{"rocky cis folds to level 1 alias", "rocky", "xccdf_org.ssgproject.content_profile_cis", "level1_server"},
+		{"rhel level 1 xccdf folds to alias", "rhel", "xccdf_org.ssgproject.content_profile_cis_server_l1", "level1_server"},
+		{"rhel level 2 xccdf folds to alias", "rhel", "xccdf_org.ssgproject.content_profile_cis", "level2_server"},
 		{"profile with no alias keeps its id", "debian", "xccdf_org.ssgproject.content_profile_anssi_bp28_minimal", "xccdf_org.ssgproject.content_profile_anssi_bp28_minimal"},
 		{"other os mapping is not borrowed", "debian", "xccdf_org.ssgproject.content_profile_cis", "xccdf_org.ssgproject.content_profile_cis"},
 		{"os without mappings keeps its id", "arch", "xccdf_org.ssgproject.content_profile_cis_level1_server", "xccdf_org.ssgproject.content_profile_cis_level1_server"},
